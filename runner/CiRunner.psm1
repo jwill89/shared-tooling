@@ -35,6 +35,8 @@ $script:CacheVolume = 'ci-cache'
 # own Go and tool caches, the scaler's build, and the file that stops it.
 $script:WindowsDir = Join-Path $script:StateDir 'windows'
 $script:WindowsStop = Join-Path $script:StateDir 'windows.stop'
+# The exit code of a command killed for running past its time limit, as timeout(1) has it.
+$script:TimeoutExit = 124
 
 #region Private helpers
 
@@ -112,24 +114,154 @@ function ConvertTo-CiByte {
     return $number * 1MB
 }
 
+function Invoke-CiProcess {
+    # Runs a program with each argument passed as it is, and returns its output as lines,
+    # standard error's after standard output's, with $LASTEXITCODE set to its exit code.
+    # -InputText goes to its standard input, which is otherwise closed at once. One still
+    # running after -TimeoutSeconds is killed with every process it started, and ends with
+    # $LASTEXITCODE $script:TimeoutExit.
+    param(
+        [Parameter(Mandatory)] [string] $FilePath,
+        [string[]] $ArgumentList = @(),
+        [string] $InputText,
+        [Parameter(Mandatory)] [ValidateRange(1, 86400)] [int] $TimeoutSeconds
+    )
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $start = [Diagnostics.ProcessStartInfo]::new($FilePath)
+    foreach ($argument in $ArgumentList) {
+        $start.ArgumentList.Add($argument)
+    }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardInputEncoding = $utf8
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    $limit = [long] $TimeoutSeconds * 1000
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        # Both read as they come, so a full pipe never stalls the program.
+        $reads = $process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync()
+        $fed = $true
+        if ($PSBoundParameters.ContainsKey('InputText')) {
+            # Written in the background: a program that doesn't read would otherwise hold
+            # this write, and the time limit with it, once the pipe's buffer is full.
+            $bytes = $utf8.GetBytes($InputText + "`n")
+            $write = $process.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+            try {
+                $fed = $write.Wait([Math]::Max(0, $limit - $clock.ElapsedMilliseconds))
+            } catch {
+                Write-Verbose "$FilePath closed its input before reading all of it: $_"
+            }
+        }
+        if ($fed) {
+            try {
+                $process.StandardInput.Close()
+            } catch {
+                Write-Verbose "$FilePath closed its input first: $_"
+            }
+        }
+        $exited = $fed -and $process.WaitForExit([int] [Math]::Max(0, $limit - $clock.ElapsedMilliseconds))
+        if (-not $exited) {
+            try {
+                $process.Kill($true)
+            } catch {
+                Write-Verbose "$FilePath ended as its time ran out: $_"
+            }
+            $process.WaitForExit(10000) | Out-Null
+        }
+        # A process that outlived the kill can hold the pipes open; its output is then lost.
+        $texts = foreach ($read in $reads) {
+            if ($read.Wait(5000)) { $read.Result }
+        }
+        $code = if ($exited) { $process.ExitCode } else { $script:TimeoutExit }
+    } finally {
+        $process.Dispose()
+    }
+    # As PowerShell runs a native command, so the callers read it the same way.
+    Set-Variable -Name LASTEXITCODE -Value $code -Scope Global
+    foreach ($text in $texts) {
+        if ($text) {
+            # wsl.exe writes its own messages in UTF-16, whose NULs go.
+            ($text -replace '\r?\n\z', '' -replace "`0", '') -split '\r?\n'
+        }
+    }
+}
+
 function Invoke-CiDistro {
     # Runs a command as root in the distro, with no shell between, and returns its output;
-    # throws with that output when it fails. -InputText goes to its standard input.
+    # throws with that output when it fails. -InputText goes to its standard input. A call
+    # still running after -TimeoutSeconds is killed and fails, with $LASTEXITCODE
+    # $script:TimeoutExit: a distro WSL lists as running can stop answering, and nothing
+    # sent to it would then ever return.
     param(
         [Parameter(Mandatory)] [string] $Distro,
         [Parameter(Mandatory)] [string[]] $Command,
         [string] $InputText,
+        [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 120,
         [switch] $AllowFailure
     )
+    $run = @{ FilePath = 'wsl.exe'; ArgumentList = @('-d', $Distro, '-u', 'root', '--exec') + $Command; TimeoutSeconds = $TimeoutSeconds }
     if ($PSBoundParameters.ContainsKey('InputText')) {
-        $output = $InputText | wsl.exe -d $Distro -u root --exec @Command 2>&1
-    } else {
-        $output = wsl.exe -d $Distro -u root --exec @Command 2>&1
+        $run.InputText = $InputText
     }
+    $output = Invoke-CiProcess @run
     if ($LASTEXITCODE -ne 0 -and -not $AllowFailure) {
+        if ($LASTEXITCODE -eq $script:TimeoutExit) {
+            $said = if ($output) { ":`n$($output -join "`n")" } else { '.' }
+            throw "'$($Command -join ' ')' didn't finish within $TimeoutSeconds s in the $Distro distro, so it was stopped$said"
+        }
         throw "'$($Command -join ' ')' failed in the $Distro distro (exit $LASTEXITCODE):`n$($output -join "`n")"
     }
     return $output
+}
+
+function Test-CiDistroAnswer {
+    # Whether the distro runs a command within -TimeoutSeconds, starting it if it isn't
+    # running. WSL can list a distro as running that never ran its init, and nothing sent
+    # to it then returns.
+    param(
+        [Parameter(Mandatory)] [string] $Distro,
+        [int] $TimeoutSeconds = 30
+    )
+    Invoke-CiDistro -Distro $Distro -Command 'true' -TimeoutSeconds $TimeoutSeconds -AllowFailure | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+function Stop-CiDistro {
+    # Shuts the distro down, ending everything running in it.
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)] [string] $Distro)
+    if ($PSCmdlet.ShouldProcess($Distro, 'Shut the distro down')) {
+        $output = Invoke-CiProcess -FilePath 'wsl.exe' -ArgumentList '--terminate', $Distro -TimeoutSeconds 60
+        if ($LASTEXITCODE -ne 0) {
+            throw "Couldn't shut the $Distro distro down (exit $LASTEXITCODE): $($output -join ' ')"
+        }
+    }
+}
+
+function Wait-CiDistro {
+    # Starts the distro if it isn't running and returns once it runs a command. One WSL
+    # lists as running that doesn't answer within -TimeoutSeconds is shut down, which
+    # supervisor.log notes, and started again; throws if it still doesn't answer.
+    param(
+        [Parameter(Mandatory)] [string] $Distro,
+        [int] $TimeoutSeconds = 60
+    )
+    foreach ($round in 1, 2) {
+        $output = Invoke-CiDistro -Distro $Distro -Command 'true' -TimeoutSeconds $TimeoutSeconds -AllowFailure
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+        $why = if ($LASTEXITCODE -eq $script:TimeoutExit) { "didn't answer within $TimeoutSeconds s" } else { "couldn't run a command (exit $LASTEXITCODE): $($output -join ' ')" }
+        if ($round -eq 2 -or -not (Test-CiDistro -Distro $Distro -Running)) {
+            throw "The $Distro distro $why."
+        }
+        Write-CiLog "The $Distro distro is running but $why, so it is being shut down and started again."
+        Stop-CiDistro -Distro $Distro
+    }
 }
 
 function Test-CiDistro {
@@ -163,9 +295,11 @@ function Get-CiLoop {
 }
 
 function Wait-CiDocker {
+    # Starts the distro (Wait-CiDistro) and returns once its Docker answers.
     param([Parameter(Mandatory)] [string] $Distro)
+    Wait-CiDistro -Distro $Distro
     foreach ($attempt in 1..30) {
-        Invoke-CiDistro -Distro $Distro -Command 'docker', 'info', '--format', '{{.ServerVersion}}' -AllowFailure | Out-Null
+        Invoke-CiDistro -Distro $Distro -Command 'docker', 'info', '--format', '{{.ServerVersion}}' -TimeoutSeconds 30 -AllowFailure | Out-Null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -291,7 +425,7 @@ function Build-CiImage {
         }
         $context = [Convert]::ToBase64String($buffer.ToArray(), [Base64FormattingOptions]::InsertLineBreaks)
         $arguments = foreach ($argument in $BuildArgument) { '--build-arg'; $argument }
-        Invoke-CiDistro -Distro $Distro -InputText $context -Command (@(
+        Invoke-CiDistro -Distro $Distro -InputText $context -TimeoutSeconds 3600 -Command (@(
                 'sh', '-c', 'tr -d "\r" | base64 -d | docker build --quiet --tag "$0" "$@" -', $tag
             ) + @($arguments)) | Out-Null
         Write-CiLog "Built $tag."
@@ -608,27 +742,29 @@ function Test-CiJobRunning {
     if (Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'jobs') -Directory -ErrorAction SilentlyContinue) {
         return $true
     }
-    $ids = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command 'docker', 'ps', '--quiet', '--filter', "label=$script:JobLabel"
+    $ids = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -TimeoutSeconds 30 -Command 'docker', 'ps', '--quiet', '--filter', "label=$script:JobLabel"
     return $LASTEXITCODE -ne 0 -or [bool] $ids
 }
 
 function Stop-CiStack {
     # What a stop ends once the runner loop is gone: the scalers, every job container (a job
     # running in one fails), this machine's runner registrations, and the distro, which
-    # with no other distro running lets WSL stop its VM.
+    # with no other distro running lets WSL stop its VM. A distro that doesn't answer is
+    # shut down without asking its Docker first, which ends the scaler and the jobs with it.
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)] [hashtable] $Config)
     Stop-CiWindowsScaler
     if (Test-CiDistro -Distro $Config.Distro -Running) {
-        Stop-CiScaler -Distro $Config.Distro
-        Remove-CiContainer -Distro $Config.Distro
+        if (Test-CiDistroAnswer -Distro $Config.Distro) {
+            Stop-CiScaler -Distro $Config.Distro
+            Remove-CiContainer -Distro $Config.Distro
+        } else {
+            Write-CiLog "The $($Config.Distro) distro doesn't answer, so it is shut down without stopping its scaler and containers first."
+        }
     }
     Remove-CiGitHubRunner -Config $Config -All
-    if ((Test-CiDistro -Distro $Config.Distro -Running) -and $PSCmdlet.ShouldProcess($Config.Distro, 'Shut the distro down')) {
-        wsl.exe --terminate $Config.Distro | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Couldn't shut the $($Config.Distro) distro down (exit $LASTEXITCODE)."
-        }
+    if (Test-CiDistro -Distro $Config.Distro -Running) {
+        Stop-CiDistro -Distro $Config.Distro
     }
 }
 
@@ -713,14 +849,15 @@ function Install-CiRunner {
         }
     }
 
+    # Before Wait-CiDocker, which notes in supervisor.log a distro it had to restart.
+    New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     if ($PSCmdlet.ShouldProcess($Distro, 'Set up systemd and Docker Engine')) {
         $setup = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'setup-host.sh')
-        Invoke-CiDistro -Distro $Distro -InputText $setup -Command 'bash', '-c', 'tr -d "\r" | bash -s' | Out-Null
-        wsl.exe --terminate $Distro | Out-Null
+        Invoke-CiDistro -Distro $Distro -InputText $setup -TimeoutSeconds 3600 -Command 'bash', '-c', 'tr -d "\r" | bash -s' | Out-Null
+        Stop-CiDistro -Distro $Distro
         Wait-CiDocker -Distro $Distro
     }
 
-    New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     if (-not (Test-Path -LiteralPath $script:DefaultConfigPath)) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'runners.example.psd1') -Destination $script:DefaultConfigPath
         Write-Host "List your repos in $script:DefaultConfigPath before starting the runners."
@@ -755,9 +892,12 @@ function Install-CiRunner {
     What the "CI runners" task runs, which `task shared:runner:start` starts. In order:
     1. Refuses to start while another copy runs (its process id is in
        %USERPROFILE%\.ci-runner\supervisor.pid).
-    2. Waits for Docker in the distro, sets the limits the jobs share (Set-CiLimit's
-       slice), empties a cache grown past CacheSize (Limit-CiCache), and deregisters the
-       offline runners an earlier run left.
+    2. Starts the distro and waits for Docker in it, sets the limits the jobs share
+       (Set-CiLimit's slice), empties a cache grown past CacheSize (Limit-CiCache), and
+       deregisters the offline runners an earlier run left. A distro WSL lists as running
+       that doesn't run a command within a minute is shut down and started again, which
+       supervisor.log notes; every call into the distro has a time limit, so none of this
+       waits on it forever.
     3. Builds the job image for the runner's newest release, and the scaler's image, where
        either isn't built yet; with WindowsRepos, readies the Windows runner and builds
        the Windows scaler too.
@@ -968,7 +1108,8 @@ function Start-CiRunner {
     %USERPROFILE%\.ci-runner\supervisor.pid, stops the scaler (which closes its sessions
     with GitHub), removes every job container (a job running in one fails, as on a lost
     runner), deregisters this machine's runners from each repo in the config, and shuts
-    the distro down. With no other distro running, WSL then stops its VM and gives its
+    the distro down; a distro that doesn't answer is shut down without the first two,
+    which end with it. With no other distro running, WSL then stops its VM and gives its
     memory back to Windows. The scale sets stay, so a repo whose CI_RUNNER variable names
     them queues its jobs until the next start, and GitHub cancels a job that has waited 24
     hours; delete the variable to send a repo's jobs to GitHub's runners instead.
@@ -1003,7 +1144,8 @@ function Stop-CiRunner {
     Returns once the scaler's container runs, which is when the repos' jobs start reaching
     this machine. Throws if the loop isn't running after its first 30 seconds, with the end
     of its log, or if the scaler isn't up within -TimeoutSeconds: a first start builds the
-    images, which takes a few minutes.
+    images, which takes a few minutes. Each look into the distro ends by then too, so a
+    distro that doesn't answer can't hold it past -TimeoutSeconds.
 
 .PARAMETER ConfigPath
     The config; defaults to %USERPROFILE%\.ci-runner\runners.psd1.
@@ -1022,27 +1164,36 @@ function Wait-CiRunner {
     )
     $config = Read-CiConfig -Path $ConfigPath
     $began = Get-Date
-    while (((Get-Date) - $began).TotalSeconds -lt $TimeoutSeconds) {
+    $deadline = $began.AddSeconds($TimeoutSeconds)
+    $silent = $false
+    while (($left = ($deadline - (Get-Date)).TotalSeconds) -gt 0) {
         if (Get-CiLoop) {
-            $scaler = Invoke-CiDistro -Distro $config.Distro -AllowFailure -Command @(
+            # Each look ends by the deadline, even in a distro that doesn't answer.
+            $scaler = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds ([Math]::Clamp([int] [Math]::Ceiling($left), 1, 30)) -Command @(
                 'docker', 'ps', '--quiet', '--filter', "name=^$script:ScalerContainer$"
             )
             if ($LASTEXITCODE -eq 0 -and $scaler) {
                 return
             }
+            $silent = $LASTEXITCODE -eq $script:TimeoutExit
         } elseif (((Get-Date) - $began).TotalSeconds -gt 30) {
             $log = Get-Content -LiteralPath (Join-Path $script:LogDir 'supervisor.log') -Tail 5 -ErrorAction SilentlyContinue
             throw "The runner loop isn't running. The end of supervisor.log:`n$($log -join "`n")"
         }
-        Start-Sleep -Seconds 3
+        $left = ($deadline - (Get-Date)).TotalSeconds
+        if ($left -gt 0) {
+            Start-Sleep -Milliseconds ([int] ([Math]::Min(3, $left) * 1000))
+        }
     }
-    throw "The scaler wasn't up after $TimeoutSeconds s; supervisor.log and scaler.log in $script:LogDir say why."
+    $why = if ($silent) { " The $($config.Distro) distro doesn't answer; task shared:runner:stop shuts it down, and task shared:runner:start then starts it afresh." } else { '' }
+    throw "The scaler wasn't up after $TimeoutSeconds s.$why supervisor.log and scaler.log in $script:LogDir say why."
 }
 
 <#
 .SYNOPSIS
     Shows the runners: whether the loop and the scaler are running, the limits the jobs
-    share, the scaler's last lines, and a row for each job running now.
+    share, the scaler's last lines, and a row for each job running now; or that the
+    distro doesn't answer, when it runs no command within 30 seconds.
 
 .PARAMETER ConfigPath
     The config; defaults to %USERPROFILE%\.ci-runner\runners.psd1.
@@ -1074,11 +1225,15 @@ function Get-CiRunnerStatus {
         Write-Host "The $($config.Distro) distro is shut down; task shared:runner:start starts it."
         return
     }
-    $scaler = Invoke-CiDistro -Distro $config.Distro -AllowFailure -Command @(
+    if (-not (Test-CiDistroAnswer -Distro $config.Distro)) {
+        Write-Host "The $($config.Distro) distro is running but doesn't answer; task shared:runner:stop shuts it down, and task shared:runner:start then starts it afresh."
+        return
+    }
+    $scaler = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command @(
         'docker', 'ps', '--filter', "name=^$script:ScalerContainer$", '--format', '{{.Status}}'
     )
     Write-Host "Scaler: $(if ($scaler) { $scaler } else { 'not running' }), serving $($config.Repos.Count) repos as '$($config.Name)'."
-    $limits = Invoke-CiDistro -Distro $config.Distro -AllowFailure -Command @(
+    $limits = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command @(
         'systemctl', 'show', $script:Slice, '--property', 'AllowedCPUs,MemoryMax,MemoryCurrent'
     )
     $share = if (Test-Path -LiteralPath $script:LimitsPath) { (Get-Content -LiteralPath $script:LimitsPath -Raw | ConvertFrom-Json).JobCpus }
@@ -1087,7 +1242,7 @@ function Get-CiRunnerStatus {
     if (Test-Path -LiteralPath $log) {
         Get-Content -LiteralPath $log -Tail 5 | ForEach-Object { Write-Host "  $_" }
     }
-    Invoke-CiDistro -Distro $config.Distro -AllowFailure -Command @(
+    Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command @(
         'docker', 'ps', '--filter', "label=$script:JobLabel",
         '--format', '{{.Label "ci-runner.repo"}}|{{.Label "ci-runner.runner"}}|{{.RunningFor}}|{{.Image}}'
     ) | Where-Object { $_ } | ForEach-Object {

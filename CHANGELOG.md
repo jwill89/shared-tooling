@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- The self-hosted runners no longer hang on a WSL distro that doesn't answer. WSL can list the distro as running when it never ran its init, and every command sent into it then waited forever: the runner loop never started the scaler, `task shared:runner:start` and `task push` waited without end, and `task shared:runner:status` stopped part-way. Every call into the distro now has a time limit. A start shuts down a distro that doesn't answer within a minute and starts it again, which `supervisor.log` notes; `task shared:runner:start` fails after its ten minutes; `task shared:runner:status` says the distro doesn't answer; and `task shared:runner:stop` shuts it down without asking its Docker first. The runners take it when they next start from shared-tooling's own checkout.
+
 ## [2.19.4] - 2026-11-27
 
 ### Added

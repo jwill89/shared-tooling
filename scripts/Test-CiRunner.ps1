@@ -3,8 +3,8 @@
 
 <#
 .SYNOPSIS
-    Tests runner/CiRunner.psm1's limits: what `task test:scripts` and CI's script-tests job
-    run.
+    Tests runner/CiRunner.psm1's limits and its calls into WSL: what `task test:scripts`
+    and CI's script-tests job run.
 
 .DESCRIPTION
     Imports the module with its state folder in a scratch folder, then checks, inside the
@@ -19,6 +19,17 @@
                      with gh swapped for a function in the module's scope: it deregisters
                      only this machine's runners, lists the ones GitHub keeps as running a
                      job in one warning, and warns apart for any other refusal
+      Invoke-CiProcess
+                     on this PowerShell as the program: output, standard input and the exit
+                     code come through, and a program past its time limit is killed with
+                     its child, also one that never reads its input
+      Invoke-CiDistro, Wait-CiDistro, Wait-CiRunner, Get-CiRunnerStatus, Stop-CiStack
+                     with Invoke-CiProcess and Test-CiDistro swapped for functions in the
+                     module's scope that play the distro: a call past its time limit fails,
+                     a running distro that doesn't answer is shut down once and started
+                     again, a wait ends by its -TimeoutSeconds when every call hangs, and
+                     neither the status nor a stop asks Docker in a distro that doesn't
+                     answer
 
     Prints ok or FAIL for each case, and exits 1 when any fails. Nothing here starts WSL,
     Docker or gh.
@@ -171,6 +182,188 @@ try {
         } else {
             $failed++
             Write-Host "FAIL  Remove-CiGitHubRunner: $($case.Name): deleted $($deletes -join ','); warned $($removal.Warnings -join ' | ')"
+        }
+    }
+
+    # Invoke-CiProcess on this PowerShell as the program. The one killed starts a child
+    # first and notes its process id, so the kill can be seen to reach it.
+    $pwsh = [Environment]::ProcessPath
+    $childFile = Join-Path $scratch 'child.pid'
+    $run = & $module {
+        param($pwsh, $childFile)
+        $result = @{}
+        $result.Output = @(Invoke-CiProcess -FilePath $pwsh -TimeoutSeconds 60 -InputText "one`ntwo" -ArgumentList @(
+                '-NoProfile', '-Command', '[Console]::In.ReadToEnd().Trim(); [Console]::Error.WriteLine("on stderr"); exit 3'
+            ))
+        $result.Exit = $LASTEXITCODE
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $result.Killed = @(Invoke-CiProcess -FilePath $pwsh -TimeoutSeconds 10 -ArgumentList @(
+                '-NoProfile', '-Command', (
+                    "`$child = Start-Process -FilePath '$pwsh' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -NoNewWindow -PassThru; " +
+                    "Set-Content -LiteralPath '$childFile' -Value `$child.Id; 'started'; Start-Sleep 120")
+            ))
+        $result.KilledExit = $LASTEXITCODE
+        $result.KilledSeconds = $clock.Elapsed.TotalSeconds
+        $clock.Restart()
+        Invoke-CiProcess -FilePath $pwsh -TimeoutSeconds 3 -InputText ('x' * 4MB) -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' | Out-Null
+        $result.UnreadExit = $LASTEXITCODE
+        $result.UnreadSeconds = $clock.Elapsed.TotalSeconds
+        [pscustomobject] $result
+    } $pwsh $childFile
+    $child = $null
+    if (Test-Path -LiteralPath $childFile) {
+        $childId = [int] (Get-Content -LiteralPath $childFile -Raw)
+        foreach ($look in 1..10) {
+            $child = Get-Process -Id $childId -ErrorAction SilentlyContinue
+            if (-not $child) {
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        # One the kill missed doesn't outlive the test.
+        $child | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    $processCases = @(
+        @{ Name = 'returns standard output, then standard error, as lines'; Pass = ($run.Output -join '|') -eq 'one|two|on stderr' }
+        @{ Name = 'sets the exit code'; Pass = $run.Exit -eq 3 }
+        @{ Name = 'kills a program past its time limit, by the limit'; Pass = $run.KilledExit -eq 124 -and $run.KilledSeconds -lt 20 -and ($run.Killed -join '|') -eq 'started' }
+        @{ Name = "kills the program's child with it"; Pass = (Test-Path -LiteralPath $childFile) -and -not $child }
+        @{ Name = "kills one that doesn't read its input, by the limit"; Pass = $run.UnreadExit -eq 124 -and $run.UnreadSeconds -lt 13 }
+    )
+    foreach ($case in $processCases) {
+        if ($case.Pass) {
+            Write-Host "ok    Invoke-CiProcess: $($case.Name)"
+        } else {
+            $failed++
+            Write-Host ("FAIL  Invoke-CiProcess: {0}: output {1} (exit {2}); killed after {3:N1} s with {4} (exit {5}), child {6}; unread input stopped after {7:N1} s (exit {8})" -f
+                $case.Name, ($run.Output -join '|'), $run.Exit, $run.KilledSeconds, ($run.Killed -join '|'), $run.KilledExit,
+                $(if ($child) { "$($child.Id) still running" } elseif (Test-Path -LiteralPath $childFile) { 'gone' } else { 'never started' }),
+                $run.UnreadSeconds, $run.UnreadExit)
+        }
+    }
+
+    # The distro, played by functions in the module's scope that stand in for WSL: each
+    # call is noted; `true` ends with the next of the scene's answers, 0 once they run
+    # out; a docker command with the scene's exit code, after its whole time limit when
+    # the scene hangs; the distro is listed as running when the scene says so; and gh
+    # lists no runners.
+    New-Item -ItemType Directory -Force -Path (Join-Path $scratch '.ci-runner/logs') | Out-Null
+    $configPath = Join-Path $scratch 'runners.psd1'
+    Set-Content -LiteralPath $configPath -Value "@{`n    Owner = 'owner'`n    Repos = @('app')`n}"
+    $distroCases = & $module {
+        param($configPath)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        $replies = [System.Collections.Generic.Queue[int]]::new()
+        $scene = @{}
+        $results = [System.Collections.Generic.List[object]]::new()
+        $log = Join-Path $script:LogDir 'supervisor.log'
+        function Invoke-CiProcess {
+            param([string] $FilePath, [string[]] $ArgumentList, [int] $TimeoutSeconds)
+            $calls.Add("$FilePath $($ArgumentList -join ' ') [$TimeoutSeconds s]")
+            $code = 0
+            $output = @()
+            if ($ArgumentList -contains 'docker') {
+                if ($scene.Hang) {
+                    Start-Sleep -Seconds $TimeoutSeconds
+                }
+                $code = $scene.Docker
+            } elseif ($ArgumentList[-1] -eq 'true' -and $replies.Count) {
+                $code = $replies.Dequeue()
+                if ($code -notin 0, $script:TimeoutExit) {
+                    $output = 'There is no distribution with the supplied name.'
+                }
+            }
+            Set-Variable -Name LASTEXITCODE -Value $code -Scope Global
+            $output
+        }
+        # None of these reads what it is called with.
+        function Test-CiDistro { $scene.Listed }
+        function Get-CiLoop { [pscustomobject]@{ Id = 4242 } }
+        function gh { Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global }
+        function Use-Scene {
+            param([int[]] $Answers = @(), [bool] $Listed = $true, [int] $Docker = 0, [switch] $Hang)
+            $calls.Clear()
+            $replies.Clear()
+            $Answers | ForEach-Object { $replies.Enqueue($_) }
+            $scene.Listed = $Listed
+            $scene.Docker = $Docker
+            $scene.Hang = [bool] $Hang
+            Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+        }
+        function Add-Case {
+            # A case of the function $area names.
+            param([string] $Name, [bool] $Pass, [string] $Said = '')
+            $results.Add([pscustomobject]@{ Area = $area; Name = $Name; Pass = $Pass; Detail = "called $($calls -join '; '); said $Said" })
+        }
+        function Get-Thrown {
+            param([scriptblock] $Run)
+            try {
+                & $Run 6>$null | Out-Null
+                ''
+            } catch {
+                "$_"
+            }
+        }
+        $terminate = 'wsl.exe --terminate ci-runner [60 s]'
+        $config = Read-CiConfig -Path $configPath
+
+        $area = 'Invoke-CiDistro'
+        Use-Scene -Docker 124
+        $said = Get-Thrown { Invoke-CiDistro -Distro 'ci-runner' -Command 'docker', 'ps' }
+        Add-Case -Name 'runs the command as root, with two minutes by default' -Said $said -Pass (($calls -join ';') -eq 'wsl.exe -d ci-runner -u root --exec docker ps [120 s]')
+        Add-Case -Name 'fails a call past its time limit, saying so' -Said $said -Pass ($said -match "'docker ps' didn't finish within 120 s in the ci-runner distro")
+        Use-Scene -Docker 124
+        $said = Get-Thrown { Invoke-CiDistro -Distro 'ci-runner' -Command 'docker', 'ps' -TimeoutSeconds 5 -AllowFailure }
+        Add-Case -Name "with -AllowFailure, leaves it to the caller's exit code" -Said $said -Pass (-not $said -and $LASTEXITCODE -eq 124 -and @($calls)[0] -match '\[5 s\]$')
+
+        $area = 'Wait-CiDistro'
+        $answered = 'wsl.exe -d ci-runner -u root --exec true [60 s]'
+        Use-Scene
+        $said = Get-Thrown { Wait-CiDistro -Distro 'ci-runner' }
+        Add-Case -Name 'returns once the distro answers, shutting nothing down' -Said $said -Pass (-not $said -and ($calls -join ';') -eq $answered)
+        Use-Scene -Answers 124, 0
+        $said = Get-Thrown { Wait-CiDistro -Distro 'ci-runner' }
+        $noted = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -match "The ci-runner distro is running but didn't answer within 60 s, so it is being shut down and started again\.$" })
+        Add-Case -Name "shuts a running distro that doesn't answer down and starts it again" -Said $said -Pass (-not $said -and ($calls -join ';') -eq "$answered;$terminate;$answered")
+        Add-Case -Name 'notes the shutdown in supervisor.log' -Said $said -Pass ($noted.Count -eq 1)
+        Use-Scene -Answers 124, 124
+        $said = Get-Thrown { Wait-CiDistro -Distro 'ci-runner' }
+        Add-Case -Name "fails when it still doesn't answer, after one shutdown" -Said $said -Pass ($said -match "didn't answer within 60 s" -and @($calls | Where-Object { $_ -eq $terminate }).Count -eq 1)
+        Use-Scene -Answers (-1) -Listed $false
+        $said = Get-Thrown { Wait-CiDistro -Distro 'ci-runner' }
+        Add-Case -Name "fails with WSL's words for a distro that isn't running, shutting nothing down" -Said $said -Pass ($said -match 'There is no distribution' -and $terminate -notin $calls)
+
+        $area = 'Wait-CiRunner'
+        Use-Scene -Docker 124 -Hang
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $said = Get-Thrown { Wait-CiRunner -ConfigPath $configPath -TimeoutSeconds 3 }
+        $seconds = $clock.Elapsed.TotalSeconds
+        $limits = @($calls | ForEach-Object { [int] ($_ -replace '^.*\[(\d+) s\]$', '$1') })
+        Add-Case -Name 'ends by its -TimeoutSeconds when every call hangs' -Said "$said (after $([Math]::Round($seconds, 1)) s)" -Pass ($seconds -lt 6 -and $limits.Count -ge 1 -and -not ($limits | Where-Object { $_ -gt 3 }))
+        Add-Case -Name "says the distro doesn't answer" -Said $said -Pass ($said -match "The scaler wasn't up after 3 s\. The ci-runner distro doesn't answer")
+
+        $area = 'Get-CiRunnerStatus'
+        Use-Scene -Answers 124
+        $shown = @(Get-CiRunnerStatus -ConfigPath $configPath 6>&1 | ForEach-Object { "$_" })
+        Add-Case -Name "says the distro doesn't answer, asking Docker nothing" -Said ($shown -join ' | ') -Pass (@($shown | Where-Object { $_ -match "The ci-runner distro is running but doesn't answer" }).Count -eq 1 -and -not ($calls -match 'docker'))
+
+        $area = 'Stop-CiStack'
+        Use-Scene -Answers 124
+        $said = Get-Thrown { Stop-CiStack -Config $config }
+        Add-Case -Name "shuts a distro that doesn't answer down, asking Docker nothing" -Said $said -Pass (-not $said -and -not ($calls -match 'docker') -and @($calls)[-1] -eq $terminate)
+        Add-Case -Name 'notes it in supervisor.log' -Said $said -Pass (@(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -match "The ci-runner distro doesn't answer, so it is shut down" }).Count -eq 1)
+        Use-Scene
+        $said = Get-Thrown { Stop-CiStack -Config $config }
+        Add-Case -Name 'stops the scaler and the containers first in a distro that answers' -Said $said -Pass (-not $said -and ($calls -match 'docker stop') -and ($calls -match 'docker ps') -and @($calls)[-1] -eq $terminate)
+
+        $results
+    } $configPath
+    foreach ($case in $distroCases) {
+        if ($case.Pass) {
+            Write-Host "ok    $($case.Area): $($case.Name)"
+        } else {
+            $failed++
+            Write-Host "FAIL  $($case.Area): $($case.Name): $($case.Detail)"
         }
     }
 } finally {

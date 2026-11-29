@@ -317,10 +317,10 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'CI share script' -Command 'pwsh -NoProfile -File scripts/Test-CiShare.ps1'
-      - name: Runner limits
+      - name: Runner module
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Runner limits' -Command 'pwsh -NoProfile -File scripts/Test-CiRunner.ps1'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Runner module' -Command 'pwsh -NoProfile -File scripts/Test-CiRunner.ps1'
       - name: CI report
         id: ci-report
         if: failure()

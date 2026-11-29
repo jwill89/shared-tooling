@@ -68,7 +68,7 @@ tasks:
       - node scripts/test-presets.mjs
 
   test:scripts:
-    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, and runner/CiRunner.psm1's limits
+    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, and runner/CiRunner.psm1's limits and its calls into WSL
     cmds:
       - pwsh -NoProfile -File scripts/Test-NpmAudit.ps1
       - node scripts/test-npm-take-updates.mjs
