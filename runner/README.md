@@ -60,6 +60,8 @@ In any repo on a release that has them:
 
 While the runners are stopped, or the machine is off or asleep, a repo's jobs wait in the queue, and GitHub cancels a job that has waited 24 hours. Dependabot's pull requests are the usual case, since nobody pushes them: start the runners within the day, re-run the canceled ones from GitHub, or delete the variable first to run them on GitHub's runners.
 
+After a short stop, the jobs that queued meanwhile reach the runners within seconds of the start. After a long one, GitHub can hold them for a while first, then hand every repo its jobs at once: after a 15-hour stop it took 14 minutes (2026-11-30). Nothing is wrong while `scaler.log` shows only "listening for jobs"; wait, or start the runners a few minutes before you push.
+
 ## What it costs the machine
 
 - **Started, between jobs:** the scaler, about 15 MB and no CPU to speak of, and Docker's daemons, about 150 MB, inside WSL's VM, which with its kernel and file cache holds 1.5 to 2 GB of Windows' memory.
