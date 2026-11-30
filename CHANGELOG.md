@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [2.19.6] - 2026-11-30
+
 ### Added
 
 - `standards/docs-and-agents.md` (Working in a repo): everything a repo holds is written in American English, its docs, comments, commit messages and user-facing copy, and its code's identifiers, file names, CSS classes, tokens and API fields (`color`, not `colour`). A name something else defines keeps its own spelling, such as GitHub's `cancelled()`. `naming.md` and `comments.md` point to it.
@@ -552,7 +554,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v2.19.5...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...HEAD
+[2.19.6]: https://github.com/jwill89/shared-tooling/compare/v2.19.5...v2.19.6
 [2.19.5]: https://github.com/jwill89/shared-tooling/compare/v2.19.4...v2.19.5
 [2.19.4]: https://github.com/jwill89/shared-tooling/compare/v2.19.3...v2.19.4
 [2.19.3]: https://github.com/jwill89/shared-tooling/compare/v2.19.2...v2.19.3
