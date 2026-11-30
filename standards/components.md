@@ -107,14 +107,14 @@ The kit covers dialog and confirm, toast, button and icon button, text, number a
 
 - A 401 on any request sends the user to sign-in with a "session expired" notice. [review]
 - The sign-in calls opt out of that, so a wrong password reads as a wrong password. [review]
-- A closed or cancelled passkey prompt is not an error, and leaving the page cancels a pending one. [review]
+- A closed or canceled passkey prompt is not an error, and leaving the page cancels a pending one. [review]
 - The username field offers saved passkeys (`autocomplete="username webauthn"`). [review]
 
 The rest of sign-in is in [security.md](security.md).
 
 ## State, storage and offline
 
-- A preference about a screen or device (a folded menu, units, the colour scheme, infinite scroll) is kept in the browser through one helper, not on the server. [review]
+- A preference about a screen or device (a folded menu, units, the color scheme, infinite scroll) is kept in the browser through one helper, not on the server. [review]
 - The site still works when browser storage is blocked. [test]
 - A form's Reset returns every field to its default, so nothing typed earlier, such as a password, carries over. [test]
 - A service worker never caches an API answer or anything that differs per viewer; what it may cache (content-hashed files, thumbnails, and an installable app's shell) is in [performance.md](performance.md). [review]

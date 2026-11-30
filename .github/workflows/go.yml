@@ -25,7 +25,7 @@ on:
         description: The golangci-lint release, built from source with the module's toolchain.
         type: string
         default: v2.15.0
-      # Keep it recent: an old release analyses code with an old golang.org/x/tools, which
+      # Keep it recent: an old release analyzes code with an old golang.org/x/tools, which
       # crashes on newer Go (v1.1.4's x/tools v0.29.0 panics under Go 1.27).
       # shared-tooling's own CI runs this same version on lint/go.
       govulncheck-version:

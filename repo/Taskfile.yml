@@ -153,7 +153,7 @@ tasks:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-DependabotAlerts.ps1" -Path . {{.CLI_ARGS}}
 
   vuln:
-    desc: Scan every lockfile with OSV-Scanner, as CI's osv job does, honouring each osv-scanner.toml
+    desc: Scan every lockfile with OSV-Scanner, as CI's osv job does, honoring each osv-scanner.toml
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Invoke-VulnerabilityScan.ps1" -Path .
 

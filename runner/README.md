@@ -58,7 +58,7 @@ In any repo on a release that has them:
 | Send a repo back to GitHub's runners | `gh variable delete CI_RUNNER --repo owner/app` |
 | Take a change to `Dockerfile` or `scaler/` | Stop and start them, which builds the new image |
 
-While the runners are stopped, or the machine is off or asleep, a repo's jobs wait in the queue, and GitHub cancels a job that has waited 24 hours. Dependabot's pull requests are the usual case, since nobody pushes them: start the runners within the day, re-run the cancelled ones from GitHub, or delete the variable first to run them on GitHub's runners.
+While the runners are stopped, or the machine is off or asleep, a repo's jobs wait in the queue, and GitHub cancels a job that has waited 24 hours. Dependabot's pull requests are the usual case, since nobody pushes them: start the runners within the day, re-run the canceled ones from GitHub, or delete the variable first to run them on GitHub's runners.
 
 ## What it costs the machine
 

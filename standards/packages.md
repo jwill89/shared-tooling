@@ -37,10 +37,10 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 | Reka UI for headless primitives (see [components.md](components.md)) | Bulma, once the component kit replaces it | | [review] |
 | Tiptap 3 with its Markdown package, as the one editor, storing Markdown | Another rich-text editor | Every `@tiptap/*` package stays on one version | [review] |
 | Font Awesome through `@fortawesome/fontawesome-svg-core` and the `<font-awesome-icon>` component (see [components.md](components.md#icons)): the free packages (`@fortawesome/free-*-svg-icons`) where they cover a site's icons, otherwise the Pro kit package (`@awesome.me/kit-…`) the owner assigns it, which several sites may share | The per-style Pro packages (`@fortawesome/pro-solid-svg-icons` and the like); a kit script or any icon CDN; icon CSS classes | Only the icons a project imports ship, and nothing is fetched or metered per page view; the free packages need no registry token | [review] |
-| Every library bundled through npm; fonts self-hosted as WOFF2, with their licences checked | CDN scripts; Google Fonts | No outside dependency that can go down | [review] |
+| Every library bundled through npm; fonts self-hosted as WOFF2, with their licenses checked | CDN scripts; Google Fonts | No outside dependency that can go down | [review] |
 | openapi-typescript, run through `npx` at a pinned version, and openapi-fetch | TanStack Query | A small `useApi` composable covers loading state | [CI] |
 | Plain form components over one submit wrapper | A form library; Nuxt or any SSR | | [review] |
-| PrimeVue 4, where an app still uses it | PrimeVue 5 | It moved to a licence-key model, and the component kit replaces PrimeVue | [review] |
+| PrimeVue 4, where an app still uses it | PrimeVue 5 | It moved to a license-key model, and the component kit replaces PrimeVue | [review] |
 
 ## PHP
 
@@ -86,7 +86,7 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 
 ## Adding a dependency
 
-- Check the licence of every new dependency, transitive ones included, and of every font and data source. [review]
+- Check the license of every new dependency, transitive ones included, and of every font and data source. [review]
 - A data source is adopted only after its terms allow keeping what it gives: no paid API, no scraping. [review]
 - Install with `npm ci`, and use `npm install <pkg>` only to add a package. [CI]
 - Shared packages install from the submodule as copies, `file:../shared/...` with `install-links=true` in a tracked `.npmrc`, since through a symlink ESLint can't find its plugins. [CI]
@@ -123,5 +123,5 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 - CI audits dependencies and gates the build: `npm audit --omit=dev` in `web.yml`, failing at high (`repo/Invoke-NpmAudit.ps1`, which `task shared:web:audit` runs too), `composer audit` in `php.yml`, govulncheck in `go.yml`, and OSV-Scanner over every lockfile in `osv.yml`. [CI]
 - Python's audit is OSV-Scanner over the compiled requirements files (`requirements.txt` and `requirements-dev.txt` alike), in `osv.yml` and `task shared:vuln`; pip-audit isn't used, since the pinned files list every package already. [CI]
 - Go keeps govulncheck beside OSV-Scanner, since govulncheck checks whether the vulnerable code is actually called. A Go module OSV-Scanner flags is still raised to its fixed version once a tagged release carries the fix, even when govulncheck finds the code unreached. [CI]
-- An advisory OSV-Scanner reports is fixed by raising the package. Only one that reaches nothing that ships (lint, test or build tooling), and whose fix no dependent's range takes, may be passed over: in an `osv-scanner.toml` beside the lockfile, copied from `repo/osv-scanner.example.toml`, each entry with its reason and an `ignoreUntil` three months out, when it is looked at again. The npm audit (`web.yml`, `task shared:web:audit`) honours the same file, passing over each advisory it names, and every package npm flags only through one, until its `ignoreUntil`, so the file stays the one record of the decision. It matches an entry by the advisory's GHSA id, the id npm reports, so an npm advisory's entry names that id rather than a CVE. [CI]
+- An advisory OSV-Scanner reports is fixed by raising the package. Only one that reaches nothing that ships (lint, test or build tooling), and whose fix no dependent's range takes, may be passed over: in an `osv-scanner.toml` beside the lockfile, copied from `repo/osv-scanner.example.toml`, each entry with its reason and an `ignoreUntil` three months out, when it is looked at again. The npm audit (`web.yml`, `task shared:web:audit`) honors the same file, passing over each advisory it names, and every package npm flags only through one, until its `ignoreUntil`, so the file stays the one record of the decision. It matches an entry by the advisory's GHSA id, the id npm reports, so an npm advisory's entry names that id rather than a CVE. [CI]
 - Dependabot's alert for an advisory an `osv-scanner.toml` passes over is dismissed as a tolerable risk with the entry's reason, and opened again once the entry goes or runs out, so the file is the one record of the decision and Dependabot's security update job doesn't fail on it every run. `task shared:deps:alerts` does it, and `task push` runs it. [review]

@@ -7,14 +7,14 @@ Which of a repo's areas changed, so CI runs only the jobs those areas need.
 An area is a name and the globs of the files it covers; a job runs when its area changed.
 The files are compared with a base:
   - a push: the newest commit of the branch whose CI passed, found through GitHub's API, so
-    a run that failed or was cancelled leaves its changes to be checked by the next one;
+    a run that failed or was canceled leaves its changes to be checked by the next one;
   - a pull request: its base;
   - any other event, or a base that can't be found or isn't an ancestor of the commit, or
     the commit itself (a run done again): no base, and every area runs.
 
 Every area runs, too, when a changed file matches -Always (CI's own files, the shared
 submodule, the Taskfile), or when a changed file matches no area and isn't one -Ignore
-passes over (Markdown, the licence, editor settings): a file nothing claims is checked by
+passes over (Markdown, the license, editor settings): a file nothing claims is checked by
 everything rather than by nothing.
 
 Two areas come with every repo, unless its own list names them: scripts (PowerShell

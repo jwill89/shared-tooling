@@ -3,7 +3,7 @@ name: Changes
 # Which of a repo's areas a push or pull request changed, so CI runs only the jobs those
 # areas need (ci/Get-ChangedArea.ps1, which `task shared:ci:changes` runs locally). An area
 # is a name and the globs of its files. A push is compared with the newest commit of the
-# branch whose CI passed, so the changes of a failed or cancelled run are checked by the
+# branch whose CI passed, so the changes of a failed or canceled run are checked by the
 # next. Every area runs when CI's own files, the shared submodule or the Taskfile change,
 # when a changed file matches no area (Markdown and editor settings aside), and when
 # there is nothing to compare with. scripts (PowerShell files) and lockfiles come with

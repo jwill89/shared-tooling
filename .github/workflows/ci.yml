@@ -76,7 +76,7 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'go vet' -Command 'go vet ./...'
-      # The versions go.yml defaults to, so a release that can't analyse current Go fails
+      # The versions go.yml defaults to, so a release that can't analyze current Go fails
       # here before it reaches a project.
       - name: golangci-lint
         shell: pwsh

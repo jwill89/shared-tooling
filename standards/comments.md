@@ -2,7 +2,7 @@
 
 What a comment is for, and how each language writes its doc comments. A comment is read by the next person to change the code, so it says what they can't see in the code itself.
 
-Each rule ends with how it is checked. The rest of the style for each language is in [code-style.md](code-style.md); [README.md](README.md) indexes the guide.
+Each rule ends with how it is checked. The rest of the style for each language is in [code-style.md](code-style.md); [README.md](README.md) indexes the guide. A comment is in American English, as everything a repo holds is ([docs-and-agents.md](docs-and-agents.md#working-in-a-repo)).
 
 ## What a comment says
 

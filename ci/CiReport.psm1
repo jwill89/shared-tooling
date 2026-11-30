@@ -13,7 +13,7 @@ $script:ForeignPath = '(^|/)(node_modules|vendor|\.venv|shared)/'
 function ConvertTo-PlainText {
     <#
     .SYNOPSIS
-    The text without terminal colour and cursor codes.
+    The text without terminal color and cursor codes.
     #>
     [OutputType([string])]
     param([AllowEmptyString()] [string]$Text)
@@ -229,7 +229,7 @@ function Get-CiFinding {
 function Get-CiExcerpt {
     <#
     .SYNOPSIS
-    A check's last lines of output, without colour codes, log groups or trailing blank lines.
+    A check's last lines of output, without color codes, log groups or trailing blank lines.
     #>
     [OutputType([string[]])]
     param(

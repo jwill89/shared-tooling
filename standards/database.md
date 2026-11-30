@@ -21,7 +21,7 @@ Every project with a database uses SQLite. Snapshots, daily backups, restores an
 - Every write begins `IMMEDIATE` (`_txlock=immediate` on the write pool's DSN), so a writer waits out the busy timeout instead of failing. [test]
 - Every multi-statement write runs in one transaction. [review]
 - No network call is made while a write transaction is open: the outside service is asked before the transaction begins or after it commits. [review]
-- On a system SQLite older than 3.46, statistics are refreshed with `PRAGMA analysis_limit=400; ANALYZE`, not `PRAGMA optimize`, which analyses far fewer tables there. [review]
+- On a system SQLite older than 3.46, statistics are refreshed with `PRAGMA analysis_limit=400; ANALYZE`, not `PRAGMA optimize`, which analyzes far fewer tables there. [review]
 
 ## Migrations
 

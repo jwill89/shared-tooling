@@ -23,7 +23,7 @@ linters:
     - misspell
     - nakedret
     - nilerr
-    - noctx # every request and query can be cancelled
+    - noctx # every request and query can be canceled
     - predeclared
     - revive
     - rowserrcheck

@@ -7,7 +7,7 @@
  *   // stylelint.config.js
  *   export default { extends: ['@jwill89/lint-web/stylelint'] }
  *
- * A project that keeps its colours as tokens adds the palette rule:
+ * A project that keeps its colors as tokens adds the palette rule:
  *
  *   import { paletteRules } from '@jwill89/lint-web/stylelint'
  *   export default {
@@ -36,9 +36,9 @@ export default {
 }
 
 /**
- * The palette rule: a colour is defined once, as a token, and used through var().
+ * The palette rule: a color is defined once, as a token, and used through var().
  * Neutral black and white at any alpha (shadows, scrims, hairlines) are not palette
- * colours and may be written inline, as rgb(0 0 0 / a) and rgb(255 255 255). A tint is
+ * colors and may be written inline, as rgb(0 0 0 / a) and rgb(255 255 255). A tint is
  * color-mix(in srgb, var(--x) N%, transparent); the rule still lets the older channel
  * form, rgb(var(--x-rgb) / a), through for a project that hasn't moved off it yet.
  *

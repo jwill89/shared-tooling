@@ -48,7 +48,7 @@ One line of each, as `AGENTS.md` writes them:
 ## Not yet meeting the standards
 
 - Since 2026-11-13: no tsconfig.vitest.json for the specs (testing.md, Vitest).
-- Since 2026-11-14: the archive's muted text is below AA contrast; waiting on the owner's choice of colour (accessibility.md, Contrast).
+- Since 2026-11-14: the archive's muted text is below AA contrast; waiting on the owner's choice of color (accessibility.md, Contrast).
 ```
 
 The first is a departure: its reason holds today. The second is a gap the project can close. The third waits on the owner, so it is a gap too, and names what it waits for.
@@ -91,7 +91,7 @@ A rule a tool can check belongs in the tool's config as well, which keeps this g
 | [deploy-and-ops.md](deploy-and-ops.md) | A deploy, a systemd service, backups and restores, the database pull, and what `docs/ops.md` holds |
 | [testing.md](testing.md) | Tests of any kind: unit, HTTP, end-to-end, coverage floors |
 | [packages.md](packages.md) | Adding or replacing a dependency |
-| [css.md](css.md) | Styles: tokens and colour, units, class naming, layout, motion, themes |
+| [css.md](css.md) | Styles: tokens and color, units, class naming, layout, motion, themes |
 | [components.md](components.md) | Building UI: reaching for the component kit, dialogs, lists, states |
 | [accessibility.md](accessibility.md) | Anything a person sees or operates: WCAG 2.2 AAA as the target, AA as the floor |
 | [docs-and-agents.md](docs-and-agents.md) | README, CHANGELOG, PLAN and decision logs, versions and releases, commits, and the rules for coding agents |

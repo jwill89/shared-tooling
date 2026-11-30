@@ -179,7 +179,7 @@ try {
             Set-Content -LiteralPath (Join-Path $folder 'osv-scanner.toml') -Value $case.Toml -Encoding utf8NoBOM -NoNewline
         }
 
-        # A thrown error arrives on stderr, coloured and wrapped to the console's width.
+        # A thrown error arrives on stderr, colored and wrapped to the console's width.
         $ErrorActionPreference = 'Continue'
         try {
             $lines = & pwsh -NoProfile -File $audit -Path $folder.FullName -ReportFile (Join-Path $fixtures $case.Report) 2>&1 |

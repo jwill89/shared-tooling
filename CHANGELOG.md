@@ -8,6 +8,14 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `standards/docs-and-agents.md` (Working in a repo): everything a repo holds is written in American English, its docs, comments, commit messages and user-facing copy, and its code's identifiers, file names, CSS classes, tokens and API fields (`color`, not `colour`). A name something else defines keeps its own spelling, such as GitHub's `cancelled()`. `naming.md` and `comments.md` point to it.
+
+### Changed
+
+- shared-tooling's own text is in American English. Two headings a project's AGENTS.md may cite are renamed: accessibility.md's "Colour and contrast" is now "Color and contrast", and css.md's "Tokens and colour" is now "Tokens and color". The `.gitattributes` and golangci template comments change their spelling too, and `task shared:update` re-syncs both into a project, as it always does.
+
 ## [2.19.5] - 2026-11-29
 
 ### Fixed
@@ -68,7 +76,7 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ### Changed
 
-- `web.yml`'s audit step honours the `osv-scanner.toml` beside the front end's lockfile, the file OSV-Scanner reads. It passes over each advisory an `[[IgnoredVulns]]` entry names by its GHSA id until the entry's `ignoreUntil`, printing each with its reason, and passes over with them each package npm flags only through those, such as `vue-router` through `picomatch`. Any other advisory of high severity or above in the packages that ship still fails it, and with no `osv-scanner.toml` it passes and fails as `npm audit --audit-level=high --omit=dev` did. `standards/packages.md` (Audits) says so.
+- `web.yml`'s audit step honors the `osv-scanner.toml` beside the front end's lockfile, the file OSV-Scanner reads. It passes over each advisory an `[[IgnoredVulns]]` entry names by its GHSA id until the entry's `ignoreUntil`, printing each with its reason, and passes over with them each package npm flags only through those, such as `vue-router` through `picomatch`. Any other advisory of high severity or above in the packages that ship still fails it, and with no `osv-scanner.toml` it passes and fails as `npm audit --audit-level=high --omit=dev` did. `standards/packages.md` (Audits) says so.
 - `repo/osv-scanner.example.toml` holds an entry for picomatch's ReDoS advisory (GHSA-fc5q-39xc-vjpf, through 4.0.7, no fixed release yet), which comes with Vite, Vitest, Stylelint, vue-tsc, ESLint's fast-glob and vue-router 5's build plugin. A project copies it beside each lockfile that has picomatch once it has checked its built app holds none of picomatch's code.
 
 ## [2.17.0] - 2026-11-17
@@ -76,8 +84,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 ### Added
 
 - `changes.yml` runs only the CI jobs a change needs. A project's `ci.yml` names its areas in a `changes` job, and each job's `if:` reads whether its area changed (`fromJSON(needs.changes.outputs.areas).<area>`).
-  - A push is compared with the newest commit of the branch whose CI passed, so a failed or cancelled run's changes are checked by the next one; a pull request is compared with its base.
-  - Every job runs when `.github/`, `shared`, the Taskfile, `.editorconfig` or `.gitattributes` change; when a changed file matches no area and isn't Markdown, the licence or editor settings; and on any event other than a push or pull request.
+  - A push is compared with the newest commit of the branch whose CI passed, so a failed or canceled run's changes are checked by the next one; a pull request is compared with its base.
+  - Every job runs when `.github/`, `shared`, the Taskfile, `.editorconfig` or `.gitattributes` change; when a changed file matches no area and isn't Markdown, the license or editor settings; and on any event other than a push or pull request.
   - `scripts` (PowerShell files) and `lockfiles` come with every repo.
   - A job that needs one that may be skipped, such as the release job, starts its `if:` with `!failure() && !cancelled()`.
   - `task shared:ci:changes` prints which jobs a push of the working tree would run.
@@ -210,7 +218,7 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ### Added
 
-- `codeql.yml` analyses Python, and Go, which CodeQL builds: `go-version-file` sets up the module's Go, and `download-artifact` with `download-path` brings in the front end's build for a binary that embeds it.
+- `codeql.yml` analyzes Python, and Go, which CodeQL builds: `go-version-file` sets up the module's Go, and `download-artifact` with `download-path` brings in the front end's build for a binary that embeds it.
 
 ### Changed
 
@@ -248,7 +256,7 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ### Added
 
-- `standards/naming.md`: a project's repo is named for its type and then the project, such as `discord-bot-quizbot` or `site-harbour-books`.
+- `standards/naming.md`: a project's repo is named for its type and then the project, such as `discord-bot-quizbot` or `site-harbor-books`.
 - `standards/README.md`: an `AGENTS.md` keeps a "Not yet meeting the standards" list, each item saying what falls short of which rule and since when. A departure counts only when it states its reason, and a project meets the standards once that list is empty and holds every gap.
 - `standards/deploy-and-ops.md`: one list of what `docs/ops.md` holds: host setup (a script, or the commands a static or PHP site on the shared host needs), backups, restore steps, the restore drill and the date it last ran, production-only checks, `Upgrading to x.y.z`, rolling back and logs.
 - `codeql.yml`: CodeQL for a public repo, over its JavaScript and TypeScript, C# and workflows.
@@ -398,7 +406,7 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 - `task shared:push`, for a project's `task push`: on a clean tree, it lists the in-range updates Dependabot would open, takes them once you agree as one `chore(deps)` commit, scans for advisories, runs `task check` and pushes. Majors are listed for Dependabot to open one by one.
 - `task shared:deps` and `task shared:deps:update`: the updates Dependabot would open for npm, Go, Composer, NuGet and GitHub Actions; `deps:update` takes the in-range ones.
-- `task shared:vuln`: OSV-Scanner over every lockfile the repo tracks, as CI's OSV job scans them, honouring each `osv-scanner.toml`.
+- `task shared:vuln`: OSV-Scanner over every lockfile the repo tracks, as CI's OSV job scans them, honoring each `osv-scanner.toml`.
 - `repo/osv-scanner.example.toml`: the advisories in lint, test and build tooling that OSV-Scanner may pass over, for a project to copy beside a lockfile. `standards/packages.md` says when an advisory may be passed over.
 
 ### Fixed

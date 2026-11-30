@@ -2,7 +2,7 @@
 
 How every project's HTTP API, its OpenAPI spec, its generated client and its live feeds are shaped, in Go, PHP and Python alike.
 
-Where an RFC describes a behaviour, the API follows it ([README.md](README.md) says which RFCs count): RFC 9110 for methods, statuses and conditional requests, RFC 9111 for caching, RFC 9457 for error bodies. Sign-in, access and limits are in [security.md](security.md); static files and the app shell are in [performance.md](performance.md).
+Where an RFC describes a behavior, the API follows it ([README.md](README.md) says which RFCs count): RFC 9110 for methods, statuses and conditional requests, RFC 9111 for caching, RFC 9457 for error bodies. Sign-in, access and limits are in [security.md](security.md); static files and the app shell are in [performance.md](performance.md).
 
 ## Paths and methods
 

@@ -11,7 +11,7 @@
 *.cmd text eol=crlf
 
 # Binary: listed rather than left to content detection, so a text-looking header is
-# never normalised into corruption.
+# never normalized into corruption.
 *.png binary
 *.jpg binary
 *.jpeg binary

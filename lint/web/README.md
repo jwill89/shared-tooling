@@ -87,7 +87,7 @@ The project holds shared-tooling as a submodule at `shared/`, so from a front en
 
    export default {
      extends: ['@jwill89/lint-web/stylelint'],
-     rules: paletteRules('Use a tokens.css colour: var(--x), or color-mix(in srgb, var(--x) N%, transparent) for a tint'),
+     rules: paletteRules('Use a tokens.css color: var(--x), or color-mix(in srgb, var(--x) N%, transparent) for a tint'),
      overrides: [{ files: ['src/assets/tokens.css'], rules: { 'color-no-hex': null } }],
    }
    ```
