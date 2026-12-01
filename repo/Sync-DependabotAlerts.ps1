@@ -40,6 +40,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
 
 # The start of every comment this writes, by which it knows the alerts it dismissed.
 $prefix = 'osv-scanner.toml'
@@ -57,7 +58,7 @@ try {
     # repo's root) and the advisory's id.
     $today = (Get-Date).Date
     $entries = @{}
-    foreach ($file in git ls-files -- '*osv-scanner.toml') {
+    foreach ($file in Invoke-Utf8Output { git -c core.quotePath=false ls-files -- '*osv-scanner.toml' }) {
         $folder = (Split-Path -Parent $file) -replace '\\', '/'
         $text = Get-Content -Raw -LiteralPath $file
         foreach ($block in ($text -split '\[\[IgnoredVulns\]\]' | Select-Object -Skip 1)) {
@@ -81,7 +82,7 @@ try {
         }
     }
 
-    $lines = gh api "repos/$repo/dependabot/alerts?per_page=100" --paginate --jq '.[] | {number, state, comment: .dismissed_comment, manifest: .dependency.manifest_path, ghsa: .security_advisory.ghsa_id, cve: .security_advisory.cve_id, package: .dependency.package.name}' 2>&1
+    $lines = Invoke-Utf8Output { gh api "repos/$repo/dependabot/alerts?per_page=100" --paginate --jq '.[] | {number, state, comment: .dismissed_comment, manifest: .dependency.manifest_path, ghsa: .security_advisory.ghsa_id, cve: .security_advisory.cve_id, package: .dependency.package.name}' 2>&1 }
     if ($LASTEXITCODE -ne 0) {
         if ("$lines" -match 'disabled') {
             Write-Output "Dependabot alerts are off for $repo; there are none to hold to osv-scanner.toml."

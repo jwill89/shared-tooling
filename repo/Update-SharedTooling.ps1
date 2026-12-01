@@ -57,6 +57,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
 
 # Whether a version, such as 17.16.0, is in an npm range, such as ^18.0.0, ~6.0.3,
 # >=1.2 <2, 1.x or `a || b`. A prerelease is ordered as SemVer orders it, without npm's
@@ -181,7 +183,7 @@ if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
 }
 
 $shared = Split-Path -Parent $PSScriptRoot
-$root = git -C $shared rev-parse --show-superproject-working-tree
+$root = Invoke-Utf8Output { git -C $shared rev-parse --show-superproject-working-tree }
 if (-not $root) {
     throw 'This copy of shared-tooling is not a submodule of a project.'
 }
@@ -231,7 +233,7 @@ if ($adopted -notcontains $false) {
 if (-not $SkipInstall) {
     Push-Location -LiteralPath $root
     try {
-        $tracked = git ls-files
+        $tracked = Invoke-Utf8Output { git -c core.quotePath=false ls-files }
 
         # The Go configs the template made, wherever their modules sit.
         foreach ($config in $tracked | Where-Object { $_ -match '(^|/)\.golangci\.yml$' }) {
@@ -301,7 +303,7 @@ if (-not $SkipInstall) {
 # Each front end with Vitest gets its specs' tsconfig.vitest.json written, or the shared
 # base added to its extends, as web.yml checks it; what can't be put right is named.
 if (Get-Command node -ErrorAction SilentlyContinue) {
-    foreach ($manifest in git -C $root ls-files | Where-Object { $_ -match '(^|/)package\.json$' -and $_ -notmatch "^$([regex]::Escape($sharedRel))/" }) {
+    foreach ($manifest in Invoke-Utf8Output { git -C $root -c core.quotePath=false ls-files } | Where-Object { $_ -match '(^|/)package\.json$' -and $_ -notmatch "^$([regex]::Escape($sharedRel))/" }) {
         $path = Join-Path $root $manifest
         if ((Get-Content -Raw -LiteralPath $path).Contains('"vitest"')) {
             $dir = Split-Path -Parent $path

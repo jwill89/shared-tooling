@@ -8,6 +8,12 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- `task shared:update` works in a project whose path has a letter outside ASCII, such as an accented one. There it moved only the submodule: the workflow refs and the repo files stayed as they were, and the reinstall stopped with "Cannot find path". The move to this release works too, since the release's own copy does everything after the checkout. `Sync-RepoFiles.ps1`, run without `-Path`, now finds such a project as well.
+- The tasks and workflows that list a repo's files no longer pass over one whose path has a letter outside ASCII. `task shared:ci:changes` and `changes.yml` count it toward its area, `task shared:lint:scripts` and `pwsh.yml` lint it, `task shared:vuln` and `osv.yml` scan it, `task shared:deps`, `task shared:deps:update` and `task shared:deps:alerts` read it, and `task shared:push` commits the updates taken in it.
+- `task shared:ci:report` shows run titles and failed-step logs as they are, where a console that isn't UTF-8 garbled any letter outside ASCII, and finds the runs of a branch whose name has one. `Invoke-CiCheck.ps1` keeps such letters in a check's output and in the files its findings name on a Windows runner too.
+
 ## [2.19.6] - 2026-11-30
 
 ### Added

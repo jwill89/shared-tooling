@@ -62,6 +62,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot 'CiReport.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '../repo/Utf8Output.psm1') -Force
 
 $builtIn = [ordered]@{
     scripts   = '**/*.ps1 **/*.psm1 **/*.psd1'
@@ -194,7 +195,7 @@ if ($env:GITHUB_WORKFLOW_REF) {
 if ($Base) {
     $why = 'the base given'
 } elseif ($local) {
-    $branch = git branch --show-current
+    $branch = Invoke-Utf8Output { git branch --show-current }
     $Base = Get-PassingCommit -Branch $branch -WorkflowName $workflowName
     $why = 'the last commit whose CI passed'
     if (-not $Base -or -not (Test-Commit -Commit $Base)) {
@@ -222,9 +223,9 @@ if (-not $all) {
         $all = 'this commit already passed, so this run is a deliberate re-run'
     } else {
         if ($local) {
-            $changed = @(git diff --name-only --no-renames $Base) + @(git ls-files --others --exclude-standard)
+            $changed = @(Invoke-Utf8Output { git -c core.quotePath=false diff --name-only --no-renames $Base }) + @(Invoke-Utf8Output { git -c core.quotePath=false ls-files --others --exclude-standard })
         } else {
-            $changed = @(git diff --name-only --no-renames $Base HEAD)
+            $changed = @(Invoke-Utf8Output { git -c core.quotePath=false diff --name-only --no-renames $Base HEAD })
         }
         if ($LASTEXITCODE) {
             $all = "git couldn't list the files changed since $Base"

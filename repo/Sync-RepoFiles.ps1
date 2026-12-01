@@ -41,6 +41,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
 
 $marker = '# ---- project: lines below this one are this repo''s own ----'
 $files = [ordered]@{
@@ -49,7 +51,7 @@ $files = [ordered]@{
 }
 
 if (-not $Path) {
-    $Path = git -C $PSScriptRoot rev-parse --show-superproject-working-tree
+    $Path = Invoke-Utf8Output { git -C $PSScriptRoot rev-parse --show-superproject-working-tree }
     if (-not $Path) {
         throw 'Not inside a submodule; pass -Path with the repo to sync.'
     }

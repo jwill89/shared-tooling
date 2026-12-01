@@ -41,6 +41,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot '../repo/Utf8Output.psm1') -Force
 
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw 'gh, the GitHub CLI, is needed to read CI runs; install it and sign in with gh auth login.'
@@ -48,12 +49,12 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
 
 if (-not $Run) {
     if (-not $Branch) {
-        $Branch = git branch --show-current
+        $Branch = Invoke-Utf8Output { git branch --show-current }
         if ($LASTEXITCODE -or -not $Branch) {
             throw 'No branch is checked out here; pass -Branch or -Run.'
         }
     }
-    $listed = gh run list --workflow $Workflow --branch $Branch --limit 20 --json 'databaseId,status,conclusion,headSha,displayTitle,url,createdAt'
+    $listed = Invoke-Utf8Output { gh run list --workflow $Workflow --branch $Branch --limit 20 --json 'databaseId,status,conclusion,headSha,displayTitle,url,createdAt' }
     if ($LASTEXITCODE) {
         throw "gh couldn't list the $Workflow runs of $Branch."
     }
@@ -87,7 +88,7 @@ $markdown = Join-Path $OutDirectory 'ci-report.md'
 if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $markdown)) {
     Write-Output "Run $Run has no CI report: it ran before the report existed, or its report job didn't run. The last lines of its failed steps' logs:"
     Write-Output ''
-    $log = gh run view $Run --log-failed
+    $log = Invoke-Utf8Output { gh run view $Run --log-failed }
     if ($LASTEXITCODE) {
         throw "gh couldn't read run $Run's failed steps."
     }

@@ -68,12 +68,13 @@ tasks:
       - node scripts/test-presets.mjs
 
   test:scripts:
-    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, and runner/CiRunner.psm1's limits and its calls into WSL
+    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, runner/CiRunner.psm1's limits and its calls into WSL, and repo/Update-SharedTooling.ps1 in a project whose path isn't ASCII
     cmds:
       - pwsh -NoProfile -File scripts/Test-NpmAudit.ps1
       - node scripts/test-npm-take-updates.mjs
       - pwsh -NoProfile -File scripts/Test-CiShare.ps1
       - pwsh -NoProfile -File scripts/Test-CiRunner.ps1
+      - pwsh -NoProfile -File scripts/Test-SharedUpdate.ps1
 
   release:
     desc: Make a release (-- 1.1.0) - the version everywhere, the CHANGELOG entry and its links, a commit and a tag

@@ -55,6 +55,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot 'CiReport.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '../repo/Utf8Output.psm1') -Force
 
 $directory = (Get-Location).Path
 $output = [System.Collections.Generic.List[string]]::new()
@@ -66,10 +67,13 @@ try {
     # A line the command writes to stderr arrives as an error record; it is output here,
     # not an error of this script's.
     $ErrorActionPreference = 'Continue'
-    & $Shell -o pipefail -c $Command 2>&1 | ForEach-Object {
-        $text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
-        Write-Host $text
-        $output.Add($text)
+    Invoke-Utf8Output -ArgumentList $Shell, $Command -ScriptBlock {
+        param($Program, $Text)
+        & $Program -o pipefail -c $Text 2>&1 | ForEach-Object {
+            $text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+            Write-Host $text
+            $output.Add($text)
+        }
     }
     $code = $LASTEXITCODE
 } finally {
@@ -94,7 +98,7 @@ function Write-CheckRecord {
     }
     $stem = '{0:000}-{1}' -f $index, $slug
 
-    $root = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { (git rev-parse --show-toplevel 2>$null) }
+    $root = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { (Invoke-Utf8Output { git rev-parse --show-toplevel 2>$null }) }
     if (-not $root) {
         $root = $directory
     }
@@ -126,7 +130,7 @@ function Write-CheckRecord {
     }
 
     if ($code -ne 0) {
-        $tracked = @(git -C $root ls-files 2>$null)
+        $tracked = @(Invoke-Utf8Output { git -C $root -c core.quotePath=false ls-files 2>$null })
         $findings = @(Get-CiFinding -Line $output.ToArray() -Directory $directory -Root $root -TrackedFile $tracked | Select-Object -First 200)
         $check.findings = @($findings | Select-Object -Property file, line, column, severity, rule, message)
         $check.excerpt = Get-CiExcerpt -Line $output.ToArray() -Count $(if ($findings.Count) { 20 } else { 60 })

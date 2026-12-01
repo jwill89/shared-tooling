@@ -75,6 +75,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
 
 function Get-VersionPart {
     # The numbers of a version: 'v0.58.1-0.2026' and '1.2.3' alike give major, minor, patch.
@@ -421,7 +422,7 @@ function Add-Update {
 $root = (Resolve-Path -LiteralPath $Path).Path
 Push-Location -LiteralPath $root
 try {
-    $tracked = @(git ls-files | Where-Object { $_ -notmatch '^shared/' -and $_ -notmatch '(^|/)node_modules/' })
+    $tracked = @(Invoke-Utf8Output { git -c core.quotePath=false ls-files } | Where-Object { $_ -notmatch '^shared/' -and $_ -notmatch '(^|/)node_modules/' })
     $script:holds = Read-DependabotHold -File '.github/dependabot.yml'
     $script:entries = [System.Collections.Generic.List[object]]::new()
     $script:held = 0

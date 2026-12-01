@@ -66,6 +66,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
 
 function Write-Step { param([string] $Text) Write-Host "==> $Text" -ForegroundColor Cyan }
 function Exit-Push { param([string] $Text) Write-Host "`n$Text" -ForegroundColor Red; exit 1 }
@@ -194,7 +195,7 @@ try {
             # Only the manifests and lockfiles the updates change are committed, Python's .in
             # files and the .txt compiled beside each among them; anything else changed stops
             # here to be looked at.
-            $changed = @(git status --porcelain | ForEach-Object { $_.Substring(3).Trim('"') })
+            $changed = @(Invoke-Utf8Output { git -c core.quotePath=false status --porcelain } | ForEach-Object { $_.Substring(3).Trim('"') })
             $dependencyFile = '(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|go\.(mod|sum)|composer\.(json|lock)|packages\.lock\.json|[^/]+\.csproj)$'
             $other = @($changed | Where-Object {
                     $_ -notmatch $dependencyFile -and

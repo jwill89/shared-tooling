@@ -99,7 +99,7 @@ The kit covers dialog and confirm, toast, button and icon button, text, number a
 - A failed request never shows a success notice. [test]
 - A failed data load after sign-in is never reported as a rejected sign-in. [test]
 - Each async action has its own loading flag, which shows its spinner and disables its button while it runs. [review]
-- A button is never greyed out because the form is incomplete; pressing it says what is missing. [review]
+- A button is never grayed out because the form is incomplete; pressing it says what is missing. [review]
 - UI that depends on settings or on sign-in waits for them before it renders, so a default never flashes (`v-cloak` on `#app` until the app mounts). [review]
 - An optimistic change, such as a reorder, shows at once, saves in the background, and reverts if the save fails. [review]
 

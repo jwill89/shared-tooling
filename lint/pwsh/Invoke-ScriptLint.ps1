@@ -55,6 +55,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot '../../repo/Utf8Output.psm1') -Force
 $settings = Join-Path $PSScriptRoot 'PSScriptAnalyzerSettings.psd1'
 
 if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
@@ -74,7 +75,7 @@ $crash = $null
 Push-Location -LiteralPath $Path
 try {
     # A tracked file deleted but not yet committed is still listed; there is nothing to lint.
-    $files = @(git ls-files '*.ps1' '*.psm1' '*.psd1' | Where-Object { Test-Path -LiteralPath $_ })
+    $files = @(Invoke-Utf8Output { git -c core.quotePath=false ls-files '*.ps1' '*.psm1' '*.psd1' } | Where-Object { Test-Path -LiteralPath $_ })
     $findings = foreach ($file in $files) {
         $pass = 'UseCorrectCasing'
         try {

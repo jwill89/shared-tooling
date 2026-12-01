@@ -100,7 +100,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - User-supplied HTML or SVG is sanitized on the server before it is stored or served, and again in the browser before `v-html`. [review]
 - Otherwise `v-html` renders only the app's own static or generated markup, and each use carries `eslint-disable-next-line vue/no-v-html -- <where the HTML comes from>`. [lint: eslint vue/no-v-html]
 - A redirect target the client supplies (a sign-in `next`, a native client's callback) is checked on the server: a same-site path with no control characters, or an exact loopback address. [test]
-- An outbound request to a URL that users or admins set is checked at every hop: an allowlist of scheme and host when it is saved and when it is used, only public addresses (checked as each connection is dialled, DNS and redirects included), no redirect from https to http, and a file fetched only from a link the source gave. [review]
+- An outbound request to a URL that users or admins set is checked at every hop: an allowlist of scheme and host when it is saved and when it is used, only public addresses (checked as each connection is dialed, DNS and redirects included), no redirect from https to http, and a file fetched only from a link the source gave. [review]
 - An outbound call is never retried inline in a request; a scheduled job retries it. [review]
 - Work that outlives its request runs after the commit, on a fresh context. [review]
 - A failed call's error is kept without its URL's query string, so no key or id reaches a log. [review]
