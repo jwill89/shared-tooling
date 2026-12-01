@@ -11,8 +11,6 @@
 
 FROM ubuntu:24.04
 
-ARG RUNNER_VERSION
-ARG RUNNER_SHA256
 ARG POWERSHELL_VERSION=7.6.10
 ARG POWERSHELL_SHA256=81a5a944702b116ea74c88b01ba5f1f46b1cd7c42c36d85e1bae90de1230b4d1
 ARG YQ_VERSION=4.54.1
@@ -36,7 +34,9 @@ ENV GOMODCACHE=/ci-cache/go/mod \
     GOCACHE=/ci-cache/go/build \
     GOLANGCI_LINT_CACHE=/ci-cache/golangci-lint \
     npm_config_cache=/ci-cache/npm \
-    COMPOSER_CACHE_DIR=/ci-cache/composer
+    COMPOSER_CACHE_DIR=/ci-cache/composer \
+    NUGET_PACKAGES=/ci-cache/nuget \
+    UV_CACHE_DIR=/ci-cache/uv
 
 # Build tools for cgo and the race detector, git, archives, and zstd, without which
 # actions/cache writes another format and misses every cache a hosted run saved.
@@ -107,6 +107,10 @@ RUN groupadd --gid 1001 runner \
  && chmod 0440 /etc/sudoers.d/runner \
  && install -d -o runner -g runner /opt/hostedtoolcache /usr/share/dotnet /ci-cache
 
+# The runner's release comes last: every RUN after an ARG is built again when its value
+# changes, so a new runner release rebuilds this layer alone.
+ARG RUNNER_VERSION
+ARG RUNNER_SHA256
 WORKDIR /home/runner/actions-runner
 RUN test -n "$RUNNER_VERSION" && test -n "$RUNNER_SHA256" \
  && curl -fsSL -o /tmp/runner.tar.gz \

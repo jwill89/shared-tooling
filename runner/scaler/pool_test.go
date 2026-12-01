@@ -33,7 +33,11 @@ func TestCapacity(t *testing.T) {
 // cancels when it cuts the poll short.
 func pollFor(p *pool, repo string) (int, context.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
-	return p.beginPoll(repo, cancel), ctx
+	offered, ok := p.beginPoll(repo, cancel)
+	if !ok {
+		panic("pollFor: " + repo + " was due to plan again, not to poll")
+	}
+	return offered, ctx
 }
 
 func TestPoolCutsPollsShortWhenTheRoomChanges(t *testing.T) {
@@ -158,5 +162,52 @@ func TestPoolIgnoresARepoWithNoRunners(t *testing.T) {
 	p.done("a")
 	if offered, _ := pollFor(p, "a"); offered != 1 {
 		t.Fatalf("offered %d after a stray done, want 1", offered)
+	}
+}
+
+func TestPoolWakesARepoBetweenItsPolls(t *testing.T) {
+	t.Parallel()
+	p := newPool(4)
+	// Woken while it isn't polling, a repo plans again before its next poll, once.
+	p.interrupt("a")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, ok := p.beginPoll("a", cancel); ok {
+		t.Fatal("a repo woken between its polls polled instead of planning again")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("beginPoll cut short a poll it didn't begin")
+	}
+	if offered, _ := pollFor(p, "a"); offered != 4 {
+		t.Fatalf("the poll after planning again offered %d, want 4", offered)
+	}
+}
+
+func TestPoolWakesTheReposWaitingForRoom(t *testing.T) {
+	t.Parallel()
+	p := newPool(2)
+	if got := p.reserve("a", 2); got != 2 {
+		t.Fatalf("an idle machine of 2 gave %d places, want 2", got)
+	}
+	// b's jobs find no room, and b is between polls (handling a message, say) when one of
+	// a's runners exits.
+	if got := p.reserve("b", 1); got != 0 {
+		t.Fatalf("a full machine gave %d places, want 0", got)
+	}
+	_, other := pollFor(p, "c")
+	p.done("a")
+	if _, ok := p.beginPoll("b", func() {}); ok {
+		t.Fatal("a repo waiting for room wasn't woken when a place came free between its polls")
+	}
+	if other.Err() == nil {
+		t.Fatal("a poll offering no room wasn't cut short when room came free")
+	}
+	// Once its jobs have their places, b isn't woken again.
+	if got := p.reserve("b", 1); got != 1 {
+		t.Fatalf("a freed place gave %d, want 1", got)
+	}
+	p.done("a")
+	if offered, _ := pollFor(p, "b"); offered != 2 {
+		t.Fatalf("b offered %d, want its own runner and the room left, 2", offered)
 	}
 }

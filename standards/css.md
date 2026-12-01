@@ -5,7 +5,7 @@ How the front ends write styles: tokens and color, units, layout, class naming, 
 ## What the shared Stylelint enforces
 
 - Every front end's Stylelint config extends `lint/web`'s, which runs `stylelint-config-standard` and `stylelint-config-recommended-vue` on Stylelint 18 over CSS files and `.vue` style blocks: unknown or invalid properties, values and selectors, deprecated properties and keywords (`word-break: break-word` becomes `overflow-wrap: anywhere`), duplicate selectors, and a rule shadowed by one before it. [lint: stylelint stylelint-config-standard]
-- Every front end also turns on `paletteRules(message)`, with a message that names its token file, and turns it off only for that file through an `overrides` entry. [review]
+- Every front end also turns on `paletteRules(message)`, with a message that names its token file, and turns its three rules off only for that file through an `overrides` entry, as `lint/web`'s README shows. [review]
 - Prettier formats CSS and style blocks, so Stylelint checks only what formatting can't. [CI]
 
 ## Tokens and color

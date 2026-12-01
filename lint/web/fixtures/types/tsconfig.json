@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.node.json",
+  "compilerOptions": { "types": [], "skipLibCheck": false },
+  "include": ["eslint.config.ts"]
+}

@@ -2,11 +2,12 @@ name: CI
 
 # shared-tooling's own checks, the same `task check` runs: its scripts with its own
 # analyzer settings, its docs with its own Markdown config and the CHANGELOG's links, the
-# golangci sync tool linted by the template it ships, the runners' scaler as go.yml checks
-# a module, the shared ruff config loading on the Python script it ships, every workflow
-# with actionlint, every lint/web config and test preset loading from its own install, the
-# scripts' own tests, and OSV-Scanner over the lockfiles. Each job runs when its area changed (changes.yml), and a
-# run that fails ends with one report of what failed (report.yml).
+# golangci sync tool and the runners' scaler through go.yml as a project's module goes, the
+# shared ruff config loading on the Python script it ships, every workflow with
+# actionlint, every lint/web config and test preset loading from its own install and
+# linting its fixtures, the scripts' own tests, and OSV-Scanner over the lockfiles. Each job runs when its area
+# changed (changes.yml), and a run that fails ends with one report of what failed
+# (report.yml).
 
 on:
   push:
@@ -28,13 +29,13 @@ jobs:
       always: .github/** ci/** Taskfile.yml .editorconfig .gitattributes
       ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh'
       areas: |
-        go: lint/go/**
-        scaler: runner/scaler/** lint/go/**
+        go: lint/go/** test/go/**
+        scaler: runner/scaler/** lint/go/** test/go/**
         python: test/python/** lint/python/**
         workflows: .github/**
-        web: lint/web/** test/a11y/** test/web/** scripts/test-presets.mjs
-        tests: repo/Invoke-NpmAudit.ps1 scripts/Test-NpmAudit.ps1 scripts/fixtures/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs scripts/Test-CiShare.ps1 runner/CiRunner.psm1 scripts/Test-CiRunner.ps1 repo/Update-SharedTooling.ps1 repo/Sync-RepoFiles.ps1 repo/Utf8Output.psm1 scripts/Test-SharedUpdate.ps1
-        osv: repo/Invoke-VulnerabilityScan.ps1
+        web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs
+        tests: repo/Invoke-NpmAudit.ps1 repo/OsvScannerConfig.psm1 scripts/Test-NpmAudit.ps1 scripts/fixtures/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs scripts/Test-CiShare.ps1 runner/CiRunner.psm1 scripts/Test-CiRunner.ps1 repo/Update-SharedTooling.ps1 repo/Sync-RepoFiles.ps1 repo/Utf8Output.psm1 repo/Test-SharedVersion.ps1 repo/Version.psm1 scripts/Test-SharedUpdate.ps1 scripts/New-Release.ps1 repo/Update-ChangelogLinks.ps1 scripts/Test-NewRelease.ps1
+        osv: repo/Invoke-VulnerabilityScan.ps1 repo/Utf8Output.psm1
 
   scripts:
     needs: changes
@@ -48,150 +49,59 @@ jobs:
     with:
       shared-path: .
 
+  # The golangci sync tool, linted by the template it ships.
   go:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).go
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
-    defaults:
-      run:
-        working-directory: lint/go
-    env:
-      CI_TOOLS: ${{ github.workspace }}/ci
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: lint/go/go.mod
-          cache-dependency-path: lint/go/go.sum
-          # A self-hosted runner keeps Go's caches itself (runner/README.md).
-          cache: ${{ runner.environment == 'github-hosted' }}
-      - name: golangci config is current
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci config is current' -Command 'go run . -dir . -check'
-      - name: go vet
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'go vet' -Command 'go vet ./...'
-      # The versions go.yml defaults to, so a release that can't analyze current Go fails
-      # here before it reaches a project.
-      - name: golangci-lint
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci-lint' -Command 'go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run'
-      - name: govulncheck
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'govulncheck' -Command 'go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...'
-      - name: CI report
-        id: ci-report
-        if: failure()
-        continue-on-error: true
-        shell: pwsh
-        run: '& "$env:CI_TOOLS/Complete-CiReport.ps1"'
-      - name: Upload the CI report
-        if: failure() && steps.ci-report.outputs.name != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.ci-report.outputs.name }}
-          path: ${{ runner.temp }}/ci-report
-          retention-days: 7
-          if-no-files-found: ignore
+    uses: ./.github/workflows/go.yml
+    with:
+      dir: lint/go
+      shared-path: .
 
-  # go.yml's steps, which can't be called here: it finds the sync tool under shared/.
+  # Both builds: the Linux one in its container, the Windows one for Windows jobs.
   scaler:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).scaler
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
-    defaults:
-      run:
-        working-directory: runner/scaler
-    env:
-      CI_TOOLS: ${{ github.workspace }}/ci
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: runner/scaler/go.mod
-          cache-dependency-path: runner/scaler/go.sum
-          # A self-hosted runner keeps Go's caches itself (runner/README.md).
-          cache: ${{ runner.environment == 'github-hosted' }}
-      - name: golangci config is current
-        working-directory: lint/go
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci config is current' -Command 'go run . -dir ../../runner/scaler -check'
-      - name: go vet
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'go vet' -Command 'go vet ./...'
-      # The build the Windows scaler runs, which the steps here otherwise never compile.
-      - name: go vet (Windows)
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'go vet (Windows)' -Command 'GOOS=windows go vet ./...'
-      - name: golangci-lint
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci-lint' -Command 'go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run'
-      - name: govulncheck
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'govulncheck' -Command 'go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...'
-      - name: Tests
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Tests' -Command 'go test -race -shuffle=on ./...'
-      - name: CI report
-        id: ci-report
-        if: failure()
-        continue-on-error: true
-        shell: pwsh
-        run: '& "$env:CI_TOOLS/Complete-CiReport.ps1"'
-      - name: Upload the CI report
-        if: failure() && steps.ci-report.outputs.name != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.ci-report.outputs.name }}
-          path: ${{ runner.temp }}/ci-report
-          retention-days: 7
-          if-no-files-found: ignore
+    uses: ./.github/workflows/go.yml
+    with:
+      dir: runner/scaler
+      shared-path: .
+      vet-goos: windows
 
   python:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).python
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
+      RUFF_VERSION: 0.17.5
+      MYPY_VERSION: 2.4.0
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # uv's cache keeps the tools' downloads, by their versions, on GitHub's runners.
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: 0.13.5
-          enable-cache: false
+          cache-dependency-glob: lint/python/ruff.toml
+          cache-suffix: ruff-${{ env.RUFF_VERSION }}-mypy-${{ env.MYPY_VERSION }}
       # The shared ruff config loads, linting and formatting test/python's script, at the
       # versions the Taskfile's lint:python runs.
       - name: ruff check
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff check' -Command 'uvx ruff@0.17.5 check --config lint/python/ruff.toml --no-cache test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff check' -Command 'uvx "ruff@$RUFF_VERSION" check --config lint/python/ruff.toml --no-cache test/python'
       - name: ruff format
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff format' -Command 'uvx ruff@0.17.5 format --check --config lint/python/ruff.toml --no-cache test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff format' -Command 'uvx "ruff@$RUFF_VERSION" format --check --config lint/python/ruff.toml --no-cache test/python'
       - name: mypy
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'mypy' -Command 'uvx mypy@2.4.0 --strict test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'mypy' -Command 'uvx "mypy@$MYPY_VERSION" --strict test/python'
       - name: CI report
         id: ci-report
         if: failure()
@@ -210,23 +120,34 @@ jobs:
   workflows:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).workflows
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
+      ACTIONLINT_VERSION: v1.7.12
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version: stable
-          # A self-hosted runner keeps Go's caches itself (runner/README.md).
-          cache: ${{ runner.environment == 'github-hosted' }}
+          go-version-file: lint/go/go.mod
+          cache: false
+      # actionlint's build, kept by its version and Go's; a self-hosted runner keeps Go's
+      # caches itself (runner/README.md).
+      - name: actionlint's build
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: actionlint-${{ runner.os }}-${{ env.ACTIONLINT_VERSION }}-${{ hashFiles('lint/go/go.mod') }}
       - name: actionlint
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'actionlint' -Command 'go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'actionlint' -Command 'go run "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"'
       - name: CI report
         id: ci-report
         if: failure()
@@ -245,18 +166,21 @@ jobs:
   web:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).web
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # npm's download cache through GitHub's on its runners alone; a self-hosted runner
+      # keeps it itself (runner/README.md).
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-          cache: npm
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: |
             lint/web/package-lock.json
             test/a11y/package-lock.json
@@ -294,8 +218,9 @@ jobs:
   tests:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).tests
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
     steps:
@@ -325,6 +250,11 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Update script' -Command 'pwsh -NoProfile -File scripts/Test-SharedUpdate.ps1'
+      # After setup-node: the release script runs npm version.
+      - name: Release script
+        shell: pwsh
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Release script' -Command 'pwsh -NoProfile -File scripts/Test-NewRelease.ps1'
       - name: CI report
         id: ci-report
         if: failure()

@@ -1,11 +1,12 @@
 /**
  * Tests repo/npm-take-updates.mjs on made-up projects: what `task test:scripts` and CI's
- * tests job run. Each case writes a package.json, a package-lock.json and a folder under
- * node_modules for each lockfile entry into a scratch folder, runs the script there with the
- * case's updates, and checks which entries and folders it dropped and how package.json's
- * ranges rose. It prints ok or FAIL for each case, and exits 1 when any fails.
+ * tests job run. Each case writes a package.json, a package-lock.json and a folder for each
+ * lockfile entry into a scratch project, beside a scratch folder for the entries a key outside
+ * the project names (../shared/...), runs the script there with the case's updates, and checks
+ * which entries and folders it dropped, how package.json's ranges rose, and what it named on
+ * stderr. It prints ok or FAIL for each case, and exits 1 when any fails.
  */
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,9 +14,15 @@ import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('../repo/npm-take-updates.mjs', import.meta.url))
 
-/** A scratch project holding these devDependencies and lockfile entries, keyed as npm keys them. */
+/**
+ * A scratch project holding these devDependencies and lockfile entries, keyed as npm keys them,
+ * in a folder of its own so a key such as ../shared/... lands beside it: the scratch root and
+ * the project's folder.
+ */
 function project(devDependencies, packages) {
-  const dir = mkdtempSync(join(tmpdir(), 'npm-take-updates-'))
+  const root = mkdtempSync(join(tmpdir(), 'npm-take-updates-'))
+  const dir = join(root, 'app')
+  mkdirSync(dir)
   const json = (value) => `${JSON.stringify(value, null, 2)}\n`
   writeFileSync(
     join(dir, 'package.json'),
@@ -32,7 +39,7 @@ function project(devDependencies, packages) {
     mkdirSync(join(dir, key), { recursive: true })
     writeFileSync(join(dir, key, 'package.json'), json({ name: key, version: entry.version }))
   }
-  return dir
+  return { root, dir }
 }
 
 const types = {
@@ -123,13 +130,53 @@ const cases = [
     ],
     after: { '@tiptap/core': '^3.35.1', '@tiptap/starter-kit': '^3.35.0' },
   },
+  {
+    name: "an npm: alias's own range rises, still naming the package it aliases",
+    devDependencies: { vue2: 'npm:vue@^2.7.0', scoped2: 'npm:@example/pkg@~1.2.0' },
+    packages: {
+      'node_modules/scoped2': { version: '1.2.0' },
+      'node_modules/vue2': { version: '2.7.0' },
+    },
+    updates: ['vue2@2.7.16', 'scoped2@1.2.5'],
+    dropped: ['node_modules/scoped2', 'node_modules/vue2'],
+    after: { vue2: 'npm:vue@^2.7.16', scoped2: 'npm:@example/pkg@~1.2.5' },
+  },
+  {
+    name: 'a range that is not plain is left as written, named on stderr, its entries kept',
+    devDependencies: { eslint: '^10.15.0 || ^11.0.0', lodash: '>=4.17.0 <5', 'left-pad': '*' },
+    packages: {
+      'node_modules/eslint': { version: '10.15.0' },
+      'node_modules/left-pad': { version: '1.3.0' },
+      'node_modules/lodash': { version: '4.17.20' },
+    },
+    updates: ['eslint@10.16.0', 'lodash@4.17.21', 'left-pad@1.3.1'],
+    dropped: [],
+    after: { eslint: '^10.15.0 || ^11.0.0', lodash: '>=4.17.0 <5', 'left-pad': '*' },
+    stderr: [
+      'eslint "^10.15.0 || ^11.0.0" (devDependencies)',
+      'lodash ">=4.17.0 <5" (devDependencies)',
+      'left-pad "*" (devDependencies)',
+    ],
+  },
+  {
+    name: "only the project's own node_modules entries go, not a linked package's from outside it",
+    devDependencies: { '@types/node': '^26.6.10' },
+    packages: {
+      '../shared/lint/web/node_modules/@types/node': { version: '26.6.10' },
+      'node_modules/@types/node': { version: '26.6.10' },
+    },
+    updates: ['@types/node@26.6.11'],
+    dropped: ['node_modules/@types/node'],
+    after: { '@types/node': '^26.6.11' },
+  },
 ]
 
 /** Why a case's run differs from what it expects, or nothing when it matches. */
 function check(test) {
-  const dir = project(test.devDependencies, test.packages)
+  const { root, dir } = project(test.devDependencies, test.packages)
   try {
-    execFileSync(process.execPath, [script, dir, ...test.updates], { stdio: 'pipe' })
+    const run = spawnSync(process.execPath, [script, dir, ...test.updates], { encoding: 'utf8' })
+    if (run.status !== 0) return `exited ${run.status}: ${run.stderr}`
     const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'))
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     const problems = []
@@ -146,9 +193,13 @@ function check(test) {
     if (JSON.stringify(pkg.devDependencies) !== JSON.stringify(test.after)) {
       problems.push(`package.json holds ${JSON.stringify(pkg.devDependencies)}`)
     }
+    for (const text of test.stderr ?? []) {
+      if (!run.stderr.includes(text)) problems.push(`stderr lacks ${text}`)
+    }
+    if (!test.stderr && run.stderr) problems.push(`stderr: ${run.stderr.trim()}`)
     return problems.join('; ')
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
   }
 }
 

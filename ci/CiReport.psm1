@@ -2,7 +2,8 @@
 <#
 .SYNOPSIS
 What the CI scripts share: reading a check's output for the problems it names, writing a
-check as Markdown, and matching repo paths against globs.
+check as Markdown, matching repo paths against globs, keeping credentials out of a report,
+and asking GitHub's API from a runner.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -428,4 +429,70 @@ function Split-GlobList {
     , @(($Text -split '\s+') | ForEach-Object { $_.Trim("'", '"') } | Where-Object { $_ })
 }
 
-Export-ModuleMember -Function ConvertTo-PlainText, ConvertTo-CommandValue, Resolve-CiPath, Get-CiFinding, Get-CiExcerpt, ConvertTo-MarkdownCell, ConvertTo-CiCheckMarkdown, ConvertTo-GlobRegex, Test-GlobMatch, Split-GlobList
+function Hide-CiCredential {
+    <#
+    .SYNOPSIS
+    The text with the user and password of every URL in it (scheme://user:pass@host) replaced by ***.
+
+    .DESCRIPTION
+    A report goes up as an artifact, which anyone who can read a public repo can download,
+    and GitHub masks only the secrets it was given; a clone URL with a token in it, printed
+    by a failing tool, would otherwise be kept there as it is.
+    #>
+    [OutputType([string])]
+    param([AllowEmptyString()] [AllowNull()] [string]$Text)
+    if (-not $Text) {
+        return $Text
+    }
+    $Text -replace '(?<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@', '${scheme}***@'
+}
+
+function ConvertTo-CiSlug {
+    <#
+    .SYNOPSIS
+    A name fit for a file or an artifact: lowercase letters and digits, runs of anything else as one -.
+    #>
+    [OutputType([string])]
+    param([AllowEmptyString()] [string]$Text, [int]$MaxLength = 0)
+    $slug = ("$Text".ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    if ($MaxLength -gt 0 -and $slug.Length -gt $MaxLength) {
+        $slug = $slug.Substring(0, $MaxLength).TrimEnd('-')
+    }
+    $slug
+}
+
+function Get-CiReportDirectory {
+    <#
+    .SYNOPSIS
+    The job's report folder: CI_REPORT_DIR, else ci-report in the runner's temp folder, else nothing outside a runner.
+    #>
+    [OutputType([string])]
+    param()
+    if ($env:CI_REPORT_DIR) {
+        return $env:CI_REPORT_DIR
+    }
+    if ($env:RUNNER_TEMP) {
+        return (Join-Path $env:RUNNER_TEMP 'ci-report')
+    }
+    ''
+}
+
+function Invoke-CiGitHubApi {
+    <#
+    .SYNOPSIS
+    A GET of GitHub's REST API from a runner, with the job's token: the parsed answer.
+
+    .PARAMETER Path
+    The path after the API's root, such as repos/owner/app/actions/runs/1/jobs.
+    #>
+    param([Parameter(Mandatory)] [string]$Path)
+    $api = if ($env:GITHUB_API_URL) { $env:GITHUB_API_URL } else { 'https://api.github.com' }
+    $headers = @{
+        Authorization          = "Bearer $env:GITHUB_TOKEN"
+        Accept                 = 'application/vnd.github+json'
+        'X-GitHub-Api-Version' = '2022-11-28'
+    }
+    Invoke-RestMethod -Uri "$api/$($Path.TrimStart('/'))" -Headers $headers
+}
+
+Export-ModuleMember -Function ConvertTo-PlainText, ConvertTo-CommandValue, Resolve-CiPath, Get-CiFinding, Get-CiExcerpt, ConvertTo-MarkdownCell, ConvertTo-CiCheckMarkdown, ConvertTo-GlobRegex, Test-GlobMatch, Split-GlobList, Hide-CiCredential, ConvertTo-CiSlug, Get-CiReportDirectory, Invoke-CiGitHubApi

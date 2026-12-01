@@ -89,7 +89,9 @@ function Read-CiConfig {
     # Every value reaches a command line, an API path or a limit, so each is held to a plain shape.
     if ($config.Owner -notmatch '^[A-Za-z0-9-]+$') { throw "The config's Owner '$($config.Owner)' isn't an account name." }
     if ($config.Distro -notmatch '^[A-Za-z0-9._-]+$') { throw "The config's Distro '$($config.Distro)' isn't a distro name." }
-    if ($config.Name -notmatch '^[a-z0-9][a-z0-9-]{0,39}$') { throw "The config's Name '$($config.Name)' may hold only a-z, 0-9 and -." }
+    if ($config.Name -notmatch '^[a-z0-9][a-z0-9-]{0,39}$') { throw "The config's Name '$($config.Name)' may hold only a-z, 0-9 and -, up to 40 of them." }
+    # The Windows scale set's name is Name-windows, which the scaler holds to 40 too.
+    if ($config.WindowsRepos -and $config.Name.Length -gt 32) { throw "The config's Name '$($config.Name)' may be at most 32 long with WindowsRepos, since the Windows runners' name adds -windows to it." }
     if ($config.JobMemory -notmatch '^\d+[mg]$') { throw "The config's JobMemory '$($config.JobMemory)' isn't a size such as 8g." }
     if ($config.CacheSize -notmatch '^\d+[mg]$') { throw "The config's CacheSize '$($config.CacheSize)' isn't a size such as 30g." }
     if ($config.ContainsKey('Memory') -and $config.Memory -notmatch '^\d+[mg]$') { throw "The config's Memory '$($config.Memory)' isn't a size such as 12g." }
@@ -266,14 +268,20 @@ function Wait-CiDistro {
 
 function Test-CiDistro {
     # Whether the distro is installed, or with -Running, running: asking it anything else
-    # through wsl.exe would start it.
+    # through wsl.exe would start it. Throws when WSL doesn't list its distros within 30
+    # seconds, rather than wait on it forever. With no distro at all, wsl.exe says so and
+    # fails, which is a no here.
     param(
         [Parameter(Mandatory)] [string] $Distro,
         [switch] $Running
     )
-    $list = if ($Running) { wsl.exe --list --running --quiet } else { wsl.exe --list --quiet }
-    # wsl.exe writes its lists in UTF-16, which reaches PowerShell with NULs between letters.
-    $names = $list -replace "`0", '' | ForEach-Object { $_.Trim() }
+    $arguments = if ($Running) { '--list', '--running', '--quiet' } else { '--list', '--quiet' }
+    # Invoke-CiProcess takes out the NULs of wsl.exe's UTF-16.
+    $list = Invoke-CiProcess -FilePath 'wsl.exe' -ArgumentList $arguments -TimeoutSeconds 30
+    if ($LASTEXITCODE -eq $script:TimeoutExit) {
+        throw "WSL didn't list its distros within 30 s."
+    }
+    $names = $list | ForEach-Object { $_.Trim() }
     return $names -contains $Distro
 }
 
@@ -381,14 +389,40 @@ function Get-CiRunnerRelease {
     return [pscustomobject]@{ Version = $version; Sha256 = $sums['linux-x64']; WindowsSha256 = $sums['win-x64'] }
 }
 
+function Get-CiScalerSource {
+    # The scaler's source files, name to text: go.mod, go.sum and every Go file but the
+    # tests', with -Dockerfile its Dockerfile too.
+    param([switch] $Dockerfile)
+    $source = [ordered]@{}
+    Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'scaler') -File | Sort-Object Name |
+        Where-Object { $_.Name -in 'go.mod', 'go.sum' -or ($Dockerfile -and $_.Name -eq 'Dockerfile') -or ($_.Extension -eq '.go' -and $_.Name -notlike '*_test.go') } |
+        ForEach-Object { $source[$_.Name] = Get-Content -Raw -LiteralPath $_.FullName }
+    return $source
+}
+
+function Get-CiSourceDigest {
+    # The first 12 hex digits of the SHA-256 of the files (name to text, with CRs taken out)
+    # in name order, and of -Extra after them: the same files and extras give the same
+    # digest on any checkout, so a build is named by what it was built from.
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Files,
+        [string[]] $Extra = @()
+    )
+    $parts = foreach ($name in $Files.Keys | Sort-Object) { "$name`n$(([string] $Files[$name]).Replace("`r", ''))" }
+    $identity = (@($parts) + $Extra) -join "`0"
+    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))
+    return [Convert]::ToHexString($digest).Substring(0, 12).ToLowerInvariant()
+}
+
 function Build-CiImage {
     # Builds an image in the distro from the given files (name to text), unless one of the
     # same files and build arguments is built already, points the -Alias tag at it, then
     # removes the older ones of that name no container uses. Returns the image's tag. A
-    # scaler that names the alias rather than the tag takes the new image at its next
-    # container, and never names one this removed. The files reach the distro on standard
-    # input, as a tar in base64: the distro can't read the Windows drive, and a PowerShell
-    # pipe carries only text.
+    # build pulls its base images afresh, so a rebuild takes their fixes. A scaler that
+    # names the alias rather than the tag takes the new image at its next container, and
+    # never names one this removed. The files reach the distro on standard input, as a tar
+    # in base64: the distro can't read the Windows drive, and a PowerShell pipe carries
+    # only text.
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Distro,
@@ -402,9 +436,7 @@ function Build-CiImage {
     foreach ($path in $Files.Keys | Sort-Object) {
         $texts[$path] = ([string] $Files[$path]).Replace("`r", '')
     }
-    $identity = (@($texts.Keys | ForEach-Object { "$_`n$($texts[$_])" }) + $BuildArgument) -join "`0"
-    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))
-    $tag = '{0}:{1}{2}' -f $Name, $TagPrefix, ([Convert]::ToHexString($digest).Substring(0, 12).ToLowerInvariant())
+    $tag = '{0}:{1}{2}' -f $Name, $TagPrefix, (Get-CiSourceDigest -Files $texts -Extra $BuildArgument)
 
     Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'inspect', '--format', '{{.Id}}', $tag -AllowFailure | Out-Null
     if ($LASTEXITCODE -ne 0 -and $PSCmdlet.ShouldProcess($tag, 'Build the image')) {
@@ -426,7 +458,7 @@ function Build-CiImage {
         $context = [Convert]::ToBase64String($buffer.ToArray(), [Base64FormattingOptions]::InsertLineBreaks)
         $arguments = foreach ($argument in $BuildArgument) { '--build-arg'; $argument }
         Invoke-CiDistro -Distro $Distro -InputText $context -TimeoutSeconds 3600 -Command (@(
-                'sh', '-c', 'tr -d "\r" | base64 -d | docker build --quiet --tag "$0" "$@" -', $tag
+                'sh', '-c', 'tr -d "\r" | base64 -d | docker build --pull --quiet --tag "$0" "$@" -', $tag
             ) + @($arguments)) | Out-Null
         Write-CiLog "Built $tag."
     }
@@ -459,11 +491,7 @@ function Update-CiImage {
         -Files @{ Dockerfile = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Dockerfile') } `
         -BuildArgument "RUNNER_VERSION=$($release.Version)", "RUNNER_SHA256=$($release.Sha256)"
 
-    $source = @{}
-    Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'scaler') -File |
-        Where-Object { $_.Name -in 'Dockerfile', 'go.mod', 'go.sum' -or ($_.Extension -eq '.go' -and $_.Name -notlike '*_test.go') } |
-        ForEach-Object { $source[$_.Name] = Get-Content -Raw -LiteralPath $_.FullName }
-    $scaler = Build-CiImage -Distro $Distro -Name $script:ScalerImage -Files $source
+    $scaler = Build-CiImage -Distro $Distro -Name $script:ScalerImage -Files (Get-CiScalerSource -Dockerfile)
 
     Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'prune', '--force' -AllowFailure | Out-Null
     return [pscustomobject]@{ Job = $job; Scaler = $scaler }
@@ -535,8 +563,9 @@ function Get-CiWindowsScalerSetting {
 function Update-CiWindowsRunner {
     # Makes ready what the Windows runners run, each only where it isn't already: the
     # runner's newest release, extracted once and copied for each job, and the scaler,
-    # built from scaler/ with this machine's Go. Removes the older ones nothing runs.
-    # Returns both paths.
+    # built from scaler/ with this machine's Go. Returns both paths. The older ones stay,
+    # since a running scaler may still copy from them: Remove-CiOldWindowsRunner removes
+    # them once it is stopped.
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)] [pscustomobject] $Release)
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
@@ -562,13 +591,8 @@ function Update-CiWindowsRunner {
     }
 
     $source = Join-Path $PSScriptRoot 'scaler'
-    $files = Get-ChildItem -LiteralPath $source -File |
-        Where-Object { $_.Name -in 'go.mod', 'go.sum' -or ($_.Extension -eq '.go' -and $_.Name -notlike '*_test.go') } |
-        Sort-Object Name
-    $identity = ($files | ForEach-Object { "$($_.Name)`n$((Get-Content -Raw -LiteralPath $_.FullName).Replace("`r", ''))" }) -join "`0"
-    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))
     $bin = Join-Path $script:WindowsDir 'bin'
-    $exe = Join-Path $bin ('scaler-{0}.exe' -f [Convert]::ToHexString($digest).Substring(0, 12).ToLowerInvariant())
+    $exe = Join-Path $bin ('scaler-{0}.exe' -f (Get-CiSourceDigest -Files (Get-CiScalerSource)))
     if (-not (Test-Path -LiteralPath $exe) -and $PSCmdlet.ShouldProcess($exe, 'Build the Windows scaler')) {
         Write-CiLog "Building $exe."
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
@@ -583,12 +607,21 @@ function Update-CiWindowsRunner {
         }
     }
 
-    # Older ones go once nothing runs them; a scaler still running one keeps it for now.
-    Get-ChildItem -LiteralPath $script:WindowsDir -Directory -Filter 'runner-*' |
-        Where-Object { $_.FullName -ne $runnerDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    Get-ChildItem -LiteralPath $bin -File -Filter 'scaler-*.exe' -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -ne $exe } | Remove-Item -Force -ErrorAction SilentlyContinue
     return [pscustomobject]@{ RunnerDir = $runnerDir; Scaler = $exe }
+}
+
+function Remove-CiOldWindowsRunner {
+    # Removes the runner releases and scaler builds other than -Keep's (Update-CiWindowsRunner's
+    # result). Called only while no Windows scaler runs an older one: one copies its
+    # runner's folder for each job.
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)] [pscustomobject] $Keep)
+    Get-ChildItem -LiteralPath $script:WindowsDir -Directory -Filter 'runner-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne $Keep.RunnerDir -and $PSCmdlet.ShouldProcess($_.FullName, 'Remove the older runner') } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'bin') -File -Filter 'scaler-*.exe' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne $Keep.Scaler -and $PSCmdlet.ShouldProcess($_.FullName, 'Remove the older scaler') } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function Limit-CiCache {
@@ -603,17 +636,26 @@ function Limit-CiCache {
         $size = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command @(
             'sh', '-c', 'du -sb "/var/lib/docker/volumes/$0/_data" 2>/dev/null | cut -f1', $script:CacheVolume
         )
-        $busy = Invoke-CiDistro -Distro $Config.Distro -Command 'docker', 'ps', '--quiet', '--filter', "label=$script:JobLabel"
-        if ([long] "0$size" -gt $limit -and -not $busy -and $PSCmdlet.ShouldProcess($script:CacheVolume, 'Empty the Linux jobs'' cache')) {
-            Invoke-CiDistro -Distro $Config.Distro -Command 'docker', 'volume', 'rm', $script:CacheVolume | Out-Null
-            Write-CiLog ('Emptied the Linux jobs'' cache, which had grown to {0:N1} GB.' -f ([long] $size / 1GB))
+        if ([long] "0$size" -gt $limit -and -not (Test-CiJobRunning -Config $Config -Kind Linux) -and $PSCmdlet.ShouldProcess($script:CacheVolume, 'Empty the Linux jobs'' cache')) {
+            # A job container that has stopped but isn't removed yet still holds the volume.
+            $stopped = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command @(
+                'docker', 'ps', '--all', '--quiet', '--filter', "label=$script:JobLabel", '--filter', 'status=exited', '--filter', 'status=created', '--filter', 'status=dead'
+            )
+            if ($stopped) {
+                Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command (@('docker', 'rm', '--force') + @($stopped)) | Out-Null
+            }
+            $said = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command 'docker', 'volume', 'rm', $script:CacheVolume
+            if ($LASTEXITCODE -eq 0) {
+                Write-CiLog ('Emptied the Linux jobs'' cache, which had grown to {0:N1} GB.' -f ([long] $size / 1GB))
+            } else {
+                Write-CiLog ("Couldn't empty the Linux jobs' cache, at {0:N1} GB, so it stays until the next try: {1}" -f ([long] $size / 1GB), ($said -join ' '))
+            }
         }
     }
     $folders = 'go', 'go-build', 'golangci-lint', 'toolcache' | ForEach-Object { Join-Path $script:WindowsDir $_ } | Where-Object { Test-Path -LiteralPath $_ }
     if ($folders) {
         $size = (Get-ChildItem -LiteralPath $folders -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-        $busy = Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'jobs') -Directory -ErrorAction SilentlyContinue
-        if ($size -gt $limit -and -not $busy -and $PSCmdlet.ShouldProcess('the Windows jobs'' caches', 'Empty')) {
+        if ($size -gt $limit -and -not (Test-CiJobRunning -Config $Config -Kind Windows) -and $PSCmdlet.ShouldProcess('the Windows jobs'' caches', 'Empty')) {
             $folders | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
             Write-CiLog ('Emptied the Windows jobs'' caches, which had grown to {0:N1} GB.' -f ($size / 1GB))
         }
@@ -664,6 +706,63 @@ function Stop-CiWindowsScaler {
         taskkill.exe /T /F /PID $process.ProcessId 2>&1 | Out-Null
     }
     Remove-Item -LiteralPath $script:WindowsStop -ErrorAction SilentlyContinue
+}
+
+function Get-CiUnsafeRepo {
+    # The config's public repos whose pull requests from forks don't wait for approval of
+    # every outside contributor's workflow runs, each as "repo (policy)". A fork's pull
+    # request runs its own copy of the workflows, which could name the runners' label, so
+    # Start-CiRunner serves none of the repos while one is listed here. Throws when GitHub
+    # can't say.
+    param([Parameter(Mandatory)] [hashtable] $Config)
+    foreach ($repo in $Config.Repos) {
+        $visibility = gh api "repos/$($Config.Owner)/$repo" --jq '.visibility' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Couldn't read whether $repo is public: $visibility"
+        }
+        if ("$visibility".Trim() -ne 'public') {
+            continue
+        }
+        $policy = gh api "repos/$($Config.Owner)/$repo/actions/permissions/fork-pr-contributor-approval" --jq '.approval_policy' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Couldn't read which outside contributors' workflow runs $repo holds for approval: $policy"
+        }
+        if ("$policy".Trim() -ne 'all_external_contributors') {
+            "$repo ($("$policy".Trim()))"
+        }
+    }
+}
+
+function Get-CiRefusal {
+    # Why Start-CiRunner won't serve the repos, naming each of Get-CiUnsafeRepo's and the
+    # setting that makes it safe.
+    param(
+        [Parameter(Mandatory)] [hashtable] $Config,
+        [Parameter(Mandatory)] [string[]] $Unsafe
+    )
+    $many = $Unsafe.Count -gt 1
+    return ("Not serving the repos: {0} {1} public and {2} an outside contributor's pull request run its own workflows without approval, " +
+        'which could run anything on these runners. For each: gh api -X PUT repos/{3}/<repo>/actions/permissions/fork-pr-contributor-approval ' +
+        '-f approval_policy=all_external_contributors (runner/README.md, Setting it up, step 5), or take it out of the config; then start the runners again.') -f
+    ($Unsafe -join ', '), $(if ($many) { 'are' } else { 'is' }), $(if ($many) { 'let' } else { 'lets' }), $Config.Owner
+}
+
+function Step-CiWindowsUpdate {
+    # Moves the Windows runners to -Next (Update-CiWindowsRunner's result) once no Windows
+    # job is running, since stopping the scaler ends its runners: stops the scaler, which
+    # the loop starts again on Next, then removes the older runner and build. Returns
+    # whether it did.
+    param(
+        [Parameter(Mandatory)] [hashtable] $Config,
+        [Parameter(Mandatory)] [pscustomobject] $Next
+    )
+    if (Test-CiJobRunning -Config $Config -Kind Windows) {
+        return $false
+    }
+    Write-CiLog 'Restarting the windows scaler on the new runner or build.'
+    Stop-CiWindowsScaler
+    Remove-CiOldWindowsRunner -Keep $Next
+    return $true
 }
 
 function Get-CiGitHubRunner {
@@ -735,11 +834,33 @@ function Remove-CiContainer {
     }
 }
 
+function Get-CiWindowsJob {
+    # The Windows runners' folders, one for each job from when GitHub assigns it until its
+    # runner exits.
+    Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'jobs') -Directory -ErrorAction SilentlyContinue
+}
+
 function Test-CiJobRunning {
-    # Whether a job is running: a Linux job's container, or a Windows job's folder. A
-    # distro that doesn't answer counts as running one, so nothing stops on a guess.
-    param([Parameter(Mandatory)] [hashtable] $Config)
-    if (Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'jobs') -Directory -ErrorAction SilentlyContinue) {
+    # Whether a job is running: a Linux job's container, or a Windows job's folder; -Kind
+    # asks about one of the two alone. A distro that isn't running runs no job, and isn't
+    # started to ask; one that doesn't answer, or a WSL that doesn't list its distros,
+    # counts as running one, so nothing is stopped or emptied on a guess.
+    param(
+        [Parameter(Mandatory)] [hashtable] $Config,
+        [ValidateSet('Any', 'Linux', 'Windows')] [string] $Kind = 'Any'
+    )
+    if ($Kind -ne 'Linux' -and (Get-CiWindowsJob)) {
+        return $true
+    }
+    if ($Kind -eq 'Windows') {
+        return $false
+    }
+    try {
+        if (-not (Test-CiDistro -Distro $Config.Distro -Running)) {
+            return $false
+        }
+    } catch {
+        Write-Verbose "Counting a job as running: $_"
         return $true
     }
     $ids = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -TimeoutSeconds 30 -Command 'docker', 'ps', '--quiet', '--filter', "label=$script:JobLabel"
@@ -751,6 +872,8 @@ function Stop-CiStack {
     # running in one fails), this machine's runner registrations, and the distro, which
     # with no other distro running lets WSL stop its VM. A distro that doesn't answer is
     # shut down without asking its Docker first, which ends the scaler and the jobs with it.
+    # When GitHub can't be reached the registrations stay, which supervisor.log notes, and
+    # the distro is shut down all the same; the next start deregisters them.
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)] [hashtable] $Config)
     Stop-CiWindowsScaler
@@ -762,7 +885,11 @@ function Stop-CiStack {
             Write-CiLog "The $($Config.Distro) distro doesn't answer, so it is shut down without stopping its scaler and containers first."
         }
     }
-    Remove-CiGitHubRunner -Config $Config -All
+    try {
+        Remove-CiGitHubRunner -Config $Config -All
+    } catch {
+        Write-CiLog "Couldn't deregister this machine's runners, which the next start does instead: $_"
+    }
     if (Test-CiDistro -Distro $Config.Distro -Running) {
         Stop-CiDistro -Distro $Config.Distro
     }
@@ -781,11 +908,11 @@ function Move-CiLog {
 }
 
 # The scaler, run in the foreground in a thread job so its output reaches the log as it
-# comes. Its settings, the token among them, go to it on standard input.
+# comes. Its settings, the token among them, go to it on standard input. The loop removes
+# a container an earlier run left before it starts this.
 $script:ScalerRun = {
     param($Distro, $Container, $Image, $Setting, $LogPath, $WorkRoot)
     $PSNativeCommandUseErrorActionPreference = $false
-    wsl.exe -d $Distro -u root --exec docker rm --force $Container 2>&1 | Out-Null
     $Setting | wsl.exe -d $Distro -u root --exec docker run --interactive --rm --init --name $Container `
         --volume /var/run/docker.sock:/var/run/docker.sock --volume "${WorkRoot}:${WorkRoot}" $Image 2>&1 |
         ForEach-Object { Add-Content -LiteralPath $LogPath -Value $_ }
@@ -852,8 +979,12 @@ function Install-CiRunner {
     # Before Wait-CiDocker, which notes in supervisor.log a distro it had to restart.
     New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     if ($PSCmdlet.ShouldProcess($Distro, 'Set up systemd and Docker Engine')) {
+        # The script goes to a file first and runs with no standard input, so nothing it
+        # runs (apt-get, say) can read the rest of it as input.
         $setup = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'setup-host.sh')
-        Invoke-CiDistro -Distro $Distro -InputText $setup -TimeoutSeconds 3600 -Command 'bash', '-c', 'tr -d "\r" | bash -s' | Out-Null
+        Invoke-CiDistro -Distro $Distro -InputText $setup -TimeoutSeconds 3600 -Command @(
+            'bash', '-c', 'f=$(mktemp) && tr -d "\r" > "$f" && { bash "$f" </dev/null; code=$?; rm -f "$f"; exit "$code"; }'
+        ) | Out-Null
         Stop-CiDistro -Distro $Distro
         Wait-CiDocker -Distro $Distro
     }
@@ -891,7 +1022,10 @@ function Install-CiRunner {
 .DESCRIPTION
     What the "CI runners" task runs, which `task shared:runner:start` starts. In order:
     1. Refuses to start while another copy runs (its process id is in
-       %USERPROFILE%\.ci-runner\supervisor.pid).
+       %USERPROFILE%\.ci-runner\supervisor.pid), and refuses to serve the repos while a
+       public one among them lets an outside contributor's pull request run its
+       workflows without approval (Get-CiUnsafeRepo), naming each such repo and the
+       setting that fixes it.
     2. Starts the distro and waits for Docker in it, sets the limits the jobs share
        (Set-CiLimit's slice), empties a cache grown past CacheSize (Limit-CiCache), and
        deregisters the offline runners an earlier run left. A distro WSL lists as running
@@ -909,7 +1043,8 @@ function Install-CiRunner {
        (Limit-CiPageCache), all of it once no job is running.
     6. Every six hours, empties a cache grown past CacheSize, rebuilds what the runner's
        new release or a change to scaler/ needs, and restarts a scaler on it; running
-       Linux jobs finish on the image they started on.
+       Linux jobs finish on the image they started on. The Windows scaler, whose stop
+       ends its jobs, restarts once none is running, then the older runner is removed.
     7. Once no job has run for IdleMinutes (60), stops everything Stop-CiRunner stops and
        returns, which ends the task; IdleMinutes = 0 leaves the runners running.
     Ctrl+C, or Stop-CiRunner, ends it. Logs go to %USERPROFILE%\.ci-runner\logs:
@@ -950,12 +1085,21 @@ function Start-CiRunner {
             $scalers.windows = [pscustomobject]@{ Log = Join-Path $script:LogDir 'scaler-windows.log'; Job = $null; Delay = 5; NextStart = Get-Date }
         }
         $windows = $null
+        # The Windows runner or build the scaler moves to once no Windows job is running.
+        $windowsNext = $null
         $idle = $false
         try {
             # Just after a reboot or a sleep the network can come up after this starts, so the
             # steps that reach GitHub get ten minutes before the start counts as failed.
+            $refusal = $null
             foreach ($attempt in 1..20) {
                 try {
+                    # First, so a repo that isn't safe to serve stops the start at once.
+                    $unsafe = @(Get-CiUnsafeRepo -Config $config)
+                    if ($unsafe) {
+                        $refusal = Get-CiRefusal -Config $config -Unsafe $unsafe
+                        break
+                    }
                     Wait-CiDocker -Distro $config.Distro
                     $limits = Set-CiLimit -Config $config
                     Limit-CiCache -Config $config
@@ -963,6 +1107,8 @@ function Start-CiRunner {
                     $images = Update-CiImage -Distro $config.Distro -Release $release
                     if ($config.WindowsRepos) {
                         $windows = Update-CiWindowsRunner -Release $release
+                        # No Windows scaler runs yet to copy from an older one.
+                        Remove-CiOldWindowsRunner -Keep $windows
                     }
                     Remove-CiGitHubRunner -Config $config
                     break
@@ -973,6 +1119,9 @@ function Start-CiRunner {
                     Write-CiLog "Not ready to start (attempt $attempt), trying again in 30 s: $_"
                     Start-Sleep -Seconds 30
                 }
+            }
+            if ($refusal) {
+                throw $refusal
             }
             Write-CiLog ("Serving {0} repos as '{1}': up to {2} jobs at once, sharing {3} CPUs ({4}) and {5:N1} GB, each told it has {6} CPUs." -f
                 $config.Repos.Count, $config.Name, $limits.MaxJobs, $limits.Cpus, $limits.AllowedCpus, ($limits.Memory / 1GB), $limits.JobCpus)
@@ -1009,6 +1158,7 @@ function Start-CiRunner {
                     try {
                         if ($name -eq 'linux') {
                             $setting = Get-CiScalerSetting -Config $config -Limits $limits
+                            Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 60 -Command 'docker', 'rm', '--force', $script:ScalerContainer | Out-Null
                             $scaler.Job = Start-ThreadJob -Name 'scaler' -ScriptBlock $script:ScalerRun -ArgumentList @(
                                 $config.Distro, $script:ScalerContainer, $images.Scaler, $setting, $scaler.Log, $script:WorkRoot
                             )
@@ -1042,13 +1192,26 @@ function Start-CiRunner {
                         if ($config.WindowsRepos) {
                             $newer = Update-CiWindowsRunner -Release $release
                             if ($newer.RunnerDir -ne $windows.RunnerDir -or $newer.Scaler -ne $windows.Scaler) {
-                                $windows = $newer
-                                Write-CiLog 'Restarting the windows scaler on the new runner or build.'
-                                Stop-CiWindowsScaler
+                                if (-not $windowsNext) {
+                                    Write-CiLog 'The windows scaler restarts on the new runner or build once no Windows job is running.'
+                                }
+                                $windowsNext = $newer
+                            } else {
+                                $windowsNext = $null
                             }
                         }
                     } catch {
                         Write-CiLog "Upkeep failed, trying again in six hours: $_"
+                    }
+                }
+                if ($windowsNext) {
+                    try {
+                        if (Step-CiWindowsUpdate -Config $config -Next $windowsNext) {
+                            $windows = $windowsNext
+                            $windowsNext = $null
+                        }
+                    } catch {
+                        Write-CiLog "Couldn't restart the windows scaler on the new runner or build, trying again in 30 s: $_"
                     }
                 }
                 $refused = Limit-CiPageCache -Distro $config.Distro
@@ -1209,7 +1372,7 @@ function Get-CiRunnerStatus {
     Write-Host "Runner loop: $(if ($loop) { "running as process $($loop.Id)" } else { 'not running' }). Logs: $script:LogDir"
     if ($config.WindowsRepos) {
         $windows = @(Get-Process -Name 'scaler-*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($script:WindowsDir, [StringComparison]::OrdinalIgnoreCase) })
-        $jobs = @(Get-ChildItem -LiteralPath (Join-Path $script:WindowsDir 'jobs') -Directory -ErrorAction SilentlyContinue)
+        $jobs = @(Get-CiWindowsJob)
         Write-Host ("Windows scaler: {0}, serving {1} repos as '{2}-windows'; {3} runner(s) up." -f
             $(if ($windows) { "running as process $($windows[0].Id)" } else { 'not running' }), $config.WindowsRepos.Count, $config.Name, $jobs.Count)
         $log = Join-Path $script:LogDir 'scaler-windows.log'

@@ -1,7 +1,8 @@
 name: .NET
 
-# The C# job for the Dalamud plugins: Dalamud's published build files, a Release build,
-# `dotnet format` with nothing to change, and the tests where there are any.
+# The C# job for the Dalamud plugins: Dalamud's published build files, a Release build
+# that fails on any warning, `dotnet format` with nothing to change, and the tests, in
+# Release, where there are any.
 #
 #   plugin:
 #     uses: jwill89/shared-tooling/.github/workflows/dotnet.yml@v1.0.0
@@ -28,18 +29,23 @@ on:
         description: Fetch the Dalamud files a plugin compiles against, which only XIVLauncher installs.
         type: boolean
         default: true
+      dalamud-sha256:
+        description: The SHA-256 the Dalamud archive must have. Empty takes whatever latest.zip holds; a checksum pins it, so each Dalamud release then needs its new one.
+        type: string
+        default: ''
       warnings-as-errors:
         description: Fail the build on any warning, the analyzers' and the code style's included.
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   dotnet:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
       CI_TOOLS: ${{ github.workspace }}/shared/ci
@@ -53,13 +59,26 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
+      # NuGet's packages, keyed by what names them. A self-hosted runner keeps them itself
+      # (runner/README.md), so nothing goes to GitHub's cache from there.
+      - name: NuGet packages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/packages.lock.json', '**/global.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
       # Tracking `latest` means an upstream Dalamud API bump can turn this red, which is
-      # the cue to raise the plugin's DalamudApiLevel.
+      # the cue to raise the plugin's DalamudApiLevel. A dalamud-sha256 holds it to one
+      # archive instead.
       - name: Dalamud
         if: inputs.dalamud
         shell: pwsh
+        env:
+          DALAMUD_SHA256: ${{ inputs.dalamud-sha256 }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Dalamud' -Command 'curl -fsSL -o "$RUNNER_TEMP/dalamud.zip" https://goatcorp.github.io/dalamud-distrib/latest.zip && unzip -q "$RUNNER_TEMP/dalamud.zip" -d "$RUNNER_TEMP/dalamud"'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Dalamud' -Command 'curl -fsSL -o "$RUNNER_TEMP/dalamud.zip" https://goatcorp.github.io/dalamud-distrib/latest.zip && { [ -z "$DALAMUD_SHA256" ] || echo "$DALAMUD_SHA256  $RUNNER_TEMP/dalamud.zip" | sha256sum -c -; } && unzip -q "$RUNNER_TEMP/dalamud.zip" -d "$RUNNER_TEMP/dalamud"'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "DALAMUD_HOME=$env:RUNNER_TEMP/dalamud"
 
@@ -70,7 +89,8 @@ jobs:
         shell: pwsh
         run: |
           foreach ($project in -split $env:PROJECTS) {
-            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "dotnet build $project" -Command "dotnet build `"$project`" -c Release `$STRICT" -Group
+            $env:PROJECT = $project
+            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "dotnet build $project" -Command 'dotnet build "$PROJECT" -c Release $STRICT' -Group
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
@@ -80,7 +100,8 @@ jobs:
         shell: pwsh
         run: |
           foreach ($project in -split $env:PROJECTS) {
-            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "dotnet format $project" -Command "dotnet format `"$project`" --verify-no-changes" -Group
+            $env:PROJECT = $project
+            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "dotnet format $project" -Command 'dotnet format "$PROJECT" --verify-no-changes' -Group
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
@@ -102,15 +123,15 @@ jobs:
               dir=$(dirname "$dir")
             done
             if [ -n "$mtp" ]; then
-              dotnet test --project "$name"
+              dotnet test --project "$name" -c Release
             else
-              dotnet test "$name"
+              dotnet test "$name" -c Release
             fi
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'dotnet format (tests)' -Command 'dotnet format "$TEST_PROJECT" --verify-no-changes'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'dotnet test' -Command 'bash -c "$TESTS"'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'dotnet test' -Command 'bash -euo pipefail -c "$TESTS"'
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report

@@ -34,4 +34,5 @@ select = [
 # Tests assert. The patterns name files, not folders: through extend, a path pattern here is
 # anchored at this file's folder rather than the project's, and never matches its tests.
 "test_*.py" = ["S101"]
+"*_test.py" = ["S101"]
 "conftest.py" = ["S101"]

@@ -38,8 +38,9 @@
     The release to move to, such as v1.1.0 (the v is optional).
 
 .PARAMETER SkipInstall
-    Leave npm and the Go configs alone, peers included; move only the submodule, the
-    refs and the repo files.
+    Leave npm and the Go configs alone, peers included: the submodule, the refs and the
+    repo files still move, and each front end's tsconfig.vitest.json is still written or
+    fixed where it falls short.
 
 .EXAMPLE
     task shared:update -- v1.1.0
@@ -59,78 +60,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
-
-# Whether a version, such as 17.16.0, is in an npm range, such as ^18.0.0, ~6.0.3,
-# >=1.2 <2, 1.x or `a || b`. A prerelease is ordered as SemVer orders it, without npm's
-# extra rule that keeps prereleases out of most ranges.
-function Test-VersionRange {
-    param([string] $Version, [string] $Range)
-
-    $have = [semver] ($Version -replace '^[v=]')
-    foreach ($set in $Range -split '\|\|') {
-        # `1.2 - 2` is `>=1.2 <=2`, and `>= 1.2` is `>=1.2`.
-        $set = $set.Trim() -replace '^(\S+)\s+-\s+(\S+)$', '>=$1 <=$2' -replace '(<=|>=|<|>|=|\^|~>?)\s+', '$1'
-        $unmet = @($set -split '\s+' | Where-Object { $_ -and -not (Test-VersionComparator -Have $have -Comparator $_) })
-        if ($unmet.Count -eq 0) {
-            return $true
-        }
-    }
-    $false
-}
-
-# One comparator of a range: ^1.2.3, ~1.2, >1, <=2.0, 1.x, 1.2.3 or *.
-function Test-VersionComparator {
-    param([semver] $Have, [string] $Comparator)
-
-    if ($Comparator -notmatch '^(?<op><=|>=|<|>|=|\^|~>?)?v?(?<ver>(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?<pre>[-+][\w.+-]+)?)?$') {
-        throw "Can't read '$Comparator' as a version range."
-    }
-    $op = [string] $Matches.op
-    $pre = [string] $Matches.pre
-    # The numbers given, up to the first x or the end: 1.2.x gives 1 and 2.
-    $parts = @()
-    foreach ($part in ([string] $Matches.ver -replace '[-+].*') -split '\.') {
-        if ($part -notmatch '^\d+$') {
-            break
-        }
-        $parts += [int] $part
-    }
-    if ($parts.Count -eq 0) {
-        # *, x or a bare operator.
-        return $op -notin '<', '>'
-    }
-    $major = $parts[0]
-    $minor = $parts.Count -gt 1 ? $parts[1] : 0
-    $patch = $parts.Count -gt 2 ? $parts[2] : 0
-    $low = [semver] ("$major.$minor.$patch" + ($parts.Count -eq 3 ? $pre : ''))
-    # Where a partial version ends: 1.2 before 1.3.0, 1 before 2.0.0.
-    $past = switch ($parts.Count) {
-        1 { [semver] "$($major + 1).0.0" }
-        2 { [semver] "$major.$($minor + 1).0" }
-    }
-    switch -Regex ($op) {
-        '^>$' { return $past ? $Have -ge $past : $Have -gt $low }
-        '^>=$' { return $Have -ge $low }
-        '^<$' { return $Have -lt $low }
-        '^<=$' { return $past ? $Have -lt $past : $Have -le $low }
-        '^\^$' {
-            $past = if ($major -gt 0 -or $parts.Count -eq 1) {
-                "$($major + 1).0.0"
-            } elseif ($minor -gt 0 -or $parts.Count -eq 2) {
-                "0.$($minor + 1).0"
-            } else {
-                "0.0.$($patch + 1)"
-            }
-        }
-        '^~' { $past = $parts.Count -eq 1 ? "$($major + 1).0.0" : "$major.$($minor + 1).0" }
-        '^=?$' {
-            if (-not $past) {
-                return $Have -eq $low
-            }
-        }
-    }
-    $Have -ge $low -and $Have -lt [semver] $past
-}
+Import-Module (Join-Path $PSScriptRoot 'Version.psm1') -Force
 
 # The `<tool>@<range>` specs that bring a project's own copies of the shared packages'
 # peers into the ranges this release declares: a peer the project lists in its
@@ -183,7 +113,7 @@ if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
 }
 
 $shared = Split-Path -Parent $PSScriptRoot
-$root = Invoke-Utf8Output { git -C $shared rev-parse --show-superproject-working-tree }
+$root = Get-GitOutput -Path $shared -Argument 'rev-parse', '--show-superproject-working-tree'
 if (-not $root) {
     throw 'This copy of shared-tooling is not a submodule of a project.'
 }
@@ -191,8 +121,11 @@ $sharedRel = [IO.Path]::GetRelativePath($root, $shared) -replace '\\', '/'
 
 if (-not $CheckedOut) {
     Write-Host "Moving $sharedRel to $tag"
-    git -C $shared fetch --quiet --tags origin
-    if (-not (git -C $shared tag --list $tag)) {
+    $fetched = @(git -C $shared fetch --quiet --tags origin 2>&1)
+    if ($LASTEXITCODE) {
+        throw "Couldn't fetch shared-tooling's releases into $sharedRel (exit $LASTEXITCODE): $($fetched -join ' ')"
+    }
+    if (-not (Get-GitOutput -Path $shared -Argument 'tag', '--list', $tag)) {
         throw "shared-tooling has no release $tag."
     }
     git -C $shared checkout --quiet $tag
@@ -207,17 +140,8 @@ if (-not $CheckedOut) {
 }
 
 # The workflow refs.
-$workflows = Join-Path $root '.github/workflows'
-if (Test-Path -LiteralPath $workflows) {
-    foreach ($file in Get-ChildItem -LiteralPath $workflows -File -Include '*.yml', '*.yaml' -Recurse) {
-        $text = Get-Content -Raw -LiteralPath $file.FullName
-        # Only real `uses:` lines, not a commented example.
-        $updated = [regex]::Replace($text, '(?m)^(\s*uses:\s*jwill89/shared-tooling/\.github/workflows/[\w.-]+\.ya?ml)@[\w./-]+', "`${1}@$tag")
-        if ($updated -ne $text) {
-            [IO.File]::WriteAllText($file.FullName, $updated)
-            Write-Host "  $($file.Name): shared workflows now @$tag"
-        }
-    }
+foreach ($name in Set-SharedWorkflowRef -Path (Join-Path $root '.github/workflows') -Tag $tag) {
+    Write-Host "  ${name}: shared workflows now @$tag"
 }
 
 # The repo files, if the project has adopted them.
@@ -233,7 +157,7 @@ if ($adopted -notcontains $false) {
 if (-not $SkipInstall) {
     Push-Location -LiteralPath $root
     try {
-        $tracked = Invoke-Utf8Output { git -c core.quotePath=false ls-files }
+        $tracked = @(Get-GitOutput -Argument 'ls-files')
 
         # The Go configs the template made, wherever their modules sit.
         foreach ($config in $tracked | Where-Object { $_ -match '(^|/)\.golangci\.yml$' }) {
@@ -303,7 +227,7 @@ if (-not $SkipInstall) {
 # Each front end with Vitest gets its specs' tsconfig.vitest.json written, or the shared
 # base added to its extends, as web.yml checks it; what can't be put right is named.
 if (Get-Command node -ErrorAction SilentlyContinue) {
-    foreach ($manifest in Invoke-Utf8Output { git -C $root -c core.quotePath=false ls-files } | Where-Object { $_ -match '(^|/)package\.json$' -and $_ -notmatch "^$([regex]::Escape($sharedRel))/" }) {
+    foreach ($manifest in Get-GitOutput -Path $root -Argument 'ls-files' | Where-Object { $_ -match '(^|/)package\.json$' -and $_ -notmatch "^$([regex]::Escape($sharedRel))/" }) {
         $path = Join-Path $root $manifest
         if ((Get-Content -Raw -LiteralPath $path).Contains('"vitest"')) {
             $dir = Split-Path -Parent $path

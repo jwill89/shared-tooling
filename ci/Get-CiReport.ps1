@@ -23,7 +23,8 @@ The branch; by default the one checked out.
 The CI workflow's file.
 
 .PARAMETER OutDirectory
-Where the report is downloaded; by default a folder named for the run under the temp folder.
+Where the report is downloaded: a folder that is empty or not there yet. By default a
+folder named for the run under the temp folder, emptied first.
 
 .EXAMPLE
 task shared:ci:report
@@ -77,11 +78,17 @@ if (-not $Run) {
     $Run = "$($latest.databaseId)"
 }
 
-if (-not $OutDirectory) {
+if ($OutDirectory) {
+    # A folder given is never emptied here: it could be anything, the working tree included.
+    if ((Test-Path -LiteralPath $OutDirectory) -and (Get-ChildItem -LiteralPath $OutDirectory -Force | Select-Object -First 1)) {
+        throw "$OutDirectory isn't empty; give a folder that is empty or not there yet."
+    }
+} else {
+    # This script's own folder for the run, emptied of an earlier download.
     $OutDirectory = Join-Path ([IO.Path]::GetTempPath()) "ci-report-$Run"
-}
-if (Test-Path -LiteralPath $OutDirectory) {
-    Remove-Item -LiteralPath $OutDirectory -Recurse -Force
+    if (Test-Path -LiteralPath $OutDirectory) {
+        Remove-Item -LiteralPath $OutDirectory -Recurse -Force
+    }
 }
 $null = gh run download $Run --name ci-report --dir $OutDirectory 2>&1
 $markdown = Join-Path $OutDirectory 'ci-report.md'

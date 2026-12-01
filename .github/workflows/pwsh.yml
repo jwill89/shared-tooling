@@ -25,8 +25,9 @@ permissions:
 
 jobs:
   pwsh:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
       CI_TOOLS: ${{ github.workspace }}/${{ inputs.shared-path }}/ci
@@ -36,7 +37,16 @@ jobs:
           submodules: true
           persist-credentials: false
 
+      # The module, kept by its version, so it is fetched once.
+      - name: Restore PSScriptAnalyzer
+        id: analyzer
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/powershell/Modules/PSScriptAnalyzer
+          key: psscriptanalyzer-${{ runner.os }}-${{ inputs.analyzer-version }}
+
       - name: Install PSScriptAnalyzer
+        if: steps.analyzer.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           ANALYZER_VERSION: ${{ inputs.analyzer-version }}

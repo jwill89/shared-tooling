@@ -6,11 +6,13 @@ name: E2E
 # needs first: the front end always, Go, PHP or Python when asked, an artifact another job
 # built, then the caller's setup. The front end's install comes back from the cache web.yml
 # fills (the same key), so calling this with `needs: [web]` costs no second Font Awesome
-# download.
+# download. A job after one that may be skipped says how it runs, since a skipped need
+# skips it otherwise.
 #
 #   e2e:
-#     needs: [web]
-#     uses: jwill89/shared-tooling/.github/workflows/e2e.yml@v1.2.0
+#     needs: [changes, web]
+#     if: ${{ !failure() && !cancelled() && fromJSON(needs.changes.outputs.areas).web }}
+#     uses: jwill89/shared-tooling/.github/workflows/e2e.yml@v1.0.0
 #     with:
 #       dir: web
 #       go-version-file: go.mod
@@ -22,7 +24,7 @@ name: E2E
 #
 #   e2e:
 #     needs: [python, web]
-#     uses: jwill89/shared-tooling/.github/workflows/e2e.yml@v2.10.0
+#     uses: jwill89/shared-tooling/.github/workflows/e2e.yml@v1.0.0
 #     with:
 #       dir: .
 #       python-version-file: .python-version
@@ -88,6 +90,10 @@ on:
         description: Shell run from the repo root once everything is installed (an .env and a migrated, seeded database, say).
         type: string
         default: ''
+      traces-name:
+        description: The name the failures' traces go up under. Defaults to e2e-traces- and dir, so two suites in one run keep apart.
+        type: string
+        default: ''
     secrets:
       FONTAWESOME_TOKEN:
         description: The Font Awesome package token.
@@ -98,8 +104,9 @@ permissions:
 
 jobs:
   e2e:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
       CI_TOOLS: ${{ github.workspace }}/shared/ci
@@ -109,76 +116,30 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      # The same install and keys as web.yml's, so a run after the web job restores its
+      # node_modules, and on a miss npm's download cache comes back from the newest earlier
+      # run, so only changed packages are fetched.
+      - uses: ./shared/.github/actions/node-install
         with:
-          node-version-file: ${{ inputs.node-version-file || format('{0}/.nvmrc', inputs.dir) }}
+          dir: ${{ inputs.dir }}
+          node-version-file: ${{ inputs.node-version-file }}
+          fontawesome: ${{ inputs.fontawesome }}
+          fontawesome-token: ${{ secrets.FONTAWESOME_TOKEN }}
 
-      # The same keys as web.yml's, so a run after the web job restores its install, and
-      # on a miss npm's download cache comes back from the newest earlier run, so only
-      # changed packages are fetched (see web.yml).
-      - name: Restore dependencies
-        id: deps
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ inputs.dir }}/node_modules
-          key: node-modules-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir), format('{0}/.nvmrc', inputs.dir), 'shared/lint/web/*.js', 'shared/lint/web/*.json', 'shared/test/a11y/*.js', 'shared/test/a11y/*.json') }}
-
-      # A self-hosted runner keeps npm's download cache itself (runner/README.md), so it
-      # never travels to GitHub's; node_modules does, since a run's later jobs restore it.
-      - name: Restore the npm cache
-        id: npm-cache
-        if: runner.environment == 'github-hosted' && steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir)) }}
-          restore-keys: npm-${{ runner.os }}-
-
-      - name: Font Awesome registry
-        if: inputs.fontawesome && steps.deps.outputs.cache-hit != 'true'
+      # go.sum beside the go.mod named, so the cache follows the app's modules alone, not
+      # shared-tooling's.
+      - name: Go module
+        id: go-module
+        if: inputs.go-version-file != ''
         env:
-          FONTAWESOME_TOKEN: ${{ secrets.FONTAWESOME_TOKEN }}
-        run: |
-          test -n "$FONTAWESOME_TOKEN" || { echo "::error::No Font Awesome token: pass the repo's FONTAWESOME_NPM_TOKEN secret as FONTAWESOME_TOKEN."; exit 1; }
-          {
-            echo "@awesome.me:registry=https://npm.fontawesome.com/"
-            echo "@fortawesome:registry=https://npm.fontawesome.com/"
-            echo "//npm.fontawesome.com/:_authToken=${FONTAWESOME_TOKEN}"
-          } >> ~/.npmrc
-
-      - name: Install
-        if: steps.deps.outputs.cache-hit != 'true'
-        working-directory: ${{ inputs.dir }}
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm ci' -Command 'npm ci --prefer-offline'
-
-      # Saved at once, so a failing suite doesn't throw the download away.
-      - name: Save dependencies
-        if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ inputs.dir }}/node_modules
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-
-      - name: Save the npm cache
-        if: runner.environment == 'github-hosted' && steps.deps.outputs.cache-hit != 'true' && steps.npm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.npm
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
-
-      # Nothing after the install needs the registry, so the token goes before any of
-      # the project's own code runs.
-      - name: Remove the registry token
-        if: inputs.fontawesome
-        run: rm -f ~/.npmrc
+          GO_MOD: ${{ inputs.go-version-file }}
+        run: echo "sum=$(dirname "$GO_MOD")/go.sum" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v7
         if: inputs.go-version-file != ''
         with:
           go-version-file: ${{ inputs.go-version-file }}
-          cache-dependency-path: '**/go.sum'
+          cache-dependency-path: ${{ steps.go-module.outputs.sum }}
           # A self-hosted runner keeps Go's caches itself (runner/README.md).
           cache: ${{ runner.environment == 'github-hosted' }}
 
@@ -252,15 +213,29 @@ jobs:
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "npm run $env:SCRIPT" -Command 'npm run "$SCRIPT"'
 
-      # The traces Playwright keeps for a failed test (test/e2e: retain-on-failure).
+      # The traces Playwright keeps for a failed test (test/e2e: retain-on-failure), under a
+      # name of the suite's own; dir's letters and digits stand for it, since an artifact's
+      # name can't hold a slash.
+      - name: Traces' name
+        id: traces
+        if: failure()
+        env:
+          NAME: ${{ inputs.traces-name }}
+          DIR: ${{ inputs.dir }}
+        run: |
+          slug=$(printf '%s' "$DIR" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^[-.]*//; s/[-.]*$//')
+          echo "name=${NAME:-e2e-traces-${slug:-root}}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the failures' traces
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-traces
+          name: ${{ steps.traces.outputs.name }}
           path: ${{ inputs.dir }}/test-results
           retention-days: 7
           if-no-files-found: ignore
+          # A run done again replaces its earlier attempt's traces.
+          overwrite: true
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report

@@ -8,7 +8,9 @@ checks' logs.
 report.yml runs it once the run's other jobs have ended. It reads the run's jobs and their
 steps from GitHub's API, and the job reports the failed jobs uploaded (each a job.json from
 Complete-CiReport.ps1, with its checks' logs), downloaded under -Path. A report is matched
-to its job by the runner that ran it.
+to its job by the runner that ran it and the job's name: the API names a called
+workflow's job "caller / job", where the report has the job's own. A report whose job is
+named otherwise still matches when it is the one report from that runner.
 
 The report lists every finished job with its result, then each failed one: the step it
 failed at, a link to its log, and each failed check as Invoke-CiCheck.ps1 recorded it. A
@@ -51,20 +53,14 @@ $runUrl = "$server/$repository/actions/runs/$runId"
 if ($JobsFile) {
     $jobs = @((Get-Content -LiteralPath $JobsFile -Raw | ConvertFrom-Json).jobs)
 } else {
-    $api = if ($env:GITHUB_API_URL) { $env:GITHUB_API_URL } else { 'https://api.github.com' }
-    $headers = @{
-        Authorization          = "Bearer $env:GITHUB_TOKEN"
-        Accept                 = 'application/vnd.github+json'
-        'X-GitHub-Api-Version' = '2022-11-28'
-    }
     $attempt = if ($env:GITHUB_RUN_ATTEMPT) { $env:GITHUB_RUN_ATTEMPT } else { '1' }
     $jobs = [System.Collections.Generic.List[object]]::new()
     for ($page = 1; $page -le 5; $page++) {
-        $uri = "$api/repos/$repository/actions/runs/$runId/attempts/$attempt/jobs?per_page=100&page=$page"
+        $path = "repos/$repository/actions/runs/$runId/attempts/$attempt/jobs?per_page=100&page=$page"
         try {
-            $response = Invoke-RestMethod -Uri $uri -Headers $headers
+            $response = Invoke-CiGitHubApi -Path $path
         } catch {
-            throw "GitHub's API didn't list run $runId's jobs ($uri): $($_.Exception.Message)"
+            throw "GitHub's API didn't list run $runId's jobs ($path): $($_.Exception.Message)"
         }
         foreach ($item in $response.jobs) {
             $jobs.Add($item)
@@ -101,10 +97,39 @@ function Copy-CheckLog {
     $target
 }
 
+function Test-JobName {
+    # Whether the API's name for a job is the job a report names: the same, or a called
+    # workflow's "caller / job", either with a matrix's values after it in brackets.
+    param([string]$ApiName, [string]$Job)
+    if (-not $Job) {
+        return $false
+    }
+    $name = $ApiName -replace '\s+\(.*\)$', ''
+    $name -eq $Job -or $name.EndsWith(" / $Job", [StringComparison]::Ordinal)
+}
+
+function Find-JobReport {
+    # The unused report of a job: from its runner and of its name, else the one report its
+    # runner left.
+    param([object]$Job)
+    if (-not $Job.runner_name) {
+        return $null
+    }
+    $fromRunner = @($reports | Where-Object { -not $_.Used -and $_.Report.runner -eq $Job.runner_name })
+    $named = @($fromRunner | Where-Object { Test-JobName -ApiName $Job.name -Job $_.Report.job })
+    if ($named.Count) {
+        return $named[0]
+    }
+    if ($fromRunner.Count -eq 1) {
+        return $fromRunner[0]
+    }
+    $null
+}
+
 function ConvertTo-JobEntry {
     # One job of the report: its result, where it failed, and its failed checks.
     param([string]$Name, [string]$Conclusion, [string]$Url, [string]$FailedStep, [object]$Found)
-    $slug = ($Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    $slug = ConvertTo-CiSlug -Text $Name
     $failedChecks = @()
     $passedChecks = 0
     if ($Found) {
@@ -135,10 +160,7 @@ foreach ($job in $jobs) {
         continue
     }
     $failedStep = @($job.steps | Where-Object { $_.conclusion -eq 'failure' } | Select-Object -First 1).name
-    $found = $null
-    if ($job.runner_name) {
-        $found = $reports | Where-Object { -not $_.Used -and $_.Report.runner -eq $job.runner_name } | Select-Object -First 1
-    }
+    $found = Find-JobReport -Job $job
     $entries.Add((ConvertTo-JobEntry -Name $job.name -Conclusion $job.conclusion -Url $job.html_url -FailedStep $failedStep -Found $found))
 }
 foreach ($left in @($reports | Where-Object { -not $_.Used })) {

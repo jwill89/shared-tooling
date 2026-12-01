@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
-// killTree ends the runner's process. Off Windows the scaler's runners are containers,
-// whose processes Docker ends together, so this serves the process backend's tests.
+// killTree ends the runner's process alone: the processes it started live on. Off Windows
+// the scaler runs its runners as containers, which Docker ends whole, so the process
+// backend, and this, run here only in its tests.
 func killTree(p *os.Process) error {
 	if err := p.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("kill: %w", err)
@@ -29,4 +31,17 @@ func socketGroup(path string) (int, error) {
 		return 0, fmt.Errorf("read the group of %s", path)
 	}
 	return int(stat.Gid), nil
+}
+
+// linkDir makes link, which must not exist, a symbolic link to the folder target. Removing
+// the link leaves target as it is.
+func linkDir(target, link string) error {
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return fmt.Errorf("place %s: %w", target, err)
+	}
+	if err := os.Symlink(abs, link); err != nil {
+		return fmt.Errorf("link %s to %s: %w", link, abs, err)
+	}
+	return nil
 }

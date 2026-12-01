@@ -98,7 +98,6 @@ CI's release job tags `v2.5.0` when the app's version moves and `plugin-v1.5.0` 
 - Docs name no removed feature, missing file or wrong file name, and describe shipped features as shipped. [review]
 - A deliberate trade-off, or a change to recorded behavior, is written down with its reason in the plan or the doc it concerns, so nobody "fixes" it back later. [review]
 - A code rule's reasoning also sits in a docblock where the rule applies. [review]
-- Every lint suppression or tool skip states its reason where it is written (see [code-style.md](code-style.md)). [review]
 - A measurement or version check in a doc says when it was made. [review]
 
 ## Markdown and copy
@@ -114,7 +113,7 @@ CI's release job tags `v2.5.0` when the app's version moves and `plugin-v1.5.0` 
 
 ## Working in a repo
 
-- Before a change is done, `task check` passes locally: it runs what CI runs, in CI's order. [CI]
+- Before a change is done, `task check` passes locally: it runs what CI runs, in CI's order. [review]
 - That includes every coverage floor CI holds (Vitest's thresholds, `task shared:go:coverage` for a Go module, PHPUnit's report read by `coverage-check.php`), every generated-file check (the committed OpenAPI spec and API types match what the code generates), the specs' type-check (`task shared:web:specs`) and everything `docs.yml` checks (`task shared:docs:check`), so a floor, a stale file or a spec's type error fails locally before it fails in CI. shared-tooling's README has the `check` task to start from. [review]
 - `task lint` runs every lint and static check, the shared-file checks included, and `task check` adds the audits and every test. [review]
 - Every repo has a root Taskfile with `task lint`, `task test`, `task check`, `task deploy` where it deploys, and shared-tooling's `shared:*` tasks; `task` alone lists the rest. [review]
@@ -135,7 +134,6 @@ CI's release job tags `v2.5.0` when the app's version moves and `plugin-v1.5.0` 
 - Commits are small and focused, one logical change each; an unrelated cleanup goes in its own commit. [review]
 - A commit message is a subject line, plus a body when the diff doesn't show why. [review]
 - The subject is short, imperative and specific: `Add a rate limit to the sign-in form`. [review]
-- An app adopts the component kit only after its shared-tooling rollout, never in the same pass as a backend change, so its end-to-end suite checks one side at a time (see [components.md](components.md)). [review]
 - A phase or milestone isn't done until a cleanup pass over what it added has run, for reuse, simplification, efficiency and altitude, removing dead and doubled code so each thing is done one way. [review]
 - Whatever the cleanup keeps on purpose is recorded with its reason. [review]
 - A large change gets an independent second reader before handover. [review]

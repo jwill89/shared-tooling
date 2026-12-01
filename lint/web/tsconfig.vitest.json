@@ -9,12 +9,11 @@
   //     "include": ["src/**/*.ts", "src/**/*.vue"]
   //   }
   //
-  // An app with one tsconfig.json and its specs beside the code (*.test.ts) extends that
-  // file instead, and its tsconfig.json leaves the specs out, so the app's own check never
-  // sees Node's types:
+  // An app with one tsconfig.json extends that file instead, and its tsconfig.json leaves
+  // the specs out, so the app's own check never sees Node's types:
   //
   //   // tsconfig.json
-  //   { "compilerOptions": { ... }, "include": ["src"], "exclude": ["src/**/*.test.ts"] }
+  //   { "compilerOptions": { ... }, "include": ["src"], "exclude": ["src/__tests__"] }
   //
   //   // tsconfig.vitest.json
   //   {

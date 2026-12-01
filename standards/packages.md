@@ -27,18 +27,18 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 | Use | Don't use | Why | Checked |
 | --- | --- | --- | --- |
 | ESLint | oxlint | oxlint can't lint Vue `<template>` blocks, where the accessibility rules run | [review] |
-| The shared `lint/web` package (ESLint, Prettier, Stylelint, the base tsconfig), installed from the submodule | Per-project lint configs; the old eslint-config submodule | One shared set, with only the project's own rules after it | [CI] |
-| `eslint-plugin-jsx-a11y-x` for a React app, through `lint/web`'s React config | `eslint-plugin-jsx-a11y` | The original supports ESLint only up to 9 | [CI] |
-| TypeScript `~6.0` | TypeScript 7, for now | vue-tsc can't run on 7 yet, and its peer range doesn't say so; the hold ends when vue-tsc and typescript-eslint support 7.1 | [review] |
+| The shared `lint/web` package (ESLint, Prettier, Stylelint, the base tsconfig), installed from the submodule | Per-project lint configs; the old eslint-config submodule | One shared set, with only the project's own rules after it | [review] |
+| `eslint-plugin-jsx-a11y-x` for a React app, through `lint/web`'s React config | `eslint-plugin-jsx-a11y` | The original supports ESLint only up to 9 | [review] |
+| TypeScript `~6.0`, inside `lint/web`'s peer range | TypeScript 7, for now | typescript-eslint supports TypeScript below 6.1, and vue-tsc can't run on 7 yet, though its peer range doesn't say so; the hold ends when both support 7.1 | [review] |
 | vue-tsc 3.3.13 | vue-tsc 3.3.14 | 3.3.14 misreads a `//` in a static attribute and stops checking that template; Dependabot skips only 3.3.14, so the fix still comes through | [review] |
-| knip, listing only the entry points it can't infer | | It fails on unused files, exports and dependencies | [lint: knip] |
+| knip, listing only the entry points it can't infer | | It fails on unused files, exports and dependencies | [review] |
 | Vitest on jsdom, with `@vue/test-utils` and `@vitest/coverage-v8` | happy-dom | jsdom behaves more like a real browser | [review] |
-| Playwright, with axe through the shared `test/a11y` package | Puppeteer, Cypress | | [CI] |
+| Playwright, with axe through the shared `test/a11y` package | Puppeteer, Cypress | | [review] |
 | Reka UI for headless primitives (see [components.md](components.md)) | Bulma, once the component kit replaces it | | [review] |
 | Tiptap 3 with its Markdown package, as the one editor, storing Markdown | Another rich-text editor | Every `@tiptap/*` package stays on one version | [review] |
 | Font Awesome through `@fortawesome/fontawesome-svg-core` and the `<font-awesome-icon>` component (see [components.md](components.md#icons)): the free packages (`@fortawesome/free-*-svg-icons`) where they cover a site's icons, otherwise the Pro kit package (`@awesome.me/kit-…`) the owner assigns it, which several sites may share | The per-style Pro packages (`@fortawesome/pro-solid-svg-icons` and the like); a kit script or any icon CDN; icon CSS classes | Only the icons a project imports ship, and nothing is fetched or metered per page view; the free packages need no registry token | [review] |
 | Every library bundled through npm; fonts self-hosted as WOFF2, with their licenses checked | CDN scripts; Google Fonts | No outside dependency that can go down | [review] |
-| openapi-typescript, run through `npx` at a pinned version, and openapi-fetch | TanStack Query | A small `useApi` composable covers loading state | [CI] |
+| openapi-typescript, run through `npx` at a pinned version, and openapi-fetch | TanStack Query | A small `useApi` composable covers loading state | [review] |
 | Plain form components over one submit wrapper | A form library; Nuxt or any SSR | | [review] |
 | PrimeVue 4, where an app still uses it | PrimeVue 5 | It moved to a license-key model, and the component kit replaces PrimeVue | [review] |
 
@@ -99,7 +99,7 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 - Tool versions are pinned exactly, and the shared workflows' inputs hold the pins: golangci-lint, govulncheck, markdownlint-cli2, PSScriptAnalyzer and uv. A Python project's own tools (ruff, mypy, pytest) are pinned in its dev requirements. [CI]
 - golangci-lint is built with the project's own Go toolchain. [CI]
 - A generator run through `npx` names a fixed version. [review]
-- A runtime's version lives in one file that CI reads: Node's in `.nvmrc`, with `engines.node` matching, and Go's in the `go` line of `go.mod`, which names the release the module requires and is raised when a Go security release lands; a `toolchain` line equal to it is left out, since `go mod tidy` drops it. [CI]
+- A runtime's version lives in one file that CI reads: Node's in `.nvmrc`, with `engines.node` matching, and Go's in the `go` line of `go.mod`, which names the release the module requires and is raised when a Go security release lands; a `toolchain` line equal to it is left out, since `go mod tidy` drops it. [review]
 - Python's version lives in `.python-version` as an exact patch (`3.14.9`), which `python.yml`, `e2e.yml`, `task shared:python:setup` and the deploy read. It is raised when a Python security release lands, as Go's is; Dependabot doesn't update it. `requires-python` in `pyproject.toml` and the compile's `--python-version` name its minor. [CI]
 - A version held on purpose is held in config (a `~` pin, a Dependabot ignore or a Composer `conflict`), and AGENTS.md records why it is held and what ends the hold. [review]
 - A hold stays until its reason is gone. [review]

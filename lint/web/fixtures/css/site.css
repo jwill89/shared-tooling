@@ -1,0 +1,11 @@
+.card {
+  border-color: red;
+  color: oklch(60% 0.2 250deg);
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  outline-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.cardTitle {
+  color: var(--accent);
+}

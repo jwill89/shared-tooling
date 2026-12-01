@@ -44,8 +44,9 @@ permissions:
 
 jobs:
   php:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     defaults:
       run:
         working-directory: ${{ inputs.dir }}
@@ -86,7 +87,7 @@ jobs:
         env:
           BEFORE: ${{ inputs.before }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Prepare' -Command 'bash -c "$BEFORE"'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Prepare' -Command 'bash -euo pipefail -c "$BEFORE"'
 
       # Dev packages included in the audit: they run here and on developer machines too.
       - name: Commands
@@ -95,7 +96,8 @@ jobs:
           COMMANDS: ${{ inputs.commands }}
         run: |
           foreach ($command in -split $env:COMMANDS) {
-            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "composer $command" -Command "composer $command" -Group
+            $env:COMMAND = $command
+            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "composer $command" -Command 'composer "$COMMAND"' -Group
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 

@@ -31,7 +31,8 @@ updates:
         patterns: ['*']
         update-types: [minor, patch]
     ignore:
-      # Held on purpose: TypeScript stays on 6.x until vue-tsc supports TypeScript 7.1.
+      # Held on purpose: TypeScript stays on 6.x until vue-tsc and typescript-eslint
+      # support TypeScript 7.1 (typescript-eslint's peer range ends below 6.1.0).
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
       # vue-tsc 3.3.14 turns a `//` in a static attribute (placeholder="https://") into

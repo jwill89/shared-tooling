@@ -9,9 +9,9 @@
 
 .DESCRIPTION
     Runs `npm audit --omit=dev --json` in the folder and reads the report against the
-    folder's osv-scanner.toml, the file OSV-Scanner reads beside the same lockfile
-    (repo/osv-scanner.example.toml, standards/packages.md), so the one file records each
-    advisory passed over for both.
+    folder's osv-scanner.toml, the file OSV-Scanner reads beside the same lockfile (its
+    shape is in repo/osv-scanner.example.toml), so the one file records each advisory passed
+    over for both.
 
     An [[IgnoredVulns]] entry passes an advisory over when its id is the advisory's GHSA id,
     exactly as written, and its ignoreUntil is unset or still ahead. As in OSV-Scanner, a
@@ -56,68 +56,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'OsvScannerConfig.psm1') -Force
 
 # npm's severities, lowest first. An advisory at the bar or above fails the audit.
 $severities = @('info', 'low', 'moderate', 'high', 'critical')
 $bar = [array]::IndexOf($severities, 'high')
-
-function ConvertFrom-TomlValue {
-    <#
-    .SYNOPSIS
-        The value of a one-line TOML key: a basic or literal string, or a date or date-time
-        as a DateTimeOffset, a date alone taken at midnight local time. Anything else comes
-        back as its text, any trailing comment dropped.
-    #>
-    param([string] $Text)
-
-    if ($Text -match '^"(?<value>(?:[^"\\]|\\.)*)"') {
-        return [regex]::Unescape($Matches.value)
-    }
-    if ($Text -match "^'(?<value>[^']*)'") {
-        return $Matches.value
-    }
-    if ($Text -match '^(?<value>\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?)\s*(?:#.*)?$') {
-        return [datetimeoffset]::Parse($Matches.value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal)
-    }
-    return ($Text -replace '\s*#.*$', '')
-}
-
-function Read-IgnoredVuln {
-    <#
-    .SYNOPSIS
-        The [[IgnoredVulns]] entries of an osv-scanner.toml, in the file's order: each one's
-        id, ignoreUntil and reason.
-    #>
-    param([string] $File)
-
-    $entry = $null
-    foreach ($line in Get-Content -LiteralPath $File) {
-        $text = $line.Trim()
-        # Each table header ends the entry before it; only [[IgnoredVulns]] starts one.
-        if ($text.StartsWith('[')) {
-            $entry = $null
-            if ($text -match '^\[\[\s*IgnoredVulns\s*\]\]') {
-                $entry = [pscustomobject]@{ Id = $null; Until = $null; Reason = '' }
-                $entry
-            }
-            continue
-        }
-        if (-not $entry -or $text -notmatch '^(?<key>[A-Za-z]+)\s*=\s*(?<value>.+)$') {
-            continue
-        }
-        $value = ConvertFrom-TomlValue $Matches.value
-        switch -CaseSensitive ($Matches.key) {
-            'id' { $entry.Id = [string]$value }
-            'reason' { $entry.Reason = [string]$value }
-            'ignoreUntil' {
-                if ($value -isnot [datetimeoffset]) {
-                    throw "$File`: the ignoreUntil of $($entry.Id) isn't a TOML date ($value); write it as 2027-02-17, unquoted."
-                }
-                $entry.Until = $value
-            }
-        }
-    }
-}
 
 # npm's report.
 if ($ReportFile) {
@@ -130,7 +74,7 @@ if ($ReportFile) {
     Push-Location -LiteralPath $Path
     try {
         # With --json npm writes its errors into the report as well, so stderr adds nothing.
-        $raw = npm audit --omit=dev --json 2>$null | Out-String
+        $raw = Invoke-Utf8Output { npm audit --omit=dev --json 2>$null } | Out-String
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -164,7 +108,6 @@ if (Test-Path -LiteralPath $configFile -PathType Leaf) {
         }
     }
 }
-$now = [datetimeoffset]::Now
 
 # Every advisory in the report, once for each package it names, with what the file says.
 $advisories = [System.Collections.Generic.List[object]]::new()
@@ -190,7 +133,7 @@ foreach ($name in $vulnerabilities.Keys) {
             # An unknown severity counts as critical, so it fails rather than slips through.
             AtBar      = [array]::IndexOf($severities, $severity) -lt 0 -or [array]::IndexOf($severities, $severity) -ge $bar
             Entry      = $entry
-            PassedOver = $null -ne $entry -and ($null -eq $entry.Until -or $entry.Until -gt $now)
+            PassedOver = $null -ne $entry -and $entry.Active
         }
         $advisories.Add($advisory)
         $own[$name].Add($advisory)

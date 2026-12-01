@@ -19,11 +19,22 @@ $ErrorActionPreference = 'Stop'
 # turns this on would make the call throw first, before the message.
 $PSNativeCommandUseErrorActionPreference = $false
 
+# git writes UTF-8, which PowerShell would read in the console's code page.
+Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath '..', 'repo', 'Utf8Output.psm1') -Force
+
 # `ufw limit ssh` refuses an address after six connections in 30 seconds. A retry waits
 # this long first, so the window has passed.
 $script:RetryDelaySeconds = 35
-# What plink prints when the connection failed, as opposed to the remote command.
+# What plink prints on its own error output when the connection failed. It is matched
+# against plink's error output alone, never a remote script's, which runs with its errors
+# merged into its standard output.
 $script:ConnectionFailurePattern = 'Network error|Connection (timed out|refused|reset|abandoned)|Unable to (open connection|authenticate)|Server unexpectedly closed'
+# What plink prints when it refuses the host's key: not cached, changed, or not the pinned
+# one ("Host key not in manually configured list"). Waiting does not change that answer.
+$script:HostKeyFailurePattern = '(?i)\bhost key\b|POTENTIAL SECURITY BREACH'
+# A systemd service's name, as the functions that take one accept it: no leading - or .,
+# so it can never read as an option or a hidden name.
+$script:ServiceNamePattern = '^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\z'
 # plink -share hands its command to the shared connection in one message, and a command
 # over about 16 KB ends that pipe ("Error 109: The pipe has been ended") before the host
 # sees any of it, while the shared connection stays up. So a remote script travels on
@@ -57,6 +68,9 @@ $script:DefaultConnection = $null
 $script:SnapshotKeep = 3
 # Every plink holding a shared connection open, so none outlives the session.
 $script:Holders = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+# The folder under the temp folder that Expand-DeployTemplate writes its copies into, one
+# for each PowerShell process, removed when the module is removed or PowerShell exits.
+$script:TemplateFolder = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('shared-deploy-{0}' -f $PID)
 
 # Two Windows calls the connection holder needs. While it starts, PowerShell's own standard
 # handles are made non-inheritable, so the long-lived holder does not keep the deploy
@@ -191,10 +205,34 @@ function Stop-AllHolder {
     $script:Holders.Clear()
 }
 
+function Remove-TemplateFolder {
+    <#
+    .SYNOPSIS
+    Removes the folders of filled templates that Expand-DeployTemplate wrote: this process's, and any left by a PowerShell process that has ended.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([switch]$StaleOnly)
+    $temp = [System.IO.Path]::GetTempPath()
+    foreach ($folder in Get-ChildItem -LiteralPath $temp -Directory -Filter 'shared-deploy-*' -ErrorAction SilentlyContinue) {
+        if ($folder.Name -notmatch '^shared-deploy-(\d+)\z') { continue }
+        $owner = [int]$Matches[1]
+        $mine = $owner -eq $PID
+        if ($mine -and $StaleOnly) { continue }
+        if (-not $mine -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
+        if ($PSCmdlet.ShouldProcess($folder.FullName, 'Remove the filled templates')) {
+            Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # If a script ends without Close-DeployConnection, PowerShell's exit still ends the holder.
-$script:ExitingJob = Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -Action { Stop-AllHolder -Confirm:$false }
+$script:ExitingJob = Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -Action {
+    Stop-AllHolder -Confirm:$false
+    Remove-TemplateFolder -Confirm:$false
+}
 $ExecutionContext.SessionState.Module.OnRemove = {
     Stop-AllHolder -Confirm:$false
+    Remove-TemplateFolder -Confirm:$false
     $subscriber = Get-EventSubscriber -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -ErrorAction SilentlyContinue |
         Where-Object { $_.Action -eq $script:ExitingJob }
     if ($subscriber) { Unregister-Event -SubscriptionId $subscriber.SubscriptionId -ErrorAction SilentlyContinue }
@@ -261,7 +299,7 @@ function Assert-SafeRemoteName {
     Throws unless a name is one the remote steps can remove, rename and list safely.
     #>
     param([string]$Value, [string]$What, [switch]$AllowSlash)
-    $pattern = if ($AllowSlash) { '^[A-Za-z0-9._/@-]+$' } else { '^[A-Za-z0-9._@-]+$' }
+    $pattern = if ($AllowSlash) { '^[A-Za-z0-9._/@-]+\z' } else { '^[A-Za-z0-9._@-]+\z' }
     $parts = $Value -split '/'
     if (-not $Value -or $Value -notmatch $pattern -or $Value.StartsWith('/') -or ($parts | Where-Object { $_ -in '', '.', '..' })) {
         throw "$What '$Value' must be a plain relative name (letters, digits, . _ - @$(if ($AllowSlash) { ' and /' })), not empty, '.' or '..'."
@@ -282,16 +320,30 @@ function Assert-RemotePath {
 function Split-Owner {
     <#
     .SYNOPSIS
-    Splits 'user' or 'user:group' into the two; a bare user also names the group.
+    Splits 'user' or 'user:group' into the two; a bare user also names the group, unless -NoDefaultGroup leaves the group empty for runuser to take the user's own.
     #>
-    param([string]$Owner)
+    param([string]$Owner, [switch]$NoDefaultGroup)
     if (-not $Owner) { return @('', '') }
     $user, $group = $Owner -split ':', 2
+    $given = [bool]$group
     if (-not $group) { $group = $user }
     foreach ($name in $user, $group) {
-        if ($name -notmatch '^[A-Za-z0-9_.][A-Za-z0-9_.-]*$') { throw "Owner '$Owner' is not a user or user:group." }
+        if ($name -notmatch '^[A-Za-z0-9_.][A-Za-z0-9_.-]*\z') { throw "Owner '$Owner' is not a user or user:group." }
     }
+    if ($NoDefaultGroup -and -not $given) { $group = '' }
     @($user, $group)
+}
+
+function Assert-ServiceName {
+    <#
+    .SYNOPSIS
+    Throws unless a name is a systemd service's, as the parameters that take one accept it; returns $true for ValidateScript.
+    #>
+    param([string]$Value)
+    if ($Value -notmatch $script:ServiceNamePattern) {
+        throw "'$Value' is not a service name: letters, digits, _ . @ and -, starting with a letter, a digit, _ or @."
+    }
+    $true
 }
 
 function Get-AssemblyVersion {
@@ -342,6 +394,22 @@ function Format-ByteSize {
     if ($Bytes -ge 1MB) { return '{0:N1} MB' -f ($Bytes / 1MB) }
     if ($Bytes -ge 1KB) { return '{0:N0} KB' -f ($Bytes / 1KB) }
     "$Bytes bytes"
+}
+
+function Expand-GzipFile {
+    <#
+    .SYNOPSIS
+    Decompresses a .gz file to Destination, replacing any file there.
+    #>
+    param([string]$Path, [string]$Destination)
+    $source = [System.IO.File]::OpenRead($Path)
+    try {
+        $gzip = [System.IO.Compression.GZipStream]::new($source, [System.IO.Compression.CompressionMode]::Decompress)
+        try {
+            $target = [System.IO.File]::Create($Destination)
+            try { $gzip.CopyTo($target) } finally { $target.Dispose() }
+        } finally { $gzip.Dispose() }
+    } finally { $source.Dispose() }
 }
 
 function Join-ProcessArgument {
@@ -423,7 +491,7 @@ function Split-OutputLine {
 function Invoke-PlinkOnce {
     <#
     .SYNOPSIS
-    Runs one remote script through plink -share, riding the held connection, and returns its exit code, its output lines, and whether the host started it.
+    Runs one remote script through plink -share, riding the held connection, and returns its exit code, its output lines, plink's own error lines, and whether the host started it.
 
     .DESCRIPTION
     The script goes to the host on plink's standard input, under a short fixed command
@@ -432,6 +500,10 @@ function Invoke-PlinkOnce {
     output and becomes Started. A run that failed without it never reached the script, so
     none of it ran: plink could not connect, the shared connection refused the command, or
     the script arrived incomplete.
+
+    Lines holds everything, for printing. PlinkError holds plink's standard error alone:
+    the script's errors are merged into its standard output on the host, so what is there
+    is plink's own (a lost connection) or the fixed command's.
     #>
     param([object]$Connection, [string]$Script)
     $text = ($Script -replace "`r", '').TrimEnd("`n")
@@ -462,12 +534,14 @@ function Invoke-PlinkOnce {
         }
         $process.WaitForExit()
         $out = @(Split-OutputLine -Text $stdout.GetAwaiter().GetResult())
+        $err = @(Split-OutputLine -Text $stderr.GetAwaiter().GetResult())
         $started = $out.Count -gt 0 -and $out[0] -ceq $script:StartedLine
         if ($started) { $out = @($out | Select-Object -Skip 1) }
         [pscustomobject]@{
-            ExitCode = $process.ExitCode
-            Lines    = [string[]]($out + @(Split-OutputLine -Text $stderr.GetAwaiter().GetResult()))
-            Started  = $started
+            ExitCode   = $process.ExitCode
+            Lines      = [string[]]($out + $err)
+            PlinkError = [string[]]$err
+            Started    = $started
         }
     } finally {
         $process.Dispose()
@@ -482,6 +556,21 @@ function Get-NotStartedMessage {
     param([object]$Result)
     $why = @($Result.Lines | Where-Object { "$_".Trim() }) -join ' '
     "The step never started on the host, so none of it ran$(if ($why) { ": $why" } else { " (exit $($Result.ExitCode))." })"
+}
+
+function Get-HostKeyMessage {
+    <#
+    .SYNOPSIS
+    What a failure says when plink refused the host's key, with plink's own words; such a failure is never retried, since waiting does not change the key.
+    #>
+    param([object]$Connection, [string]$Reason)
+    $pin = if ($Connection.HostKeyArgs) { "the pinned key ($($Connection.HostKeyArgs[1]))" } else { "PuTTY's cached key" }
+    @"
+plink refused the host key of $($Connection.Target), which is not $pin, so nothing was sent: $Reason
+  - With a pin, check HostKey (`$DeployHostKey or `$env:DEPLOY_HOST_KEY) against the host's own fingerprint, read on the host: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+  - Without one, PuTTY's cache needs the key once: plink -i "$($Connection.KeyPath)" $($Connection.Target)
+  - A key that changed when nothing on the host did is a reason to stop and find out why.
+"@
 }
 
 function Test-UpstreamExist {
@@ -549,36 +638,44 @@ function Connect-UpstreamOnce {
     } finally {
         if ($hidden) { [SharedDeploy.NativeMethods]::RestoreStandardHandles($hidden) }
     }
+    # Tracked at once, so Stop-AllHolder ends it whatever happens while it connects.
+    $script:Holders.Add($holder)
     if ($IsWindows -and -not $holder.HasExited) { $null = [SharedDeploy.NativeMethods]::EndWithThisProcess($holder.Handle) }
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt $Connection.OpenTimeoutSeconds) {
         if ($holder.HasExited) {
+            $null = $script:Holders.Remove($holder)
             $message = "$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim()
             if (-not $message) { $message = "plink exited with code $($holder.ExitCode)." }
             Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue
-            return [pscustomobject]@{ Ok = $false; Refused = ($message -match $script:ConnectionFailurePattern); Message = $message }
+            $hostKey = $message -match $script:HostKeyFailurePattern
+            return [pscustomobject]@{ Ok = $false; HostKey = $hostKey; Refused = (-not $hostKey -and $message -match $script:ConnectionFailurePattern); Message = $message }
         }
         if (Test-UpstreamExist -Connection $Connection) {
             $Connection.Holder = $holder
             $Connection.HolderLog = $logs
-            $script:Holders.Add($holder)
-            return [pscustomobject]@{ Ok = $true; Refused = $false; Message = '' }
+            return [pscustomobject]@{ Ok = $true; HostKey = $false; Refused = $false; Message = '' }
         }
         Start-Sleep -Milliseconds 250
     }
     try { $holder.Kill() } catch [System.InvalidOperationException] { Write-Verbose 'The connection holder had already exited.' }
+    $null = $script:Holders.Remove($holder)
     Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue
-    [pscustomobject]@{ Ok = $false; Refused = $false; Message = "No shared connection after $($Connection.OpenTimeoutSeconds)s." }
+    [pscustomobject]@{ Ok = $false; HostKey = $false; Refused = $false; Message = "No shared connection after $($Connection.OpenTimeoutSeconds)s." }
 }
 
 function Connect-SharedUpstream {
     <#
     .SYNOPSIS
-    Opens (or reopens) the held connection: at once, and only if that is refused (the ufw window) once more after 35 seconds.
+    Opens (or reopens) the held connection: at once, and only if that is refused (the ufw window) once more after 35 seconds. A refused host key fails at once.
     #>
     param([object]$Connection, [switch]$Reconnect)
     Disconnect-SharedUpstream -Connection $Connection
     $result = Connect-UpstreamOnce -Connection $Connection
+    if ($result.HostKey) {
+        $Connection.Opened = $false
+        throw (Get-HostKeyMessage -Connection $Connection -Reason $result.Message)
+    }
     if (-not $result.Ok -and $result.Refused) {
         Write-Host "    The connection was refused - likely the SSH rate limit (ufw limit ssh). Waiting $($script:RetryDelaySeconds)s, then trying once more..." -ForegroundColor Yellow
         Start-Sleep -Seconds $script:RetryDelaySeconds
@@ -586,10 +683,10 @@ function Connect-SharedUpstream {
     }
     if (-not $result.Ok) {
         $Connection.Opened = $false
+        if ($result.HostKey) { throw (Get-HostKeyMessage -Connection $Connection -Reason $result.Message) }
         throw @"
 Could not open the SSH connection to $($Connection.Target): $($result.Message)
   - A key with a passphrase must be loaded into Pageant first: pageant.exe "$($Connection.KeyPath)"
-  - The first connection from PuTTY needs the host key cached once: plink -i "$($Connection.KeyPath)" $($Connection.Target)
 "@
     }
     $Connection.Opened = $true
@@ -611,10 +708,12 @@ function Confirm-SharedUpstream {
 function Test-ConnectionDropped {
     <#
     .SYNOPSIS
-    True when a failed remote step looks like a lost connection rather than a failing command.
+    True when a failed remote step lost its connection rather than failed on the host: plink's own error output says so, or the held connection's holder has exited. A refused host key is never a dropped connection.
     #>
-    param([object]$Connection, [string[]]$Output)
-    (($Output -join "`n") -match $script:ConnectionFailurePattern) -or ($Connection.Opened -and -not (Test-SharedUpstream -Connection $Connection))
+    param([object]$Connection, [string[]]$PlinkError)
+    $text = $PlinkError -join "`n"
+    if ($text -match $script:HostKeyFailurePattern) { return $false }
+    ($text -match $script:ConnectionFailurePattern) -or ($Connection.Opened -and -not (Test-SharedUpstream -Connection $Connection))
 }
 
 function Resume-DeployConnection {
@@ -641,8 +740,11 @@ function Invoke-RemoteCore {
     $Script = $Script -replace "`r", ''
     Confirm-SharedUpstream -Connection $Connection
     $result = Invoke-PlinkOnce -Connection $Connection -Script $Script
+    if ($result.ExitCode -ne 0 -and -not $result.Started -and (($result.PlinkError -join "`n") -match $script:HostKeyFailurePattern)) {
+        throw (Get-HostKeyMessage -Connection $Connection -Reason (@($result.PlinkError | Where-Object { "$_".Trim() }) -join ' '))
+    }
     if ($Echo) { Write-RemoteLine -Line $result.Lines }
-    if ($result.ExitCode -ne 0 -and -not $NoRetry -and (Test-ConnectionDropped -Connection $Connection -Output $result.Lines)) {
+    if ($result.ExitCode -ne 0 -and -not $NoRetry -and (Test-ConnectionDropped -Connection $Connection -PlinkError $result.PlinkError)) {
         Resume-DeployConnection -Connection $Connection
         $result = Invoke-PlinkOnce -Connection $Connection -Script $Script
         if ($Echo) { Write-RemoteLine -Line $result.Lines }
@@ -732,20 +834,39 @@ function Invoke-StreamWithRetry {
     $connection = $Stream.Connection
     if ($Stream.Own) {
         $result = Invoke-PlinkStream @Stream
-        if (-not $result.Ok -and -not $NoRetry -and $result.Err -match $script:ConnectionFailurePattern) {
+        if (-not $result.Ok -and -not $NoRetry -and $result.Err -notmatch $script:HostKeyFailurePattern -and $result.Err -match $script:ConnectionFailurePattern) {
             Write-Host "    The transfer's connection failed, possibly at the SSH rate limit (ufw limit ssh). Waiting $($script:RetryDelaySeconds)s, then trying once more..." -ForegroundColor Yellow
             Start-Sleep -Seconds $script:RetryDelaySeconds
             $result = Invoke-PlinkStream @Stream
         }
-        return $result
-    }
-    Confirm-SharedUpstream -Connection $connection
-    $result = Invoke-PlinkStream @Stream
-    if (-not $result.Ok -and -not $NoRetry -and (Test-ConnectionDropped -Connection $connection -Output $result.Err)) {
-        Resume-DeployConnection -Connection $connection
+    } else {
+        Confirm-SharedUpstream -Connection $connection
         $result = Invoke-PlinkStream @Stream
+        if (-not $result.Ok -and -not $NoRetry -and (Test-ConnectionDropped -Connection $connection -PlinkError $result.Err)) {
+            Resume-DeployConnection -Connection $connection
+            $result = Invoke-PlinkStream @Stream
+        }
     }
+    if (-not $result.Ok -and $result.Err -match $script:HostKeyFailurePattern) { $result.Err = Get-HostKeyMessage -Connection $connection -Reason $result.Err }
     $result
+}
+
+function Get-UploadStream {
+    <#
+    .SYNOPSIS
+    The Invoke-StreamWithRetry stream that uploads one local file to a remote path: `cat` into it under umask 077, its folder made first, on a connection of its own from 1 MB.
+    #>
+    param([object]$Connection, [string]$Path, [string]$Destination, [string]$Activity, [string]$Status, [int]$TimeoutSeconds)
+    $target = ConvertTo-ShellLiteral -Value $Destination
+    @{
+        Connection     = $Connection
+        Command        = "umask 077; mkdir -p `"`$(dirname $target)`" && cat > $target"
+        InputFile      = $Path
+        Activity       = $Activity
+        Status         = $Status
+        TimeoutSeconds = $TimeoutSeconds
+        Own            = (Get-Item -LiteralPath $Path).Length -ge $script:OwnConnectionBytes
+    }
 }
 
 function ConvertTo-HealthScript {
@@ -781,7 +902,7 @@ function ConvertTo-HealthScript {
 function Get-SnapshotShell {
     <#
     .SYNOPSIS
-    Shell functions for the database snapshots, shared by Install-ServiceBinary, Restore-ServiceBinary, Backup-RemoteDatabase and Copy-LiveDatabase: run as the database's owner, take one to the standard, list them newest first, and put one back.
+    Shell functions for the database snapshots, shared by Install-ServiceBinary, Restore-ServiceBinary, Backup-RemoteDatabase and Copy-LiveDatabase: run as the database's owner, find that owner, take one to the standard, list them newest first, and put one back.
     #>
     @'
 # Runs a command as $snapshot_user (with group $snapshot_group, when set) through runuser,
@@ -793,13 +914,21 @@ snapshot_as() {
     "$@"
   fi
 }
+# snapshot_owner <database>: sets snapshot_user and snapshot_group to the database file's own
+# user and group, or empty when its user has no name on the host.
+snapshot_owner() {
+  snapshot_user=$(stat -c %U "$1")
+  snapshot_group=$(stat -c %G "$1")
+  if [ "$snapshot_user" = UNKNOWN ]; then snapshot_user=; snapshot_group=; fi
+  if [ "$snapshot_group" = UNKNOWN ]; then snapshot_group=; fi
+}
 # snapshot_list <prefix> <suffix>: the snapshots in <prefix><yyyyMMdd-HHmmss><suffix> form,
-# newest written first, compressed (.gz) or not. Only names of exactly that form count, so a
-# .partial or anything else beside them is never taken for one.
+# newest written first, compressed (.gz) or not. Only regular files with names of exactly
+# that form count, so a .partial, a link or anything else beside them is never taken for one.
 snapshot_list() {
   for f in "$1"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"$2" \
     "$1"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"$2.gz"; do
-    if [ -f "$f" ]; then printf '%s %s\n' "$(stat -c %Y "$f")" "$f"; fi
+    if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s %s\n' "$(stat -c %Y "$f")" "$f"; fi
   done | sort -k 1,1nr | cut -d ' ' -f 2-
 }
 # snapshot_take <database> <snapshot.gz> <prefix> <suffix> <keep> <what a failure means>:
@@ -844,18 +973,20 @@ snapshot_take() {
 }
 # snapshot_put_back <snapshot> <database>: the snapshot back as the live database, written
 # into the file in place so its owner and mode stay, once the stale -wal and -shm are gone.
-# A .gz is tested whole first.
+# All of it runs through snapshot_as, as the database's own user, so it reads and writes
+# only what that user can; a database that is a symbolic link is refused. A .gz is tested
+# whole first.
 snapshot_put_back() {
+  if [ -L "$2" ]; then echo "$2 is a symbolic link, so $1 was not put back there." >&2; return 1; fi
+  if [ -L "$1" ] || [ ! -f "$1" ]; then echo "$1 is not a snapshot file, so it was not put back." >&2; return 1; fi
   case "$1" in
     *.gz)
       if ! command -v gzip >/dev/null; then echo "gzip is not installed on the host, so $1 cannot be put back." >&2; return 1; fi
-      if ! gzip -t "$1" 2>/dev/null; then echo "$1 is damaged (gzip -t failed), so it was not put back." >&2; return 1; fi
-      rm -f "$2-wal" "$2-shm"
-      gunzip -c "$1" > "$2"
+      if ! snapshot_as gzip -t "$1" 2>/dev/null; then echo "$1 is damaged or unreadable (gzip -t failed), so it was not put back." >&2; return 1; fi
+      snapshot_as sh -c 'rm -f "$2-wal" "$2-shm" && gunzip -c "$1" > "$2"' sh "$1" "$2"
       ;;
     *)
-      rm -f "$2-wal" "$2-shm"
-      cat "$1" > "$2"
+      snapshot_as sh -c 'rm -f "$2-wal" "$2-shm" && cat "$1" > "$2"' sh "$1" "$2"
       ;;
   esac
 }
@@ -868,7 +999,7 @@ function Get-VhostVariable {
     The shell variables the vhost functions read: the file in the upload, its live path in sites-available, its link in sites-enabled, and the ServerName it must declare (for a site served from a folder).
     #>
     param([string]$Path, [string]$Vhost, [string]$ServerName)
-    if ($Path -notmatch '^/etc/apache2/sites-available/[A-Za-z0-9._@-]+\.conf$') {
+    if ($Path -notmatch '^/etc/apache2/sites-available/[A-Za-z0-9._@-]+\.conf\z') {
         throw "The vhost '$Path' must be a .conf file directly in /etc/apache2/sites-available, where the deploy enables it."
     }
     if ($Vhost) { Assert-SafeRemoteName -Value $Vhost -What 'Vhost' -AllowSlash }
@@ -888,7 +1019,7 @@ function Get-VhostPath {
     The live vhost file for a name: /etc/apache2/sites-available/<name>.conf, the name in lower case.
     #>
     param([string]$Name, [string]$What)
-    if ($Name -notmatch '^[A-Za-z0-9]([A-Za-z0-9_.@-]*[A-Za-z0-9])?$') {
+    if ($Name -notmatch '^[A-Za-z0-9]([A-Za-z0-9_.@-]*[A-Za-z0-9])?\z') {
         throw "$What '$Name' must be a host or service name (letters, digits, . _ - @), to name the vhost file after."
     }
     "/etc/apache2/sites-available/$($Name.ToLowerInvariant()).conf"
@@ -1021,6 +1152,9 @@ vhost_install() {
     vhost_undo
   fi
   if [ ! -f "$bundle/$vhost" ]; then echo "The upload has no $vhost." >&2; exit 3; fi
+  # Made LF-only in the upload, so what is compared, tried and installed holds no CR.
+  tr -d '\r' < "$bundle/$vhost" > "$bundle/$vhost.lf"
+  mv -f "$bundle/$vhost.lf" "$bundle/$vhost"
   for t in apachectl awk; do
     if ! command -v "$t" >/dev/null; then echo "$t is not installed on the host, so the vhost cannot be checked; nothing was changed." >&2; exit 3; fi
   done
@@ -1126,10 +1260,222 @@ vhost_reload() {
     $undo + "`n" + $installShell
 }
 
+function Get-RecordShell {
+    <#
+    .SYNOPSIS
+    Shell functions for a step's change record, shared by every step that installs files or a binary: compare, keep the previous copy, record, install, and put it all back.
+    #>
+    @'
+# A step's changes are recorded in $cfg_record, in $cfg_state: a folder only the user running
+# this can read (0700). Its first line is "run <token>"; then a line for each change, written
+# before the change is made, so a failure, a retry after a dropped connection or the step's
+# Restore- function puts back exactly what this run changed. A file's previous copy is kept
+# in $cfg_state.
+#
+# cfg_saved <path>: where the previous copy of a live file is kept: its path with each /
+# made _ (/etc/cron.d/example becomes _etc_cron.d_example.old).
+cfg_saved() { printf '%s/%s.old' "$cfg_state" "$(printf '%s' "$1" | tr '/' '_')"; }
+# cfg_note <line>: adds a line to the record.
+cfg_note() { printf '%s\n' "$*" >> "$cfg_record"; }
+# cfg_undo: puts back every change the record lists, newest first: a changed file from its
+# previous copy, a new one removed (a new unit stopped and disabled first), a binary from its
+# <path>.old (a new one removed), a unit the deploy enabled disabled again. systemd reloads if
+# a unit went back. Each change checks itself, so one that fails is said and the rest still go
+# back. The record goes once it is done.
+cfg_undo() {
+  if [ ! -f "$cfg_record" ]; then return 0; fi
+  cfg_units_back=
+  while read -r cfg_kind cfg_rest; do
+    case "$cfg_kind" in
+      file|binary)
+        cfg_how=${cfg_rest%% *}
+        cfg_path=${cfg_rest#* }
+        case "$cfg_how" in
+          changed|new) ;;
+          *) cfg_path=${cfg_rest% *}; cfg_how=${cfg_rest##* } ;;
+        esac
+        ;;
+      enabled) cfg_path=$cfg_rest; cfg_how=enabled ;;
+      *) continue ;;
+    esac
+    case "$cfg_kind:$cfg_path" in
+      file:/etc/systemd/system/*|enabled:*) cfg_units_back=1 ;;
+    esac
+    case "$cfg_kind:$cfg_how" in
+      enabled:*)
+        if systemctl disable --quiet "$cfg_path" 2>/dev/null; then echo "Disabled $cfg_path again."; else echo "Could not disable $cfg_path again." >&2; fi
+        ;;
+      *:new)
+        case "$cfg_kind:$cfg_path" in file:/etc/systemd/system/*) systemctl disable --now --quiet "${cfg_path##*/}" 2>/dev/null || true ;; esac
+        if rm -f "$cfg_path"; then echo "Removed $cfg_path (new in the deploy)."; else echo "Could not remove $cfg_path." >&2; fi
+        ;;
+      file:changed)
+        cfg_copy=$(cfg_saved "$cfg_path")
+        if [ ! -e "$cfg_copy" ] && [ ! -L "$cfg_copy" ]; then
+          echo "No previous copy of $cfg_path is kept, so it stays as the deploy left it." >&2
+        elif cp -P -p --remove-destination "$cfg_copy" "$cfg_path.next" && mv -f "$cfg_path.next" "$cfg_path"; then
+          echo "Put back $cfg_path."
+        else
+          echo "Could not put $cfg_path back." >&2
+        fi
+        ;;
+      binary:changed)
+        if [ ! -f "$cfg_path.old" ] || [ -L "$cfg_path.old" ]; then
+          echo "$cfg_path.old is missing or not a plain file, so $cfg_path stays as the deploy left it." >&2
+        elif cp -p --remove-destination "$cfg_path.old" "$cfg_path.next" && mv -f "$cfg_path.next" "$cfg_path"; then
+          echo "Put back $cfg_path from $cfg_path.old."
+        else
+          echo "Could not put $cfg_path back from $cfg_path.old." >&2
+        fi
+        ;;
+    esac
+  done <<CFG_RECORD
+$(tac "$cfg_record")
+CFG_RECORD
+  if [ -n "$cfg_units_back" ]; then systemctl daemon-reload || echo 'systemctl daemon-reload failed.' >&2; fi
+  rm -f "$cfg_record"
+}
+# cfg_begin [any]: opens this run's record. The state folder must not be a link, and must
+# belong to the user running this. A record this run's cut-off attempt left is undone first,
+# so the run starts from what was there before it; one an earlier deploy left, kept for its
+# Restore- function, goes with its copies, unless "any" says to undo whatever was left.
+cfg_begin() {
+  if [ -L "$cfg_state" ]; then echo "$cfg_state is a symbolic link; nothing was changed." >&2; exit 3; fi
+  mkdir -p "$cfg_state"
+  if [ "$(stat -c %u "$cfg_state")" != "$(id -u)" ]; then echo "$cfg_state belongs to $(stat -c %U "$cfg_state"), not $(id -un); nothing was changed." >&2; exit 3; fi
+  chmod 700 "$cfg_state"
+  cfg_run="run ${token:-none}"
+  if [ -f "$cfg_record" ]; then
+    if [ "$(head -n 1 "$cfg_record")" = "$cfg_run" ] || [ "${1:-}" = any ]; then
+      echo 'An earlier attempt was cut off part way; putting back what it changed first.'
+      cfg_undo
+    else
+      rm -f "$cfg_record"
+    fi
+  fi
+  find "$cfg_state" -maxdepth 1 -name '*.old' ! -type d -delete
+  printf '%s\n' "$cfg_run" > "$cfg_record"
+}
+# cfg_put <file> <live path> <mode> <user> <group>: installs the file where it differs from the
+# live one: made beside it as <live>.next with the mode (and the user and group, when given),
+# then renamed in. The previous copy (a link stays a link) is kept and the change recorded
+# first. Sets cfg_did when it changed anything. Called on its own line, never as a
+# condition, so set -e still stops it at a failed copy or install.
+cfg_put() {
+  cfg_did=
+  if cmp -s "$1" "$2"; then return 0; fi
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    cp -P -p --remove-destination "$2" "$(cfg_saved "$2")"
+    cfg_note "file changed $2"
+  else
+    cfg_note "file new $2"
+  fi
+  install -m "$3" ${4:+-o "$4"} ${5:+-g "$5"} "$1" "$2.next"
+  mv -f "$2.next" "$2"
+  cfg_did=1
+  echo "Installed $2."
+}
+# cfg_drop: removes the record and the previous copies, keeping nothing to go back to.
+cfg_drop() {
+  rm -f "$cfg_record"
+  find "$cfg_state" -maxdepth 1 -name '*.old' ! -type d -delete
+}
+'@
+}
+
+function Get-ItemSetKey {
+    <#
+    .SYNOPSIS
+    The name of an item set's state folder, from its root and backup folder, shared by Switch-RemoteItemSet and Restore-RemoteItemSet.
+    #>
+    param([string]$Root, [string]$Backup)
+    Get-PathKey -Value ($Root.TrimEnd('/') + '/' + $Backup)
+}
+
+function Get-ItemSetShell {
+    <#
+    .SYNOPSIS
+    The shell function that puts an item set back from its backup folder, shared by Switch-RemoteItemSet and Restore-RemoteItemSet.
+    #>
+    @'
+# items_back: run from the root. Each item's previous copy comes back from the backup folder,
+# and an item $items_new lists, which had no live copy before the deploy, is removed. Safe to
+# run again after a cut-off: an item already back has no copy left in the backup folder.
+items_back() {
+  for p in $items; do
+    if [ -e "$backup/$p" ] || [ -L "$backup/$p" ]; then
+      rm -rf "$p"
+      mv "$backup/$p" "$p"
+    elif [ -f "$items_new" ] && tail -n +2 "$items_new" | grep -qxF -- "$p"; then
+      rm -rf "$p"
+      echo "Removed $p, which the deploy added."
+    fi
+  done
+}
+'@
+}
+
+function Get-ServiceShell {
+    <#
+    .SYNOPSIS
+    Shell functions that restart services and check they came up, shared by Install-ServiceBinary, Restore-ServiceBinary, Install-HostConfig and Restore-HostConfig.
+    #>
+    @'
+# svc_restart <service>...: restarts each, systemd's start limit cleared first: failed
+# restarts may have used it up, and systemd would then refuse the start.
+svc_restart() {
+  for svc_s in "$@"; do
+    systemctl reset-failed "$svc_s" 2>/dev/null || true
+    systemctl restart "$svc_s" || true
+  done
+}
+# svc_check <health URL> <seconds> <settle> <service>...: with a URL, fetches it once a second
+# (curl -fs, two seconds each) until it answers, for at most <seconds> by the clock, and gives
+# up at once when the first service has failed for good; without one, waits <settle>
+# seconds. Then every service must be active. Says why, prints the journal of each service
+# that is down, and returns 1 when any is; svc_down lists them.
+svc_check() {
+  svc_url=$1
+  svc_wait=$2
+  svc_settle=$3
+  shift 3
+  svc_down=
+  if [ $# -eq 0 ]; then return 0; fi
+  if [ -n "$svc_url" ]; then
+    svc_deadline=$(($(date +%s) + svc_wait))
+    while ! curl -fs -m 2 -o /dev/null "$svc_url"; do
+      if systemctl is-failed --quiet "$1"; then
+        echo "$1 failed before it answered $svc_url." >&2
+      elif [ "$(date +%s)" -ge "$svc_deadline" ]; then
+        echo "$1 did not answer $svc_url within ${svc_wait}s." >&2
+      else
+        sleep 1
+        continue
+      fi
+      svc_down=" $1"
+      journalctl -u "$1" -n 30 --no-pager >&2 || true
+      return 1
+    done
+    echo "$1 answered $svc_url."
+  else
+    sleep "$svc_settle"
+  fi
+  for svc_s in "$@"; do
+    if ! systemctl is-active --quiet "$svc_s"; then
+      svc_down="$svc_down $svc_s"
+      echo "$svc_s did not stay active." >&2
+      journalctl -u "$svc_s" -n 30 --no-pager >&2 || true
+    fi
+  done
+  [ -z "$svc_down" ]
+}
+'@
+}
+
 function Get-DirectorySwapStep {
     <#
     .SYNOPSIS
-    The bundle step that swaps a folder from the unpacked upload into place; shared by Switch-RemoteDirectory and Publish-PluginRepository.
+    The bundle step that swaps a folder from the unpacked upload into place; shared by Switch-RemoteDirectory and Publish-PluginRepository. Run again by a retry of the same deploy, it carries on from where the cut-off attempt stopped.
     #>
     param(
         [string]$Live,
@@ -1161,13 +1507,13 @@ function Get-DirectorySwapStep {
         owner     = $user
         group     = $group
         no_backup = if ($NoBackup) { '1' } else { '' }
+        swap_key  = Get-PathKey -Value $Live
     }
     if ($ExtraVariable) {
         foreach ($name in $ExtraVariable.Keys) { $variable[$name] = $ExtraVariable[$name] }
     }
     $vhostShell = ''
     $vhostInstall = ''
-    $vhostUndo = ''
     $vhostReload = ''
     $vhostDrop = ''
     if ($Vhost) {
@@ -1183,60 +1529,129 @@ function Get-DirectorySwapStep {
         $vhostShell = Get-VhostShell -Install
         # From here to the swap, a failure puts the vhost back; the swap's own undo then does.
         $vhostInstall = "vhost_changed=`nvhost_install`ntrap vhost_undo EXIT"
-        $vhostUndo = '  if [ -n "$vhost_changed" ]; then vhost_undo; fi'
         $vhostReload = 'if [ -n "$vhost_changed" ]; then vhost_reload; fi'
         $vhostDrop = 'if [ -n "$no_backup" ] && [ -n "$vhost_changed" ]; then rm -f "$vhost_live.old" "$vhost_live.rollback"; fi'
+    }
+    $moveFiles = foreach ($from in $File.Keys) {
+        Assert-SafeRemoteName -Value $from -What 'File' -AllowSlash
+        Assert-RemotePath -Value ([string]$File[$from]) -What 'File destination'
+        $source = '"$bundle"/' + (ConvertTo-ShellLiteral -Value $from)
+        'if [ -f {0} ]; then cfg_put {0} {1} 644 "$owner" "$group"; fi' -f $source, (ConvertTo-ShellLiteral -Value ([string]$File[$from]))
     }
     $begin = @'
 old="$live.old"
 new="$live.new"
 src="$bundle/$item"
-if [ ! -d "$src" ]; then echo "The upload has no folder $item." >&2; exit 3; fi
-# A run cut off between the two renames below left the live folder aside; put it back first.
-if [ ! -e "$live" ] && [ -d "$old" ]; then mv "$old" "$live"; fi
+# What this swap keeps between attempts and for Restore-RemoteDirectory, in the SSH user's
+# own folder: how far this deploy got, and the record of the files it changed.
+swap_state="$HOME/.shared-deploy/swap-$swap_key"
+swap_progress="$swap_state/progress"
+cfg_state="$swap_state"
+cfg_record="$swap_state/rollback"
+mkdir -p "$swap_state"
+chmod 700 "$swap_state"
+# swap_back: the previous folder back as <live>, and safe to run again after a cut-off. With
+# no previous folder (a first deploy), no folder is left.
+swap_back() {
+  if [ -d "$old" ]; then
+    rm -rf "$live.failed"
+    if [ -e "$live" ] || [ -L "$live" ]; then mv "$live" "$live.failed"; fi
+    mv "$old" "$live"
+  elif [ "$swap_had_old" = 0 ] && { [ -e "$live" ] || [ -L "$live" ]; }; then
+    rm -rf "$live.failed"
+    mv "$live" "$live.failed"
+  fi
+  rm -rf "$live.failed"
+}
+'@
+    $restored = @'
+# swap_restored: once the previous folder is back, the files and the vhost this deploy
+# changed go back too, then -OnRestore runs.
+swap_restored() {
+  if [ -f "$cfg_record" ] && [ "$(head -n 1 "$cfg_record")" = "run ${token:-none}" ]; then cfg_undo; fi
+  if [ -n "${vhost:-}" ] && [ -f "$vhost_live.rollback" ] && [ "$(head -n 1 "$vhost_live.rollback")" = "run ${token:-}" ]; then vhost_undo; fi
+'@
+    $restoredEnd = @'
+  :
+}
+'@
+    $resume = @'
+# How far an earlier attempt of this same deploy got before it was cut off: staged (the
+# upload's folder moved to <live>.new), swapped (the renames began) or undoing (a failure
+# after the swap was putting the previous folder back). Another deploy's progress counts for
+# nothing.
+swap_was=
+swap_had_old=
+if [ -f "$swap_progress" ]; then
+  read -r swap_token swap_was swap_had_old < "$swap_progress" || true
+  if [ "$swap_token" != "${token:-none}" ]; then swap_was=; swap_had_old=; fi
+fi
+# A run cut off between the two renames left the live folder aside; put it back first.
+if [ ! -e "$live" ] && [ ! -L "$live" ] && [ -d "$old" ]; then mv "$old" "$live"; fi
+if [ "$swap_was" = undoing ]; then
+  echo 'An earlier attempt of this deploy failed after its swap and was cut off while it put the previous folder back; finishing that.' >&2
+  swap_back
+  swap_restored
+  rm -f "$swap_progress"
+  exit 4
+fi
+# The renames had not finished while the new folder is still beside the live one.
+if [ "$swap_was" = swapped ] && [ -d "$new" ]; then swap_was=staged; fi
+from="$src"
+if [ "$swap_was" = staged ] && [ ! -d "$src" ] && [ -d "$new" ]; then
+  from="$new"
+  echo "Carrying on from $new, which this deploy's cut-off attempt staged."
+elif [ "$swap_was" = swapped ]; then
+  echo "Carrying on after the swap, which this deploy's cut-off attempt made."
+elif [ ! -d "$src" ]; then
+  echo "The upload has no folder $item." >&2
+  exit 3
+fi
+if [ "$swap_was" != swapped ]; then
 '@
     $stage = @'
-mkdir -p "$(dirname "$live")"
-rm -rf "$new"
-mv "$src" "$new"
+if [ "$from" = "$src" ]; then
+  mkdir -p "$(dirname "$live")"
+  printf '%s staged\n' "${token:-none}" > "$swap_progress"
+  rm -rf "$new"
+  mv "$src" "$new"
+fi
 if [ -n "$owner" ]; then chown -R "$owner:$group" "$new"; fi
 '@
     $swap = @'
-rm -rf "$old"
-if [ -d "$live" ]; then mv "$live" "$old"; fi
-mv "$new" "$live" || { if [ -d "$old" ]; then mv "$old" "$live"; fi; exit 4; }
+fi
+'@
+    $swapRenames = @'
+# Each file this deploy changes is recorded first; a record an earlier deploy left goes.
+cfg_begin
+if [ "$swap_was" != swapped ]; then
+  swap_had_old=0
+  if [ -d "$live" ]; then swap_had_old=1; fi
+  printf '%s swapped %s\n' "${token:-none}" "$swap_had_old" > "$swap_progress"
+  rm -rf "$old"
+  if [ -d "$live" ]; then mv "$live" "$old"; fi
+  mv "$new" "$live" || { if [ -d "$old" ]; then mv "$old" "$live"; fi; exit 4; }
+fi
 undo() {
   rc=$?
+  trap - EXIT
+  printf '%s undoing %s\n' "${token:-none}" "${swap_had_old:-1}" > "$swap_progress"
   echo "A step after the swap failed (exit $rc); putting the previous folder back." >&2
-  rm -rf "$live.failed"
-  mv "$live" "$live.failed"
-  if [ -d "$old" ]; then mv "$old" "$live"; fi
-  rm -rf "$live.failed"
-'@
-    $undoEnd = @'
+  swap_back
+  swap_restored
+  rm -f "$swap_progress"
   exit "$rc"
 }
 trap undo EXIT
 '@
     $end = @'
 trap - EXIT
-if [ -n "$no_backup" ]; then rm -rf "$old"; fi
+rm -f "$swap_progress"
+if [ -n "$no_backup" ]; then rm -rf "$old"; cfg_drop; fi
 echo "Swapped the new folder into $live."
 '@
-    $undoFiles = [System.Collections.Generic.List[string]]::new()
-    $moveFiles = [System.Collections.Generic.List[string]]::new()
-    $dropOld = [System.Collections.Generic.List[string]]::new()
-    foreach ($from in $File.Keys) {
-        Assert-SafeRemoteName -Value $from -What 'File' -AllowSlash
-        Assert-RemotePath -Value ([string]$File[$from]) -What 'File destination'
-        $source = '"$bundle"/' + (ConvertTo-ShellLiteral -Value $from)
-        $to = ConvertTo-ShellLiteral -Value ([string]$File[$from])
-        $undoFiles.Add(('  if [ -f {0}.old ]; then mv -f {0}.old {0}; fi' -f $to))
-        $moveFiles.Add(('if [ -f {0} ]; then if [ -f {1} ]; then cp -p {1} {1}.old; else rm -f {1}.old; fi; cp {0} {1}.next; if [ -n "$owner" ]; then chown "$owner:$group" {1}.next; fi; mv -f {1}.next {1}; fi' -f $source, $to))
-        $dropOld.Add(('if [ -n "$no_backup" ]; then rm -f {0}.old; fi' -f $to))
-    }
-    # -OnRestore runs inside undo, once the folder, the files and the vhost are back.
-    Join-ShellScript -Variable $variable -Body (@($vhostShell, $begin, $Check, $stage, $BeforeSwap, $vhostInstall, $swap) + @($undoFiles) + @($vhostUndo, $OnRestore, $undoEnd) + @($moveFiles) + @($AfterSwap, $vhostReload, $end) + @($dropOld) + @($vhostDrop))
+    # -OnRestore runs inside swap_restored, once the folder, the files and the vhost are back.
+    Join-ShellScript -Variable $variable -Body (@($vhostShell, (Get-RecordShell), $begin, $restored, $OnRestore, $restoredEnd, $resume, $Check, $stage, $BeforeSwap, $swap, $vhostInstall, $swapRenames) + @($moveFiles) + @($AfterSwap, $vhostReload, $end, $vhostDrop))
 }
 
 #endregion
@@ -1654,12 +2069,16 @@ function Invoke-RemoteWithRetry {
     Runs a command on the host through plink, prints its output, and returns whether it succeeded.
 
     .DESCRIPTION
-    Carriage returns are stripped, output lines are printed indented, and when the failure
-    looks like a dropped connection it reconnects and runs the command once more, printing
-    that output too. It rides the connection Open-DeployConnection holds; a reconnect waits
-    35 seconds only if it is refused. A genuine command failure is not retried. A command
-    that never started on the host (plink could not deliver it) prints a line saying none
-    of it ran.
+    Carriage returns are stripped, output lines are printed indented, and when the
+    connection dropped it reconnects and runs the command once more, printing that output
+    too. It rides the connection Open-DeployConnection holds; a reconnect waits 35 seconds
+    only if it is refused. A dropped connection is what plink itself reports on its own
+    error output, or the held connection's holder having exited; whatever the command
+    prints never counts, so a command that ran and failed is not retried. A command that
+    was cut off part way by a drop does run again, so a command given here should be safe
+    to run twice. A host key plink refuses fails at once, with a message of its own. A
+    command that never started on the host (plink could not deliver it) prints a line
+    saying none of it ran.
 
     The command goes to the host on plink's standard input, so its length is limited only
     by the host (128 KB), and it runs only if it arrived whole. It runs with an empty
@@ -1834,9 +2253,12 @@ function Expand-DeployTemplate {
     the host with a placeholder in it.
 
     The copy is written to -Destination, by default in a folder of its own under the temp
-    folder, named for this PowerShell process, and its path is returned, so it goes into
-    Compress-DeployArchive's -Content under the name the step reads (Install-HostConfig's
-    -CronFile and -Unit, or a -Vhost).
+    folder, named for this PowerShell process and the filled text, so the same template
+    filled with other values is a copy of its own; and its path is returned, so it goes
+    into Compress-DeployArchive's -Content under the name the step reads (Install-HostConfig's
+    -CronFile and -Unit, or a -Vhost). Those folders are removed when the module is removed
+    or PowerShell exits, and any left by a PowerShell process that has ended are removed the
+    next time this runs.
 
     .PARAMETER Path
     The template, such as deploy\example.cron in the release's checkout.
@@ -1874,7 +2296,8 @@ function Expand-DeployTemplate {
         throw "$Path still has placeholders after filling: $($left -join ', '). Give each one a value, so the file never reaches the host with one in it."
     }
     if (-not $Destination) {
-        $folder = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('shared-deploy-{0}' -f $PID) -AdditionalChildPath (Get-PathKey -Value $source)
+        Remove-TemplateFolder -StaleOnly -Confirm:$false
+        $folder = Join-Path -Path $script:TemplateFolder -ChildPath (Get-PathKey -Value "$source`n$text")
         $Destination = Join-Path -Path $folder -ChildPath (Split-Path -Path $source -Leaf)
     }
     $parent = Split-Path -Path $Destination -Parent
@@ -1905,7 +2328,11 @@ function Compress-DeployArchive {
     pack a folder that is already laid out.
 
     It uses Windows' own tar (Resolve-TarTool) in ustar format, since the default pax
-    format carries Windows file flags that GNU tar on the host warns about for every entry.
+    format carries Windows file flags that GNU tar on the host warns about for every entry,
+    with its names written in UTF-8 (hdrcharset), so a name with a letter outside ASCII
+    arrives as it is rather than in the console's code page. The file count is that of the
+    files packed, counted where they are rather than read back from the archive; with
+    -Exclude, whose patterns only tar reads, the archive is listed instead.
 
     .PARAMETER Content
     An ordered dictionary: each key a path inside the archive ('dist', '.htaccess',
@@ -1947,6 +2374,7 @@ function Compress-DeployArchive {
     }
     $tar = Resolve-TarTool
     $stage = $null
+    $count = 0
     try {
         if ($PSCmdlet.ParameterSetName -eq 'Content') {
             if ($Content.Count -eq 0) { throw 'Nothing to pack: -Content is empty.' }
@@ -1965,14 +2393,28 @@ function Compress-DeployArchive {
             $Root = $stage
             $Item = @($Content.Keys | ForEach-Object { ($_ -split '/')[0] } | Select-Object -Unique)
         }
-        $tarArgs = @('--format', 'ustar') + @($Exclude | ForEach-Object { "--exclude=$_" }) + @('-czf', $Destination, '-C', $Root) + $Item
+        $tarArgs = @('--format', 'ustar', '--options', 'hdrcharset=UTF-8') + @($Exclude | ForEach-Object { "--exclude=$_" }) + @('-czf', $Destination, '-C', $Root) + $Item
         & $tar @tarArgs
         if ($LASTEXITCODE -ne 0) { throw "Could not pack $Root into $Destination (tar exit $LASTEXITCODE)." }
+        if (-not $Exclude) {
+            # The regular files packed, as the host counts them (find -type f): links are not.
+            foreach ($name in $Item) {
+                $path = Join-Path -Path $Root -ChildPath $name
+                $entries = if (Test-Path -LiteralPath $path -PathType Container) {
+                    Get-ChildItem -LiteralPath $path -Recurse -File -Force
+                } else {
+                    Get-Item -LiteralPath $path -Force
+                }
+                $count += @($entries | Where-Object { -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) }).Count
+            }
+        }
     } finally {
         if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    $count = @(& $tar -tzf $Destination | Where-Object { $_ -notmatch '/$' }).Count
-    if ($LASTEXITCODE -ne 0) { throw "Could not read back $Destination (tar exit $LASTEXITCODE)." }
+    if ($Exclude) {
+        $count = @(& $tar -tzf $Destination | Where-Object { $_ -notmatch '/$' }).Count
+        if ($LASTEXITCODE -ne 0) { throw "Could not read back $Destination (tar exit $LASTEXITCODE)." }
+    }
     $file = Get-Item -LiteralPath $Destination
     [pscustomobject]@{
         Path      = $file.FullName
@@ -2062,16 +2504,7 @@ function Invoke-Upload {
         $size = $bytes / 1KB
         $Status = if ($FileCount -gt 0) { '{0} files, {1:N0} KB' -f $FileCount, $size } else { '{0}, {1:N0} KB' -f (Split-Path -Path $local -Leaf), $size }
     }
-    $target = ConvertTo-ShellLiteral -Value $Destination
-    $stream = @{
-        Connection     = $active
-        Command        = "umask 077; mkdir -p `"`$(dirname $target)`" && cat > $target"
-        InputFile      = $local
-        Activity       = $Activity
-        Status         = $Status
-        TimeoutSeconds = $TimeoutSeconds
-        Own            = $bytes -ge $script:OwnConnectionBytes
-    }
+    $stream = Get-UploadStream -Connection $active -Path $local -Destination $Destination -Activity $Activity -Status $Status -TimeoutSeconds $TimeoutSeconds
     Invoke-StreamWithRetry -Stream $stream -NoRetry:$NoRetry
 }
 
@@ -2081,9 +2514,10 @@ function Send-File {
     Uploads single files, each on the held connection or, from 1 MB, on one of its own; returns whether it worked. For the rare case outside a deploy's one archive.
 
     .DESCRIPTION
-    Streamed through plink (`cat > <path>` with the file as standard input): a file under
-    1 MB on the held connection, one of 1 MB or more on an SSH connection of its own, as
-    Invoke-Upload does. Deploys ship one archive through Invoke-Upload and
+    Streamed through plink (`cat > <path>` with the file as standard input, under umask
+    077): a file under 1 MB on the held connection, one of 1 MB or more on an SSH connection
+    of its own, as Invoke-Upload does. A new file is the SSH user's, mode 0600; one that was
+    there keeps its owner and mode. Deploys ship one archive through Invoke-Upload and
     Invoke-DeployBundle instead; this is for the rare case that truly cannot. Folders are
     not sent: put them in an archive. If a file's connection fails, it sends that file once
     more.
@@ -2124,16 +2558,7 @@ function Send-File {
         if (-not (Test-Path -LiteralPath $item -PathType Leaf)) { throw "Not a file: $item (folders go in a deploy archive)." }
         $local = (Resolve-Path -LiteralPath $item).ProviderPath
         $remote = if ($intoFolder) { $Destination.TrimEnd('/') + '/' + (Split-Path -Path $local -Leaf) } else { $Destination }
-        $target = ConvertTo-ShellLiteral -Value $remote
-        $stream = @{
-            Connection     = $active
-            Command        = "mkdir -p `"`$(dirname $target)`" && cat > $target"
-            InputFile      = $local
-            Activity       = 'Uploading'
-            Status         = Split-Path -Path $local -Leaf
-            TimeoutSeconds = 900
-            Own            = (Get-Item -LiteralPath $local).Length -ge $script:OwnConnectionBytes
-        }
+        $stream = Get-UploadStream -Connection $active -Path $local -Destination $remote -Activity 'Uploading' -Status (Split-Path -Path $local -Leaf) -TimeoutSeconds 900
         $result = Invoke-StreamWithRetry -Stream $stream -NoRetry:$NoRetry
         if (-not $result.Ok) {
             Write-Host "    Upload of $local failed: $($result.Err)" -ForegroundColor Yellow
@@ -2236,12 +2661,17 @@ function Send-FileVerified {
     Uploads one file beside its place, checks its SHA-256 on the host, and only then renames it in. For the rare case outside a deploy archive.
 
     .DESCRIPTION
-    The file goes to <Destination>.new, the host checks the hash computed here, and a rename
-    puts it in place, so a reader sees the old file or the new one. The remote step is safe
-    to retry: if the staged file is gone, the rename already ran, and the final check
-    confirms what is in place. On failure the live file is untouched and the staged copy
-    removed. Two remote calls, both on the held connection. Files that ship with a deploy,
-    .htaccess and plugin files included, go in its one archive instead.
+    The file goes to <Destination>.new under umask 077 (Send-File), the host checks the hash
+    computed here, the staged copy takes the live file's mode and owner (chmod and chown
+    --reference), and a rename puts it in place, so a reader sees the old file or the new
+    one, and a 0600 env file stays 0600 and its owner's. A file that was not there before
+    stays the SSH user's, mode 0600. The remote step is safe to retry: if the staged file is
+    gone, the rename already ran, and the final check confirms what is in place. On failure
+    the live file is untouched, and the staged copy is removed when the host can still be
+    reached; otherwise <Destination>.new stays until the next upload replaces it. The upload
+    rides the held connection under 1 MB and a connection of its own from 1 MB, as
+    Send-File's does; the check is one more call on the held connection. Files that ship
+    with a deploy, .htaccess and plugin files included, go in its one archive instead.
 
     .PARAMETER Path
     The local file.
@@ -2267,22 +2697,29 @@ function Send-FileVerified {
         [object]$Connection
     )
     $active = Get-ActiveConnection -Connection $Connection
+    Assert-RemotePath -Value $Destination -What 'Destination'
     $staged = "$Destination.new"
-    if (-not (Send-File -Path $Path -Destination $staged -Connection $active)) { return $false }
+    $clear = Join-ShellScript -Variable ([ordered]@{ staged = $staged }) -Body 'rm -f "$staged"'
+    if (-not (Send-File -Path $Path -Destination $staged -Connection $active)) {
+        $null = Invoke-PlinkOnce -Connection $active -Script $clear
+        return $false
+    }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
-    $quotedStaged = ConvertTo-ShellLiteral -Value $staged
-    $quotedLive = ConvertTo-ShellLiteral -Value $Destination
-    $check = @"
-set -e
-if [ -f $quotedStaged ]; then
-  printf '%s  %s\n' '$hash' $quotedStaged | sha256sum -c - >/dev/null
-  mv -f $quotedStaged $quotedLive
+    $check = Join-ShellScript -Variable ([ordered]@{ hash = $hash; staged = $staged; live = $Destination }) -Body @'
+if [ -f "$staged" ]; then
+  printf '%s  %s\n' "$hash" "$staged" | sha256sum -c - >/dev/null
+  # The live file's mode and owner carry over, so a file for its owner alone stays so.
+  if [ -e "$live" ]; then
+    chmod --reference="$live" "$staged"
+    chown --reference="$live" "$staged"
+  fi
+  mv -f "$staged" "$live"
 fi
-printf '%s  %s\n' '$hash' $quotedLive | sha256sum -c - >/dev/null
-"@
+printf '%s  %s\n' "$hash" "$live" | sha256sum -c - >/dev/null
+'@
     if (Invoke-RemoteWithRetry -Script $check -Connection $active) { return $true }
     # Leave the live file untouched and clear the staged copy.
-    $null = Invoke-PlinkOnce -Connection $active -Script "rm -f $quotedStaged"
+    $null = Invoke-PlinkOnce -Connection $active -Script $clear
     $false
 }
 
@@ -2474,7 +2911,7 @@ function Assert-CleanWorkingTree {
     param(
         [string]$Path = (Get-Location).Path
     )
-    $dirty = git -C $Path status --porcelain
+    $dirty = Invoke-Utf8Output { git -C $Path -c core.quotePath=false status --porcelain }
     if ($LASTEXITCODE -ne 0) { throw "git status failed in $Path; is this the repository?" }
     if ($dirty) { throw "Working tree is not clean. Commit or stash first:`n$($dirty -join "`n")" }
 }
@@ -2540,13 +2977,19 @@ function Get-DeployRelease {
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not fetch the tags; looking among the local ones.' }
     $branch = "$(git -C $Path rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or -not $branch) { $branch = 'HEAD' }
-    $tag = "$(@(git -C $Path tag --merged $branch --list $Match --sort=-v:refname) | Select-Object -First 1)".Trim()
+    $tags = @(git -C $Path tag --merged $branch --list $Match --sort=-v:refname)
+    if ($LASTEXITCODE -ne 0) { throw "git could not list the tags merged into $branch in $Path (exit $LASTEXITCODE)." }
+    $tag = "$($tags | Select-Object -First 1)".Trim()
     if (-not $tag) { throw "No release ($Match) is tagged on $branch yet. CI tags one when a push raises the version." }
+    $commit = "$(git -C $Path rev-parse "$tag^{commit}")".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $commit) { throw "git could not find the commit $tag names (exit $LASTEXITCODE)." }
+    $since = "$(git -C $Path rev-list --count "$tag..$branch")".Trim()
+    if ($LASTEXITCODE -ne 0 -or $since -notmatch '^\d+\z') { throw "git could not count the commits on $branch after $tag (exit $LASTEXITCODE)." }
     [pscustomobject]@{
         Tag    = $tag
-        Commit = "$(git -C $Path rev-parse "$tag^{commit}")".Trim()
+        Commit = $commit
         Branch = $branch
-        Since  = [int]"$(git -C $Path rev-list --count "$tag..$branch")".Trim()
+        Since  = [int]$since
     }
 }
 
@@ -2582,7 +3025,8 @@ function Get-DeployedRelease {
         [object]$Connection
     )
     Assert-SafeRemoteName -Value $Name -What 'The release record'
-    $lines = Invoke-Remote -Connection $Connection -Script "cat `"`$HOME/.shared-deploy/$Name`" 2>/dev/null || true"
+    $script = Join-ShellScript -Variable ([ordered]@{ name = $Name }) -Body 'cat "$HOME/.shared-deploy/$name" 2>/dev/null || true'
+    $lines = Invoke-Remote -Connection $Connection -Script $script
     "$(@($lines) | Select-Object -First 1)".Trim()
 }
 
@@ -2622,11 +3066,11 @@ function Set-DeployedRelease {
     Assert-SafeRemoteName -Value $Name -What 'The release record'
     Assert-SafeRemoteName -Value $Release -What 'The release'
     if (-not $PSCmdlet.ShouldProcess("~/.shared-deploy/$Name on the host", "Record $Release")) { return }
-    $script = Format-RemoteScript -Value @{ NAME = $Name; RELEASE = $Release } -Template @'
+    $script = Join-ShellScript -Variable ([ordered]@{ name = $Name; release = $Release }) -Body @'
 umask 077
 mkdir -p "$HOME/.shared-deploy"
-printf '%s\n' '__RELEASE__' > "$HOME/.shared-deploy/__NAME__.partial"
-mv -f "$HOME/.shared-deploy/__NAME__.partial" "$HOME/.shared-deploy/__NAME__"
+printf '%s\n' "$release" > "$HOME/.shared-deploy/$name.partial"
+mv -f "$HOME/.shared-deploy/$name.partial" "$HOME/.shared-deploy/$name"
 '@
     $null = Invoke-Remote -Connection $Connection -Script $script
 }
@@ -2775,8 +3219,18 @@ function Invoke-DeployBundle {
     than starting again: marker files in the SSH user's
     ~/.shared-deploy record that this run's upload was checked and which steps finished,
     so finished steps are skipped, and a run that already completed says so and succeeds.
-    The staging folder is removed when every step has succeeded; after a failure it stays
-    until the next deploy of the same archive path, which replaces it.
+    A step the drop cut off part way runs again from its start, and each flow function's
+    step is written to carry on from there: it puts back what the cut-off attempt changed,
+    or keeps what it finished. The staging folder is removed when every step has
+    succeeded; after a failure it stays until the next deploy of the same archive path,
+    which replaces it.
+
+    Each run holds a lock (flock on ~/.shared-deploy/<key>.lock, named for the archive's
+    path) from its start to its end, so a retry, or a second deploy of the same archive,
+    waits for the earlier run to end before it reads the markers, up to 30 minutes. The
+    host keeps running a cut-off script until it next writes to the closed connection.
+    Each step runs in a subshell of its own, without the lock's file, so a variable, a
+    trap or an exit in one step stays in it, and nothing a step starts holds the lock.
 
     .PARAMETER Archive
     The uploaded archive on the host. Relative paths are relative to the SSH user's home.
@@ -2813,7 +3267,7 @@ function Invoke-DeployBundle {
         [string]$Archive,
 
         [Parameter(Mandatory)]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory)]
@@ -2846,6 +3300,17 @@ base="$HOME/.shared-deploy"
 bundle="$base/$key.bundle"
 mkdir -p "$base"
 chmod 700 "$base"
+# One run at a time for this archive: a retry waits here while the attempt it replaces is
+# still running on the host, which goes on until it next writes to the closed connection.
+if ! command -v flock >/dev/null; then echo 'flock (util-linux) is not installed on the host, so a retry could run beside the attempt it replaces; nothing was changed.' >&2; exit 3; fi
+exec 9> "$base/$key.lock"
+if ! flock -n 9; then
+  echo 'An earlier attempt of this deploy is still running on the host; waiting for it to end...'
+  if ! flock -w 1800 9; then
+    echo "The earlier attempt still holds $base/$key.lock after 30 minutes; nothing was changed. See what holds it: fuser -v $base/$key.lock" >&2
+    exit 3
+  fi
+fi
 if [ -f "$archive" ]; then
   if ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c --quiet - >/dev/null 2>&1; then
     echo "The upload does not match its SHA-256; nothing was changed." >&2
@@ -2879,8 +3344,11 @@ fi
     $body = [System.Collections.Generic.List[string]]::new()
     $body.Add($open)
     for ($i = 0; $i -lt $steps.Count; $i++) {
+        # Each step in a subshell of its own, without the lock's descriptor.
         $body.Add(('if [ "$(cat "$base/$key.step{0}" 2>/dev/null)" != "$token" ]; then' -f $i))
+        $body.Add('(')
         $body.Add($steps[$i])
+        $body.Add(') 9>&-')
         $body.Add(('printf ''%s'' "$token" > "$base/$key.step{0}"' -f $i))
         $body.Add('fi')
     }
@@ -2907,30 +3375,49 @@ function Install-ServiceBinary {
     .DESCRIPTION
     The binary swap for one service or a set of them. The binary, units and vhost travel in
     the deploy's one archive, uploaded before anything stops. In order:
-      - checks before anything stops: the binary and units are in the upload; with
-        -Database, sqlite3 and gzip are installed; the health URL can be built; the vhost
-        goes in (below) and must pass apachectl configtest, or it and the sites it replaced
-        are put back and the deploy stops with nothing else changed;
-      - every listed service stops (a missing one is tolerated), and from here to the start
-        a trap brings them back up on what is in place if a step fails;
-      - <Binary>.old keeps the current binary; with -Database, the database is snapshotted
-        (below) and the newest three snapshots are kept;
-      - each unit that differs from the live one (compared with cmp) is installed, the
-        previous kept as <name>.old (mode kept, so 600 stays 600), and systemd reloaded;
-        a new unit's service is enabled, and the first service whenever its own unit changed;
-      - the binary is installed with its mode and owner, then each service restarts: the
-        first always, the others if they are enabled (a worker that runs only where it is set up);
-      - the check: every started service active after -SettleSeconds, or, with -HealthUrl,
-        the first service answering it within -HealthTimeoutSeconds;
-      - on failure, everything goes back together: the journal's last 30 lines of each
-        failed service, the old binary, units (a unit new in this deploy is removed), the
-        vhost and the sites it replaced, the database snapshot if -RestoreDatabaseOnRollback
-        (or the command to do it), then the services restart and the step fails;
+      - checks before anything stops: the binary and units are in the upload; the binary
+        and <Binary>.old are plain files where they exist, not links; -Owner's user and
+        group exist on the host; with -HealthUrl, curl is installed and the URL can be
+        built; with -Database, sqlite3 and gzip are installed and the database's own user
+        can write the snapshot's folder; the vhost goes in (below) and must pass apachectl
+        configtest, or it and the sites it replaced are put back and the deploy stops with
+        nothing else changed;
+      - every listed service stops (a missing one is tolerated). From here, any failure
+        puts back everything this step changed, as below, and starts the services on it;
+      - with -Database, the database is snapshotted (below) and the newest three snapshots
+        are kept;
+      - each unit is made LF-only and compared with the live one (cmp); one that differs is
+        installed (made beside it and renamed in), its previous copy kept in
+        /var/lib/shared-deploy/<first ServiceName>.service, which only root can read, and
+        systemd reloaded; a new unit's service is enabled, and the first service whenever
+        its own unit changed;
+      - <Binary>.old keeps the current binary, and the new one is installed with its mode
+        and owner; then -BeforeStart runs, and each service restarts, systemd's start limit
+        cleared first: the first always, the others if they are enabled (a worker that runs
+        only where it is set up);
+      - the check: with -HealthUrl, the first service must answer it within
+        -HealthTimeoutSeconds, by the clock, given up at once if the service has failed for
+        good; without it, a wait of -SettleSeconds; then every started service must be
+        active;
+      - on any failure after the stop, everything goes back together: the journal's last
+        30 lines of each failed service, the binary from <Binary>.old (one new in this
+        deploy removed), the units (one new in this deploy stopped, disabled and removed, a
+        service the deploy enabled disabled again), the vhost and the sites it replaced,
+        and, once the new binary has been installed, the database snapshot if
+        -RestoreDatabaseOnRollback (or the command to do it); then -OnRollback runs, the
+        services start on what is back (with a binary to start), and the step fails;
       - on success, Apache reloads if the vhost changed, changed units that are not services
-        (timers) get try-restart, and -NoBackup removes the .old copies.
+        (timers) get try-restart, and -NoBackup removes the previous copies.
+
+    Each change is written to /var/lib/shared-deploy/<first ServiceName>.service/rollback
+    before it is made. A retry after a dropped connection puts back what its cut-off attempt
+    changed before it starts again, and keeps the snapshot that attempt took, which is the
+    database as it was before the deploy; Restore-ServiceBinary reads the record after a
+    failed smoke check.
 
     The vhost is the site's one file, holding its port-80 redirect and its port-443 site:
     /etc/apache2/sites-available/<first ServiceName>.conf. On every deploy:
+      - the uploaded file is made LF-only first;
       - every other enabled site serving one of the file's ServerName and ServerAlias names
         is found from apachectl -S (aliases included), such as certbot's <site>-le-ssl.conf
         or an old pair of files under other names. Each must be a link in sites-enabled and
@@ -2948,28 +3435,30 @@ function Install-ServiceBinary {
         removes the .old and .rollback of an earlier deploy.
     The sites disabled stay in sites-available, so a rollback can enable them again.
 
-    The snapshot is <SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz, the time in UTC,
-    compressed like every backup kept on the host. sqlite3 .backup writes it whole
-    to <snapshot without .gz>.partial, PRAGMA integrity_check must pass, gzip writes
-    <snapshot>.partial, gzip -t must pass, and only then is it renamed into place and the
-    uncompressed copy removed, all before anything is installed (Backup-RemoteDatabase
-    takes the same snapshot for a site that is not a service); if any of it fails, the
-    services come back up on what is in place and nothing is installed. It is made as the
-    database file's own user (runuser), under umask 077, so the snapshot and whatever
-    sqlite3 makes beside the database keep that owner and each snapshot is 0600; before
-    anything stops, that user must be able to write the snapshot's folder. The newest three
-    are kept across both forms, so uncompressed ones under the same names age out over the
-    next three deploys. Nothing else matching the prefix
-    is touched. A restore writes the database in place (gunzip -c, or cat for an
-    uncompressed one), after removing its -wal and -shm. By hand, with the service stopped:
+    The snapshot is <SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz, the time read from
+    the host's clock, in UTC, compressed like every backup kept on the host. sqlite3 .backup
+    writes it whole to <snapshot without .gz>.partial, PRAGMA integrity_check must pass,
+    gzip writes <snapshot>.partial, gzip -t must pass, and only then is it renamed into
+    place and the uncompressed copy removed, all before anything is installed
+    (Backup-RemoteDatabase takes the same snapshot for a site that is not a service); if
+    any of it fails, the services come back up on what is in place and nothing is
+    installed. It is made as the database file's own user (runuser), under umask 077, so
+    the snapshot and whatever sqlite3 makes beside the database keep that owner and each
+    snapshot is 0600; before anything stops, that user must be able to write the
+    snapshot's folder. The newest three are kept across both forms, so uncompressed ones
+    under the same names age out over the next three deploys. Nothing else matching the
+    prefix is touched. A restore writes the database in place as its own user (gunzip -c,
+    or cat for an uncompressed one), after removing its -wal and -shm, and refuses a
+    database that is a symbolic link. By hand, with the service stopped:
       rm -f <Database>-wal <Database>-shm && gunzip -c <snapshot> > <Database>
 
     Hooks run under set -e with these shell variables set: services, main, bin, old, bundle,
-    db, snap (the snapshot's .gz path), health. A hook may set health.
+    db, snap (the snapshot's .gz path), health. A hook may set health. -OnRollback runs in a
+    subshell of its own, so one that fails is said and the rollback carries on.
 
     .PARAMETER ServiceName
     The systemd services, restarted and rolled back together. The first is the binary's
-    own; -HealthUrl checks it.
+    own; -HealthUrl checks it, and it names the vhost and the state folder.
 
     .PARAMETER Binary
     The live binary's path on the host.
@@ -2982,8 +3471,9 @@ function Install-ServiceBinary {
 
     .PARAMETER Owner
     user or user:group for the binary (a bare user also names the group), such as the
-    service's own user. When empty the binary is owned by the SSH user. The database's
-    snapshot is made as the database file's owner, whatever this says.
+    service's own user; both must exist on the host. When empty the binary is owned by the
+    SSH user. The database's snapshot is made as the database file's owner, whatever this
+    says.
 
     .PARAMETER Unit
     Systemd unit files inside the upload, each installed as /etc/systemd/system/<its name>
@@ -2993,7 +3483,8 @@ function Install-ServiceBinary {
     The units' mode: 600 for a unit that holds a secret.
 
     .PARAMETER UnitBackupDirectory
-    Where the previous units are kept as <name>.old; by default the binary's folder.
+    No longer used: the previous units are kept in /var/lib/shared-deploy/<first
+    ServiceName>.service, which only root can read. Passing it prints a warning.
 
     .PARAMETER Vhost
     The site's vhost file inside the upload, rendered from the project's template, holding
@@ -3009,8 +3500,9 @@ function Install-ServiceBinary {
 
     .PARAMETER HealthUrl
     A URL fetched on the host (curl -fs, two seconds each) once a second until it answers,
-    instead of the first service's is-active check, such as its /healthz. Parts in
-    braces, such as http://{EXAMPLE_ADDR}/healthz, are read from -EnvFile on the host.
+    instead of a wait before the first service's is-active check, such as its /healthz.
+    Parts in braces, such as http://{EXAMPLE_ADDR}/healthz, are read from -EnvFile on the
+    host.
 
     .PARAMETER EnvFile
     The service's env file on the host, for -HealthUrl's {NAME} parts.
@@ -3019,10 +3511,10 @@ function Install-ServiceBinary {
     Values for -HealthUrl's {NAME} parts the env file does not set.
 
     .PARAMETER HealthTimeoutSeconds
-    How long -HealthUrl may take to answer, such as 30.
+    How long, in seconds by the clock, -HealthUrl may take to answer, such as 30.
 
     .PARAMETER SettleSeconds
-    How long to wait before the is-active check; 2 by default.
+    How long to wait before the is-active check; 2 by default. Not used with -HealthUrl.
 
     .PARAMETER Umask
     The umask for the whole step, such as 077, so what it writes is for root alone. The
@@ -3030,7 +3522,8 @@ function Install-ServiceBinary {
 
     .PARAMETER Database
     The live SQLite database on the host, snapshotted with sqlite3 .backup after the stop
-    and compressed with gzip, as the database file's own user.
+    and compressed with gzip, as the database file's own user. It must not be a symbolic
+    link.
 
     .PARAMETER SnapshotPrefix
     The snapshot's path up to its time stamp, such as /opt/example/backups/example-pre-.
@@ -3045,10 +3538,11 @@ function Install-ServiceBinary {
     is printed.
 
     .PARAMETER AfterStop
-    Shell run just after the stop, before the backup and snapshot.
+    Shell run just after the stop, before the snapshot.
 
     .PARAMETER BeforeStart
-    Shell run after the install, just before the start, such as retiring a service the new one replaces.
+    Shell run after the install, just before the start, such as retiring a service the new
+    one replaces. A failure rolls everything back.
 
     .PARAMETER OnRollback
     Shell run on a rollback, after everything is back and before the services start.
@@ -3057,8 +3551,8 @@ function Install-ServiceBinary {
     Shell run once the services are up.
 
     .PARAMETER NoBackup
-    Remove the .old copies once the services are up. Restore-ServiceBinary then has
-    nothing to go back to.
+    Remove the previous copies and the record once the services are up.
+    Restore-ServiceBinary then has nothing to go back to.
 
     .PARAMETER Archive
     The uploaded archive, when this runs on its own rather than as one step of Invoke-DeployBundle.
@@ -3096,7 +3590,7 @@ function Install-ServiceBinary {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$ServiceName,
 
         [Parameter(Mandatory)]
@@ -3104,14 +3598,14 @@ function Install-ServiceBinary {
 
         [string]$Source,
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$Mode = '755',
 
         [string]$Owner,
 
         [string[]]$Unit = @(),
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$UnitMode = '644',
 
         [string]$UnitBackupDirectory,
@@ -3120,7 +3614,7 @@ function Install-ServiceBinary {
 
         [string]$VhostPath,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string]$ReloadService = 'apache2',
 
         [string]$HealthUrl,
@@ -3135,7 +3629,7 @@ function Install-ServiceBinary {
         [ValidateRange(0, 3600)]
         [int]$SettleSeconds = 2,
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$Umask,
 
         [string]$Database,
@@ -3160,7 +3654,7 @@ function Install-ServiceBinary {
         [string]$Archive,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
@@ -3194,15 +3688,14 @@ function Install-ServiceBinary {
         $vhostVariable = Get-VhostVariable -Path $VhostPath -Vhost $Vhost
     }
     if ($EnvFile) { Assert-RemotePath -Value $EnvFile -What 'EnvFile' }
-    if (-not $UnitBackupDirectory) { $UnitBackupDirectory = ($Binary -replace '/[^/]*$', '') }
-    if (-not $UnitBackupDirectory) { $UnitBackupDirectory = '/' }
+    $state = "/var/lib/shared-deploy/$($ServiceName[0]).service"
+    if ($UnitBackupDirectory) { Write-Warning "-UnitBackupDirectory is no longer used: the previous units are kept in $state, which only root can read." }
     $user, $group = Split-Owner -Owner $Owner
     if ($Database) {
         Assert-RemotePath -Value $Database -What 'Database'
         if (-not $SnapshotPrefix) { $SnapshotPrefix = "$Database.pre-" }
         if ("$SnapshotPrefix$SnapshotSuffix" -match "'") { throw 'The snapshot path cannot hold a single quote (it goes into sqlite3 .backup).' }
     }
-    $snapshot = if ($Database) { $SnapshotPrefix + [datetime]::UtcNow.ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture) + $SnapshotSuffix + '.gz' } else { '' }
     $snapshotShell = if ($Database) { Get-SnapshotShell } else { '' }
 
     $variable = [ordered]@{
@@ -3215,7 +3708,8 @@ function Install-ServiceBinary {
         group       = $group
         units       = $Unit -join ' '
         unit_mode   = $UnitMode
-        unit_dir    = $UnitBackupDirectory
+        cfg_state   = $state
+        cfg_record  = "$state/rollback"
         vhost       = $Vhost
         reload_svc  = $ReloadService
         env_file    = $EnvFile
@@ -3223,7 +3717,6 @@ function Install-ServiceBinary {
         settle      = "$SettleSeconds"
         umask_value = $Umask
         db          = $Database
-        snap        = $snapshot
         snap_prefix = $SnapshotPrefix
         snap_suffix = $SnapshotSuffix
         snap_keep   = "$script:SnapshotKeep"
@@ -3234,149 +3727,199 @@ function Install-ServiceBinary {
     $vhostShell = if ($Vhost) { Get-VhostShell -Install } else { '' }
     $health = ConvertTo-HealthScript -Template $HealthUrl -Default $HealthDefault -EnvFile $EnvFile
 
+    $functions = @'
+# sb_enable <service>: enables a service whose unit the deploy installed, recording it first
+# when it was not enabled, so a rollback disables it again.
+sb_enable() {
+  if systemctl is-enabled --quiet "$1" 2>/dev/null; then return 0; fi
+  cfg_note "enabled $1.service"
+  systemctl enable --quiet "$1" >/dev/null 2>&1 || true
+}
+sb_on_rollback() {
+'@
+    $functionsEnd = @'
+  :
+}
+# sb_exit: the step's EXIT trap. Unless the step succeeded, everything it changed goes back:
+# the services stop (once they have been), the record is undone (the binary, units and
+# enabled services), the vhost goes back, the database snapshot is put back once the new
+# binary was installed and the project opted in, -OnRollback runs, and the services start
+# on what is back, with a binary to start.
+sb_exit() {
+  sb_rc=$?
+  trap - EXIT
+  if [ -z "$sb_done" ]; then
+    if [ -n "${snapshot_raw:-}" ]; then rm -f "$snapshot_raw" "$snapshot_part"; fi
+    if [ -n "$sb_stopped" ]; then
+      echo "Rolling back (exit $sb_rc): putting back what this deploy changed." >&2
+      for s in $rev; do systemctl stop "$s" 2>/dev/null || true; done
+    fi
+    # Only this run's record: before cfg_begin opens it, the record is an earlier deploy's.
+    if [ -n "$sb_begun" ]; then cfg_undo; fi
+    if [ -n "$vhost_changed" ]; then vhost_undo; fi
+    if [ -n "$sb_installed" ] && [ -n "$sb_snap" ] && [ -f "$sb_snap" ]; then
+      if [ -n "$restore_db" ]; then
+        if snapshot_put_back "$sb_snap" "$db"; then
+          echo 'The database is back as the snapshot before the deploy left it.' >&2
+        else
+          echo "The database could not be put back from $sb_snap; check it before the services run on it." >&2
+        fi
+      else
+        echo "If the previous binary refuses the database the new one migrated, put the snapshot back: systemctl stop $main && rm -f $db-wal $db-shm && gunzip -c $sb_snap > $db && systemctl start $main" >&2
+      fi
+    fi
+    if [ -n "$sb_stopped" ] && ! (sb_on_rollback); then echo 'The -OnRollback shell failed; the rollback carries on.' >&2; fi
+    if [ -f "$bin" ]; then
+      for s in $services; do
+        if [ "$s" = "$main" ] || systemctl is-enabled --quiet "$s" 2>/dev/null; then
+          systemctl reset-failed "$s" 2>/dev/null || true
+          systemctl start "$s" || true
+        fi
+      done
+    fi
+  fi
+  rm -rf "$sb_work"
+  exit "$sb_rc"
+}
+'@
     $check = @'
 if [ -n "$umask_value" ]; then umask "$umask_value"; fi
 old="$bin.old"
+sb_done=
+sb_begun=
+sb_stopped=
+sb_installed=
+sb_snap=
+vhost_changed=
+sb_work=
+for p in "$bin" "$old"; do
+  if [ -L "$p" ]; then echo "$p is a symbolic link, and the deploy keeps and installs only plain files there; nothing was changed." >&2; exit 3; fi
+done
 if [ ! -f "$bundle/$src" ]; then echo "The upload has no $src." >&2; exit 3; fi
 for u in $units; do
   if [ ! -f "$bundle/$u" ]; then echo "The upload has no $u." >&2; exit 3; fi
 done
+if [ -n "$owner" ] && ! id -u "$owner" >/dev/null 2>&1; then echo "The binary's owner $owner is not a user on the host; nothing was changed." >&2; exit 3; fi
+if [ -n "$group" ] && ! getent group "$group" >/dev/null 2>&1; then echo "The binary's group $group is not a group on the host; nothing was changed." >&2; exit 3; fi
+if [ -n "$health" ] && ! command -v curl >/dev/null; then echo "curl is not installed on the host, so $health cannot be checked; nothing was changed." >&2; exit 3; fi
+snap=
+if [ -n "$db" ] && [ -L "$db" ]; then echo "$db is a symbolic link, so it is neither snapshotted nor put back; nothing was changed." >&2; exit 3; fi
 if [ -n "$db" ] && [ -f "$db" ]; then
   for t in sqlite3 gzip; do
     if ! command -v "$t" >/dev/null; then echo "$t is not installed on the host, so the database cannot be snapshotted; nothing was changed." >&2; exit 3; fi
   done
   # The snapshot is made as the database file's own user, so it, and whatever sqlite3 makes
   # beside the database, stays theirs; that user must be able to write the snapshot's folder.
-  snapshot_user=$(stat -c %U "$db")
-  snapshot_group=$(stat -c %G "$db")
-  if [ "$snapshot_user" = UNKNOWN ]; then snapshot_user=; snapshot_group=; fi
+  snapshot_owner "$db"
   if [ -n "$snapshot_user" ] && [ "$snapshot_user" != "$(id -un)" ] && ! command -v runuser >/dev/null; then
     echo "runuser is not installed on the host, so the database cannot be snapshotted as $snapshot_user; nothing was changed." >&2
     exit 3
   fi
+  # Named by the host's clock, in UTC.
+  snap="$snap_prefix$(date -u +%Y%m%d-%H%M%S)$snap_suffix.gz"
   snap_dir=$(dirname "$snap")
   if ! { snapshot_as mkdir -p "$snap_dir" && snapshot_as test -w "$snap_dir"; }; then
     echo "${snapshot_user:-$(id -un)}, who owns $db, cannot write $snap_dir, where its snapshot goes; nothing was changed." >&2
     exit 3
   fi
 fi
+# The units, LF-only, as they are compared and installed.
+sb_work=$(mktemp -d)
+for u in $units; do tr -d '\r' < "$bundle/$u" > "$sb_work/$(basename "$u")"; done
 rev=
 service_units=
 for s in $services; do rev="$s $rev"; service_units="$service_units $s.service"; done
-vhost_changed=
+# A retry of this deploy keeps the snapshot its cut-off attempt took, of the database before
+# anything was installed, and its partial files go; then what that attempt changed goes back.
+if [ -f "$cfg_record" ] && [ "$(head -n 1 "$cfg_record")" = "run ${token:-none}" ]; then
+  sb_kept=$(sed -n 's/^snapshot //p' "$cfg_record" | tail -n 1)
+  if [ -n "$sb_kept" ] && [ -f "$sb_kept" ] && [ -n "$snap" ]; then
+    snap=$sb_kept
+  elif [ -n "$sb_kept" ]; then
+    rm -f "${sb_kept%.gz}.partial" "${sb_kept%.gz}.partial-wal" "${sb_kept%.gz}.partial-shm" "$sb_kept.partial"
+  fi
+fi
+trap sb_exit EXIT
+cfg_begin
+sb_begun=1
 if [ -n "$vhost" ]; then vhost_install; fi
+sb_stopped=1
 for s in $rev; do systemctl stop "$s" 2>/dev/null || true; done
-# Whatever fails from here to the start, the services come back up on what is in place,
-# a vhost Apache has not loaded yet goes back with the sites it replaced, and a snapshot
-# cut short is removed.
-abort_restart() {
-  if [ -n "${snapshot_raw:-}" ]; then rm -f "$snapshot_raw" "$snapshot_part"; fi
-  if [ -n "$vhost_changed" ]; then vhost_undo; fi
-  for s in $services; do
-    if [ "$s" = "$main" ] || systemctl is-enabled --quiet "$s" 2>/dev/null; then systemctl start "$s" >/dev/null 2>&1 || true; fi
-  done
-}
-trap abort_restart EXIT
 '@
     $install = @'
-if [ -f "$bin" ]; then cp -p "$bin" "$old"; fi
-if [ -n "$db" ] && [ -f "$db" ]; then
-  # Whole and checked, then compressed and checked, before anything is installed, and for
-  # the database's user alone.
-  snapshot_umask_was=$(umask)
-  umask 077
-  snapshot_take "$db" "$snap" "$snap_prefix" "$snap_suffix" "$snap_keep" 'nothing was installed' || exit
-  umask "$snapshot_umask_was"
+if [ -n "$snap" ]; then
+  cfg_note "snapshot $snap"
+  if [ -f "$snap" ]; then
+    echo "Keeping the snapshot this deploy's cut-off attempt took before anything was installed: $snap"
+  else
+    # Whole and checked, then compressed and checked, before anything is installed, and for
+    # the database's user alone.
+    snapshot_umask_was=$(umask)
+    umask 077
+    snapshot_take "$db" "$snap" "$snap_prefix" "$snap_suffix" "$snap_keep" 'nothing was installed' || exit
+    umask "$snapshot_umask_was"
+  fi
+  sb_snap=$snap
 fi
-mkdir -p "$(dirname "$bin")" "$unit_dir"
-changed_units=
-new_units=
+mkdir -p "$(dirname "$bin")"
+sb_changed_units=
+sb_new_units=
 for u in $units; do
   name=$(basename "$u")
   live_unit="/etc/systemd/system/$name"
-  saved="$unit_dir/$name.old"
-  if cmp -s "$bundle/$u" "$live_unit"; then rm -f "$saved"; continue; fi
-  if [ -f "$live_unit" ]; then cp -p "$live_unit" "$saved"; else rm -f "$saved"; new_units="$new_units $name"; fi
-  install -m "$unit_mode" -o root -g root "$bundle/$u" "$live_unit"
-  changed_units="$changed_units $name"
+  had=
+  if [ -e "$live_unit" ] || [ -L "$live_unit" ]; then had=1; fi
+  cfg_put "$sb_work/$name" "$live_unit" "$unit_mode" root root
+  if [ -n "$cfg_did" ]; then
+    sb_changed_units="$sb_changed_units $name"
+    if [ -z "$had" ]; then sb_new_units="$sb_new_units $name"; fi
+  fi
 done
-if [ -n "$changed_units" ]; then
+if [ -n "$sb_changed_units" ]; then
   systemctl daemon-reload
   for s in $services; do
-    case " $new_units " in *" $s.service "*) systemctl enable "$s" >/dev/null 2>&1 || true; continue ;; esac
+    case " $sb_new_units " in *" $s.service "*) sb_enable "$s"; continue ;; esac
     if [ "$s" = "$main" ]; then
-      case " $changed_units " in *" $s.service "*) systemctl enable "$s" >/dev/null 2>&1 || true ;; esac
+      case " $sb_changed_units " in *" $s.service "*) sb_enable "$s" ;; esac
     fi
   done
 fi
+# The binary in place is kept as <bin>.old, and the change recorded, before the new one goes in.
+if [ -f "$bin" ]; then
+  cp -p --remove-destination "$bin" "$old"
+  cfg_note "binary changed $bin"
+else
+  cfg_note "binary new $bin"
+fi
 install -m "$mode" ${owner:+-o "$owner"} ${group:+-g "$group"} "$bundle/$src" "$bin"
+sb_installed=1
 '@
     $start = @'
 started=
 for s in $services; do
   if [ "$s" = "$main" ] || systemctl is-enabled --quiet "$s" 2>/dev/null; then started="$started $s"; fi
 done
-# A start that fails outright is left for the check below, which rolls back.
-for s in $started; do systemctl restart "$s" || true; done
-trap - EXIT
-failed=
-if [ -n "$health" ]; then
-  up=
-  i=0
-  while [ "$i" -lt "$health_wait" ]; do
-    if curl -fs -m 2 -o /dev/null "$health"; then up=1; break; fi
-    i=$((i + 1))
-    sleep 1
-  done
-  if [ -z "$up" ]; then failed="$main"; echo "$main did not answer $health within ${health_wait}s." >&2; fi
-else
-  sleep "$settle"
-fi
-for s in $started; do
-  if [ -n "$health" ] && [ "$s" = "$main" ]; then continue; fi
-  if ! systemctl is-active --quiet "$s"; then failed="$failed $s"; echo "$s did not stay active." >&2; fi
-done
-if [ -n "$failed" ]; then
+# A start that fails outright is left for the check, which rolls back.
+svc_restart $started
+if ! svc_check "$health" "$health_wait" "$settle" $started; then
   echo "Rolling back:$started" >&2
-  for s in $failed; do journalctl -u "$s" -n 30 --no-pager >&2 || true; done
-  for s in $rev; do systemctl stop "$s" || true; done
-  if [ -f "$old" ]; then install -m "$mode" ${owner:+-o "$owner"} ${group:+-g "$group"} "$old" "$bin"; fi
-  for name in $changed_units; do
-    saved="$unit_dir/$name.old"
-    if [ -f "$saved" ]; then cp -p "$saved" "/etc/systemd/system/$name"; else rm -f "/etc/systemd/system/$name"; fi
-  done
-  if [ -n "$changed_units" ]; then systemctl daemon-reload; fi
-  if [ -n "$vhost_changed" ]; then vhost_undo; fi
-  if [ -n "$snap" ] && [ -f "$snap" ]; then
-    if [ -n "$restore_db" ]; then
-      if snapshot_put_back "$snap" "$db"; then
-        echo 'The database is back as the snapshot before the deploy left it.' >&2
-      else
-        echo "The database could not be put back from $snap; check it before the services run on it." >&2
-      fi
-    else
-      echo "If the previous binary refuses the database the new one migrated, put the snapshot back: systemctl stop $main && rm -f $db-wal $db-shm && gunzip -c $snap > $db && systemctl start $main" >&2
-    fi
-  fi
-'@
-    $restart = @'
-  if [ -f "$old" ]; then for s in $started; do systemctl restart "$s" || true; done; fi
   exit 1
 fi
+sb_done=1
 if [ -n "$vhost_changed" ]; then vhost_reload; fi
-for name in $changed_units; do
+for name in $sb_changed_units; do
   case " $service_units " in *" $name "*) ;; *) systemctl try-restart "$name" || true ;; esac
 done
 '@
     $finish = @'
 if [ -n "$no_backup" ]; then
   rm -f "$old"
-  for name in $changed_units; do rm -f "$unit_dir/$name.old"; done
+  cfg_drop
   if [ -n "$vhost_changed" ]; then rm -f "$vhost_live.old" "$vhost_live.rollback"; fi
 fi
 echo "Active:$started"
 '@
-    $step = Join-ShellScript -Variable $variable -Body @($health, $snapshotShell, $vhostShell, $check, $AfterStop, $install, $BeforeStart, $start, $OnRollback, $restart, $AfterSuccess, $finish)
+    $step = Join-ShellScript -Variable $variable -Body @($health, $snapshotShell, $vhostShell, (Get-RecordShell), (Get-ServiceShell), $functions, $OnRollback, $functionsEnd, $check, $AfterStop, $install, $BeforeStart, $start, $AfterSuccess, $finish)
     if ($AsStep) { return $step }
     Invoke-DeployBundle -Archive $Archive -Sha256 $Sha256 -ExpectedFileCount $ExpectedFileCount -Step $step -AsScript:$AsScript -Connection $Connection -NoRetry:$NoRetry
 }
@@ -3389,17 +3932,26 @@ function Restore-ServiceBinary {
     .DESCRIPTION
     The rollback Install-ServiceBinary does on its own when a service fails to start, as a
     step of its own for when the services start but the site is wrong. It stops the
-    services, puts <Binary>.old back, puts back each listed unit that has a .old copy from
-    the last deploy, the vhost and the sites it replaced if the last deploy changed them
-    (as its <vhost>.rollback says, after which Apache reloads), optionally the newest
-    database snapshot, then starts the services and checks they are active. Needs the .old
-    file, so it does nothing useful after Install-ServiceBinary -NoBackup. One connection.
+    services, puts back what the last deploy's record lists (the binary from <Binary>.old,
+    each unit it changed from its previous copy, each unit it added stopped, disabled and
+    removed, each service it enabled disabled again; systemd reloads), the vhost and the
+    sites it replaced if the last deploy changed them (as its <vhost>.rollback says, after
+    which Apache reloads), optionally the newest database snapshot, then starts the
+    services, systemd's start limit cleared first, and checks they are active. Needs
+    <Binary>.old, so it does nothing useful after Install-ServiceBinary -NoBackup. One
+    connection.
+
+    The record is /var/lib/shared-deploy/<first ServiceName>.service/rollback. Without one
+    (a deploy by an earlier release of this module), only the binary goes back, from
+    <Binary>.old, with -Mode and -Owner.
 
     The newest snapshot is the one written last of those Install-ServiceBinary names
     <SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz, or the same names without .gz;
-    nothing else matching the prefix is taken for one. A .gz must pass gzip -t, then is decompressed into the database file in place (an
-    uncompressed one is copied in), after the database's -wal and -shm are removed. If it
-    cannot be put back, the services still start on the previous binary and this fails.
+    nothing else matching the prefix, and no link, is taken for one. A .gz must pass gzip -t,
+    then is decompressed into the database file in place (an uncompressed one is copied
+    in), after the database's -wal and -shm are removed, all as the database file's own
+    user, and a database that is a symbolic link is refused. If it cannot be put back, the
+    services still start on the previous binary and this fails.
 
     .PARAMETER ServiceName
     The systemd services, as given to Install-ServiceBinary.
@@ -3408,17 +3960,20 @@ function Restore-ServiceBinary {
     The live binary's path on the host.
 
     .PARAMETER Mode
-    The restored binary's mode.
+    The restored binary's mode, when the last deploy left no record. With one, the binary
+    comes back with the mode and owner it had.
 
     .PARAMETER Owner
-    user or user:group for the restored binary, as for Install-ServiceBinary.
+    user or user:group for the restored binary, as for Install-ServiceBinary, when the last
+    deploy left no record.
 
     .PARAMETER Unit
-    The units given to Install-ServiceBinary (paths in the upload, or names); each with a
-    .old copy goes back.
+    No longer needed: the units the last deploy changed are put back from its record.
+    Still checked, so a script that passes it runs as before.
 
     .PARAMETER UnitBackupDirectory
-    Where the previous units are kept; by default the binary's folder.
+    No longer used: the record and the previous units are in /var/lib/shared-deploy/<first
+    ServiceName>.service. Passing it prints a warning.
 
     .PARAMETER VhostPath
     Optional, as given to Install-ServiceBinary -VhostPath; by default
@@ -3459,13 +4014,13 @@ function Restore-ServiceBinary {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$ServiceName,
 
         [Parameter(Mandatory)]
         [string]$Binary,
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$Mode = '755',
 
         [string]$Owner,
@@ -3476,7 +4031,7 @@ function Restore-ServiceBinary {
 
         [string]$VhostPath,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string]$ReloadService = 'apache2',
 
         [string]$Database,
@@ -3500,9 +4055,10 @@ function Restore-ServiceBinary {
     foreach ($path in $Unit) { Assert-SafeRemoteName -Value $path -What 'Unit' -AllowSlash }
     if (-not $VhostPath) { $VhostPath = Get-VhostPath -Name $ServiceName[0] -What 'ServiceName' }
     $vhostVariable = Get-VhostVariable -Path $VhostPath
-    if (-not $UnitBackupDirectory) { $UnitBackupDirectory = ($Binary -replace '/[^/]*$', '') }
-    if (-not $UnitBackupDirectory) { $UnitBackupDirectory = '/' }
+    $state = "/var/lib/shared-deploy/$($ServiceName[0]).service"
+    if ($UnitBackupDirectory) { Write-Warning "-UnitBackupDirectory is no longer used: the record and the previous units are in $state." }
     $user, $group = Split-Owner -Owner $Owner
+    if ($Database) { Assert-RemotePath -Value $Database -What 'Database' }
     if ($Database -and -not $SnapshotPrefix) { $SnapshotPrefix = "$Database.pre-" }
     $variable = [ordered]@{
         services    = $ServiceName -join ' '
@@ -3511,8 +4067,8 @@ function Restore-ServiceBinary {
         mode        = $Mode
         owner       = $user
         group       = $group
-        unit_names  = ($Unit | ForEach-Object { ($_ -split '/')[-1] }) -join ' '
-        unit_dir    = $UnitBackupDirectory
+        cfg_state   = $state
+        cfg_record  = "$state/rollback"
         vhost_live  = $vhostVariable.vhost_live
         vhost_link  = $vhostVariable.vhost_link
         reload_svc  = $ReloadService
@@ -3523,20 +4079,21 @@ function Restore-ServiceBinary {
     }
     $restore = @'
 old="$bin.old"
-if [ ! -f "$old" ]; then echo "No previous binary at $old; nothing to roll back to." >&2; exit 3; fi
+if [ -L "$old" ] || [ ! -f "$old" ]; then echo "No previous binary at $old; nothing to roll back to." >&2; exit 3; fi
+if [ -n "$db" ] && [ -L "$db" ]; then echo "$db is a symbolic link, so it is not put back; nothing was changed." >&2; exit 3; fi
 rev=
 for s in $services; do rev="$s $rev"; done
 for s in $rev; do systemctl stop "$s" || true; done
-install -m "$mode" ${owner:+-o "$owner"} ${group:+-g "$group"} "$old" "$bin"
-reload=
-for name in $unit_names; do
-  saved="$unit_dir/$name.old"
-  if [ -f "$saved" ]; then cp -p "$saved" "/etc/systemd/system/$name"; reload=1; fi
-done
-if [ -n "$reload" ]; then systemctl daemon-reload; fi
+if [ -f "$cfg_record" ]; then
+  cfg_undo
+else
+  # A deploy that left no record: the binary alone goes back.
+  install -m "$mode" ${owner:+-o "$owner"} ${group:+-g "$group"} "$old" "$bin"
+fi
 vhost_restore
 db_failed=
 if [ -n "$db" ]; then
+  if [ -f "$db" ]; then snapshot_owner "$db"; fi
   snap=$(snapshot_list "$snap_prefix" "$snap_suffix" | head -n 1)
   if [ -z "$snap" ]; then
     echo "No snapshot matches $snap_prefix<time>$snap_suffix(.gz); the database is left as it is." >&2
@@ -3552,18 +4109,13 @@ started=
 for s in $services; do
   if [ "$s" = "$main" ] || systemctl is-enabled --quiet "$s" 2>/dev/null; then started="$started $s"; fi
 done
-for s in $started; do systemctl restart "$s" || true; done
-sleep "$settle"
-down=
-for s in $started; do
-  if ! systemctl is-active --quiet "$s"; then down="$down $s"; journalctl -u "$s" -n 30 --no-pager >&2 || true; fi
-done
-if [ -n "$down" ]; then echo "Did not come back up on the previous binary:$down" >&2; exit 1; fi
+svc_restart $started
+if ! svc_check '' 0 "$settle" $started; then echo "Did not come back up on the previous binary:$svc_down" >&2; exit 1; fi
 if [ -n "$db_failed" ]; then echo "Back on the previous binary:$started, but the database was not put back from $snap." >&2; exit 1; fi
 echo "Back on the previous binary:$started"
 '@
     $snapshotShell = if ($Database) { Get-SnapshotShell } else { '' }
-    $script = Join-ShellScript -Variable $variable -Body @($snapshotShell, (Get-VhostShell), $restore, $OnRollback, $start)
+    $script = Join-ShellScript -Variable $variable -Body @($snapshotShell, (Get-VhostShell), (Get-RecordShell), (Get-ServiceShell), $restore, $OnRollback, $start)
     if ($AsScript) { return $script }
     Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Rolling $($ServiceName -join ', ') back failed on the host"
 }
@@ -3588,13 +4140,21 @@ function Switch-RemoteDirectory {
         a refusal leaves the live folder untouched;
       - <Live> becomes <Live>.old and the new folder becomes <Live>; if that last rename
         fails, the old folder and the vhost are put back;
-      - each -File moves into place too, its previous copy kept as .old (a site's .htaccess);
-      - -AfterSwap runs; if it fails, the previous folder, files and vhost go back, then
-        -OnRestore runs;
+      - each -File that differs from the live one moves into place too, made beside it and
+        renamed in (a site's .htaccess); its previous copy is kept, and the change recorded
+        first, in ~/.shared-deploy/swap-<key> of the SSH user, a folder only that user can
+        read, never beside the live file;
+      - -AfterSwap runs; if it fails, the previous folder goes back, and the files and the
+        vhost this deploy changed (a file new in it removed), then -OnRestore runs;
       - Apache reloads if the vhost changed.
-    A run cut off between the two renames is noticed by the next and the live folder put back first.
-    A live folder that is a symlink (a release folder behind a current link) is swapped as
-    the link: it becomes <Live>.old, and a rollback renames it back.
+    A retry of the same deploy after a dropped connection carries on where its cut-off
+    attempt stopped: from <Live>.new once the upload's folder has moved there, after the
+    swap once it has happened (running the files, -AfterSwap and the reload again, with the
+    check and -BeforeSwap skipped), or by finishing a rollback that was under way, after
+    which it fails as that attempt did. A run cut off between the two renames is noticed by
+    the next and the live folder put back first. A live folder that is a symlink (a release
+    folder behind a current link) is swapped as the link: it becomes <Live>.old, and a
+    rollback renames it back.
 
     The vhost is the site's one file, holding its port-80 redirect and its port-443 site,
     installed as /etc/apache2/sites-available/<name>.conf and enabled: <ServerName>.conf for
@@ -3616,7 +4176,8 @@ function Switch-RemoteDirectory {
 
     .PARAMETER File
     Single files to move into place in the same step: each key is the file's path inside
-    the upload, each value its live path. A file missing from the upload is skipped.
+    the upload, each value its live path. Each is installed mode 644. A file missing from
+    the upload, or the same as the live one, is left as it is.
 
     .PARAMETER Owner
     user or user:group given the new folder and files before the swap, such as www-data.
@@ -3647,8 +4208,8 @@ function Switch-RemoteDirectory {
     names a binary service's.
 
     .PARAMETER NoBackup
-    Remove <Live>.old, the files' .old copies and the vhost's rollback copies once the swap
-    is done. Restore-RemoteDirectory then has nothing to go back to.
+    Remove <Live>.old, the files' kept copies and record, and the vhost's rollback copies
+    once the swap is done. Restore-RemoteDirectory then has nothing to go back to.
 
     .PARAMETER Archive
     The uploaded archive, when this runs on its own rather than as one step of Invoke-DeployBundle.
@@ -3710,7 +4271,7 @@ function Switch-RemoteDirectory {
 
         [string]$ServerName,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string]$ServiceName,
 
         [switch]$NoBackup,
@@ -3719,7 +4280,7 @@ function Switch-RemoteDirectory {
         [string]$Archive,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
@@ -3764,15 +4325,18 @@ function Restore-RemoteDirectory {
     .DESCRIPTION
     Done by renames: the failed folder is moved aside and removed only once the old one is
     back. (A plain mv '<Live>.old' '<Live>' would move the old folder inside the live one
-    while that exists.) Each -File gets its .old copy back too. With -ServerName or
-    -ServiceName, the vhost and the sites the deploy disabled go back as they were, if the
-    deploy changed them, and Apache reloads. Then -OnRestore runs. One connection.
+    while that exists.) The files the last swap of <Live> changed go back too, from the
+    record and copies it kept in ~/.shared-deploy/swap-<key> (a file it added is removed),
+    whether or not -File lists them. With -ServerName or -ServiceName, the vhost and the
+    sites the deploy disabled go back as they were, if the deploy changed them, and Apache
+    reloads. Then -OnRestore runs. One connection.
 
     .PARAMETER Live
     The live folder on the host.
 
     .PARAMETER File
-    Live files whose .old copies go back, such as an .htaccess swapped with the folder.
+    No longer needed: the files the last swap changed go back from its record. Still
+    checked, so a script that passes it runs as before.
 
     .PARAMETER ServerName
     The ServerName given to Switch-RemoteDirectory -ServerName, whose vhost goes back.
@@ -3817,7 +4381,7 @@ function Restore-RemoteDirectory {
 
         [string]$ServerName,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string]$ServiceName,
 
         [string]$OnRestore,
@@ -3832,7 +4396,7 @@ function Restore-RemoteDirectory {
     Assert-RemotePath -Value $Live -What 'Live'
     foreach ($path in $File) { Assert-RemotePath -Value $path -What 'File' }
     if ($ServerName -and $ServiceName) { throw 'Pass -ServerName or -ServiceName, not both: the vhost file is named after one of them.' }
-    $variable = [ordered]@{ live = $Live }
+    $variable = [ordered]@{ live = $Live; swap_key = Get-PathKey -Value $Live }
     $vhostShell = ''
     $vhostRestore = ''
     if ($ServerName -or $ServiceName) {
@@ -3846,17 +4410,17 @@ function Restore-RemoteDirectory {
     $restore = @'
 old="$live.old"
 failed="$live.failed"
+cfg_state="$HOME/.shared-deploy/swap-$swap_key"
+cfg_record="$cfg_state/rollback"
 if [ ! -d "$old" ]; then echo "No previous copy at $old; nothing to roll back to." >&2; exit 3; fi
 rm -rf "$failed"
 if [ -d "$live" ]; then mv "$live" "$failed"; fi
 mv "$old" "$live"
 rm -rf "$failed"
+# The files the last swap changed, as its record lists them.
+cfg_undo
 '@
-    $files = foreach ($path in $File) {
-        $q = ConvertTo-ShellLiteral -Value $path
-        "if [ -f $q.old ]; then mv -f $q.old $q; fi"
-    }
-    $script = Join-ShellScript -Variable $variable -Body (@($vhostShell, $restore) + @($files) + @($vhostRestore, $OnRestore, 'echo "Rolled $live back to the previous copy."'))
+    $script = Join-ShellScript -Variable $variable -Body @($vhostShell, (Get-RecordShell), $restore, $vhostRestore, $OnRestore, 'echo "Rolled $live back to the previous copy."')
     if ($AsScript) { return $script }
     Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Rolling $Live back failed on the host"
 }
@@ -3869,18 +4433,27 @@ function Switch-RemoteItemSet {
     .DESCRIPTION
     For sites whose code is several entries in one folder rather than one folder of its
     own, such as a Laravel app:
-      - the listed entries move from the upload into a staging folder inside Root, so the
-        swap is renames on one filesystem;
+      - the listed entries are copied from the upload into a staging folder inside Root, so
+        the swap is renames on one filesystem and the upload keeps them for a retry;
       - -Prepare runs on the staging folder, still beside the live site (copy vendor/,
         run composer);
       - every listed entry must then be in the staging folder, or the deploy stops with the
         live site untouched;
       - with -Vhost, the site's vhost goes in as Switch-RemoteDirectory installs one; a
         refusal leaves the live site untouched;
-      - each live entry moves into the backup folder and its new one takes its place;
+      - the entries with no live copy are recorded, then each live entry moves into the
+        backup folder and its new one takes its place;
       - -AfterSwap runs (migrate, optimize); if it or anything after the swap fails, a trap
-        puts the vhost back, moves the previous entries back and runs -OnRestore;
+        moves the previous entries back, removes the ones the deploy added, puts the vhost
+        back and runs -OnRestore;
       - Apache reloads if the vhost changed.
+
+    Run again by a retry of the same deploy, the step carries on from where the cut-off
+    attempt stopped: before the swap it starts again from the upload; once the swap began, it
+    finishes the renames and runs -AfterSwap again; a rollback that was under way is
+    finished, and the step fails as that attempt did; a swap that had finished is not made
+    again. How far it got and the entries it added are kept in the SSH user's
+    ~/.shared-deploy/items-<key>, which Restore-RemoteItemSet reads too.
 
     Hooks run from Root under set -e with these shell variables set: root, stage, backup, bundle.
 
@@ -3978,7 +4551,7 @@ function Switch-RemoteItemSet {
         [string]$Archive,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
@@ -4011,6 +4584,7 @@ function Switch-RemoteItemSet {
         backup    = $Backup
         items     = $Item -join ' '
         no_backup = if ($NoBackup) { '1' } else { '' }
+        items_key = Get-ItemSetKey -Root $Root -Backup $Backup
     }
     $vhostShell = ''
     $vhostInstall = ''
@@ -4028,53 +4602,112 @@ function Switch-RemoteItemSet {
     $begin = @'
 src="$bundle/$source"
 cd "$root" || { echo "Cannot enter $root." >&2; exit 2; }
+# What this swap keeps between attempts and for Restore-RemoteItemSet, in the SSH user's own
+# folder: how far this deploy got, and the items it added.
+items_state="$HOME/.shared-deploy/items-$items_key"
+items_progress="$items_state/progress"
+items_new="$items_state/new"
+mkdir -p "$items_state"
+chmod 700 "$items_state"
 swapped=
 success=
 vhost_changed=
+# items_restored: once the items are back, the vhost this deploy changed goes back too, then
+# -OnRestore runs.
+items_restored() {
+  if [ -n "${vhost:-}" ] && [ -f "$vhost_live.rollback" ] && [ "$(head -n 1 "$vhost_live.rollback")" = "run ${token:-}" ]; then vhost_undo; fi
+'@
+    $restoredEnd = @'
+  :
+}
+'@
+    $resume = @'
+# How far an earlier attempt of this same deploy got before it was cut off: swapped (the
+# renames began), undoing (a failure after the swap was putting the previous items back) or
+# done. Another deploy's progress counts for nothing.
+items_was=
+if [ -n "${token:-}" ] && [ -f "$items_progress" ]; then
+  read -r items_token items_was < "$items_progress" || true
+  if [ "$items_token" != "$token" ]; then items_was=; fi
+fi
+if [ "$items_was" = done ]; then
+  echo "This deploy already swapped its items into $root."
+  exit 0
+fi
+if [ "$items_was" = undoing ]; then
+  echo 'An earlier attempt of this deploy failed after its swap and was cut off while it put the previous items back; finishing that.' >&2
+  items_back
+  items_restored
+  rm -f "$items_progress"
+  rm -rf "$stage"
+  exit 4
+fi
+# Carrying on after the swap, a failure puts the previous items back from the start.
+if [ "$items_was" = swapped ]; then
+  swapped=1
+  echo "Carrying on after the swap, which this deploy's cut-off attempt began."
+fi
 finish() {
   rc=$?
-  rm -rf "$stage"
-  if [ -n "$success" ]; then exit 0; fi
-  if [ -n "$vhost_changed" ]; then vhost_undo; fi
+  trap - EXIT
+  if [ -n "$success" ]; then rm -rf "$stage"; exit 0; fi
   if [ -n "$swapped" ]; then
+    printf '%s undoing\n' "${token:-none}" > "$items_progress"
     echo "The deploy failed (exit $rc); putting the previous items back from $backup." >&2
-    for p in $items; do
-      if [ -e "$backup/$p" ] || [ -L "$backup/$p" ]; then rm -rf "$p"; mv "$backup/$p" "$p"; fi
-    done
-'@
-    $restoreEnd = @'
+    items_back
+    items_restored
+    rm -f "$items_progress"
   else
+    if [ -n "$vhost_changed" ]; then vhost_undo; fi
     echo "The deploy failed (exit $rc) before the swap; the live items were not touched." >&2
   fi
+  rm -rf "$stage"
   exit "$rc"
 }
 trap finish EXIT
+# Before the swap, every attempt starts from a fresh staging folder: the items are copied
+# from the upload, which keeps them for a retry, and -Prepare runs on the copy.
+if [ "$items_was" != swapped ]; then
 rm -rf "$stage"
 mkdir -p "$stage"
 for p in $items; do
-  if [ -e "$src/$p" ] || [ -L "$src/$p" ]; then mv "$src/$p" "$stage/$p"; fi
+  if [ -e "$src/$p" ] || [ -L "$src/$p" ]; then cp -a "$src/$p" "$stage/$p"; fi
 done
 '@
     $check = @'
 for p in $items; do
   if [ ! -e "$stage/$p" ] && [ ! -L "$stage/$p" ]; then echo "Missing from the new set: $p" >&2; exit 3; fi
 done
+fi
 '@
     $swap = @'
-rm -rf "$backup"
-mkdir -p "$backup"
+# The items with no live copy are recorded before anything moves, then the swap is marked
+# begun; a retry carries on with the items still in the staging folder.
+if [ "$items_was" != swapped ]; then
+  rm -rf "$backup"
+  mkdir -p "$backup"
+  printf 'run %s\n' "${token:-none}" > "$items_new"
+  for p in $items; do
+    if [ ! -e "$p" ] && [ ! -L "$p" ]; then printf '%s\n' "$p" >> "$items_new"; fi
+  done
+  printf '%s swapped\n' "${token:-none}" > "$items_progress"
+fi
 swapped=1
 for p in $items; do
-  if [ -e "$p" ] || [ -L "$p" ]; then mv "$p" "$backup/$p"; fi
-  mv "$stage/$p" "$p"
+  if [ -e "$stage/$p" ] || [ -L "$stage/$p" ]; then
+    if [ -e "$p" ] || [ -L "$p" ]; then mv "$p" "$backup/$p"; fi
+    mv "$stage/$p" "$p"
+  fi
 done
 '@
     $finish = @'
 success=1
-if [ -n "$no_backup" ]; then rm -rf "$backup"; fi
+printf '%s done\n' "${token:-none}" > "$items_progress"
+if [ -n "$no_backup" ]; then rm -rf "$backup"; rm -f "$items_new"; fi
 echo "Swapped the new items into $root."
 '@
-    $step = Join-ShellScript -Variable $variable -Body @($vhostShell, $begin, $OnRestore, $restoreEnd, $Prepare, $check, $vhostInstall, $swap, $AfterSwap, $vhostReload, $finish, $vhostDrop)
+    # -OnRestore runs inside items_restored, once the items and the vhost are back.
+    $step = Join-ShellScript -Variable $variable -Body @($vhostShell, (Get-ItemSetShell), $begin, $OnRestore, $restoredEnd, $resume, $Prepare, $check, $vhostInstall, $swap, $AfterSwap, $vhostReload, $finish, $vhostDrop)
     if ($AsStep) { return $step }
     Invoke-DeployBundle -Archive $Archive -Sha256 $Sha256 -ExpectedFileCount $ExpectedFileCount -Step $step -AsScript:$AsScript -Connection $Connection -NoRetry:$NoRetry
 }
@@ -4086,9 +4719,10 @@ function Restore-RemoteItemSet {
 
     .DESCRIPTION
     The rollback Switch-RemoteItemSet's trap does, as a step of its own. Each item found
-    in the backup folder replaces the live one; items not in the backup stay as they are.
-    With -ServerName, the vhost and the sites the deploy disabled go back as they were, if
-    the deploy changed them, and Apache reloads, before -OnRestore. One connection.
+    in the backup folder replaces the live one, and an item the last deploy added, as its
+    record lists, is removed; any other item stays as it is. With -ServerName, the vhost and
+    the sites the deploy disabled go back as they were, if the deploy changed them, and
+    Apache reloads, before -OnRestore. One connection.
 
     .PARAMETER Root
     The folder on the host holding the items.
@@ -4142,9 +4776,10 @@ function Restore-RemoteItemSet {
     foreach ($name in $Item) { Assert-SafeRemoteName -Value $name -What 'Item' }
     Assert-SafeRemoteName -Value $Backup -What 'Backup' -AllowSlash
     $variable = [ordered]@{
-        root   = $Root
-        backup = $Backup
-        items  = $Item -join ' '
+        root      = $Root
+        backup    = $Backup
+        items     = $Item -join ' '
+        items_key = Get-ItemSetKey -Root $Root -Backup $Backup
     }
     $vhostShell = ''
     $vhostRestore = ''
@@ -4157,12 +4792,12 @@ function Restore-RemoteItemSet {
     }
     $restore = @'
 cd "$root" || { echo "Cannot enter $root." >&2; exit 2; }
+items_new="$HOME/.shared-deploy/items-$items_key/new"
 if [ ! -d "$backup" ]; then echo "No previous items at $root/$backup; nothing to roll back to." >&2; exit 3; fi
-for p in $items; do
-  if [ -e "$backup/$p" ] || [ -L "$backup/$p" ]; then rm -rf "$p"; mv "$backup/$p" "$p"; fi
-done
+items_back
+rm -f "$items_new"
 '@
-    $script = Join-ShellScript -Variable $variable -Body @($vhostShell, $restore, $vhostRestore, $OnRestore, 'echo "Put the previous items back in $root."')
+    $script = Join-ShellScript -Variable $variable -Body @($vhostShell, (Get-ItemSetShell), $restore, $vhostRestore, $OnRestore, 'echo "Put the previous items back in $root."')
     if ($AsScript) { return $script }
     Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Rolling the items in $Root back failed on the host"
 }
@@ -4190,13 +4825,17 @@ function Install-PythonEnvironment {
         (line endings aside): <AppDir>/venvs/<key>. One that holds its completion marker is
         reused. Otherwise any partial one (a build cut off) is removed and the environment
         built in place, since a virtualenv can't be moved once built: uv venv on that
-        Python, then uv pip install --require-hashes --compile-bytecode, which refuses a
-        package whose hash doesn't match. It is given to -Owner, and the marker is written
-        last;
+        Python, then uv pip install --require-hashes --no-build --compile-bytecode, which
+        refuses a package whose hash doesn't match and one that has no wheel to install, so
+        no package's build code runs on the host. The marker is written, and then the whole
+        environment given to -Owner;
       - the new folder's .venv becomes a link to it;
       - the folder's own bytecode is compiled with that Python (python -m compileall),
         which also refuses a file that doesn't parse, and what that writes takes the
-        folder's owner: the running service can't write it under ProtectSystem=strict;
+        folder's owner: the running service can't write it under ProtectSystem=strict. With
+        -Owner, this runs as that user (runuser), since the environment is theirs, so root
+        never runs a Python the service's user could have changed; that user must be able to
+        write the new folder, as it can when the swap gives it the same -Owner;
       - every environment that no folder links to is removed: the new folder's, the live
         one's and that of <Live>.old, still a rollback's target until the swap replaces it,
         all stay. A live folder that is a symlink (a release folder behind a current link)
@@ -4215,7 +4854,8 @@ function Install-PythonEnvironment {
 
     .PARAMETER Owner
     user or user:group given each environment it builds, such as the service's own user
-    (a bare user also names the group). Without it they stay root's.
+    (a bare user also names the group), and as whom the folder's bytecode is compiled.
+    Without it they stay root's.
 
     .PARAMETER Requirements
     The requirements file inside the new folder; requirements.txt by default.
@@ -4257,6 +4897,7 @@ umask 022
 py_uv="$py_app/bin/uv"
 export UV_PYTHON_INSTALL_DIR="$py_app/python" UV_CACHE_DIR="$py_app/cache" UV_LINK_MODE=copy UV_NO_CONFIG=1
 if [ ! -x "$py_uv" ]; then echo "uv is not at $py_uv, where the host setup puts it; nothing was changed." >&2; exit 3; fi
+if [ -n "$py_owner" ] && ! command -v runuser >/dev/null; then echo "runuser is not installed on the host, so the bytecode cannot be compiled as $py_owner; nothing was changed." >&2; exit 3; fi
 for f in "$py_version_file" "$py_requirements"; do
   if [ ! -f "$new/$f" ]; then echo "The new folder has no $f; nothing was changed." >&2; exit 3; fi
 done
@@ -4272,25 +4913,29 @@ py_mark="$py_env/.shared-deploy-complete"
 if [ -f "$py_mark" ]; then
   echo "Reusing Python environment $py_key (Python $py_version)."
 else
-  # A folder without the marker is a build that was cut off.
+  # A folder without the marker is a build that was cut off. The environment is built by root
+  # from nothing, so the Python that installs into it is root's until it is handed over.
   rm -rf "$py_env"
   mkdir -p "$py_app/venvs"
   echo "Building Python environment $py_key (Python $py_version)..."
   "$py_uv" venv --quiet --managed-python --no-python-downloads --python "$py_version" "$py_env"
-  if ! "$py_uv" pip install --quiet --require-hashes --compile-bytecode --python "$py_env/bin/python" -r "$new/$py_requirements"; then
+  if ! "$py_uv" pip install --quiet --require-hashes --no-build --compile-bytecode --python "$py_env/bin/python" -r "$new/$py_requirements"; then
     rm -rf "$py_env"
     echo "Installing $py_requirements failed, so the live folder is untouched." >&2
     exit 4
   fi
-  if [ -n "$py_owner" ]; then chown -R "$py_owner:$py_group" "$py_env"; fi
   touch "$py_mark"
-  if [ -n "$py_owner" ]; then chown "$py_owner:$py_group" "$py_mark"; fi
+  if [ -n "$py_owner" ]; then chown -R "$py_owner:$py_group" "$py_env"; fi
 fi
 rm -rf "$new/.venv"
 ln -s "$py_env" "$new/.venv"
 chown -h --reference="$new" "$new/.venv"
-if ! "$py_env/bin/python" -m compileall -q "$new" >&2; then
-  echo "The new folder's Python does not compile, so the live folder is untouched." >&2
+# An environment -Owner holds is run as that user, never as root.
+py_run() {
+  if [ -n "$py_owner" ]; then runuser -u "$py_owner" -g "$py_group" -- "$@"; else "$@"; fi
+}
+if ! py_run "$py_env/bin/python" -m compileall -q "$new" >&2; then
+  echo "The new folder's Python does not compile${py_owner:+ as $py_owner}, so the live folder is untouched." >&2
   exit 4
 fi
 find "$new" -name __pycache__ -type d -exec chown -R --reference="$new" {} +
@@ -4343,21 +4988,28 @@ function Backup-RemoteDatabase {
     puts the umask back after its own work.
 
     In order: the database path is made absolute (a relative one is taken from the current
-    folder, which is Root in Switch-RemoteItemSet's hooks); sqlite3 and gzip, and runuser
-    with -Owner, must be installed; then the standard: sqlite3 .backup to <snapshot without
-    .gz>.partial, PRAGMA integrity_check, gzip to <snapshot>.partial, gzip -t, and the
-    rename to <SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz, the time the block was
-    made, in UTC. With -Owner, everything that writes beside the database runs as that user
-    (runuser), so the files there keep its owner. Then the newest -Keep snapshots stay,
-    across both forms: the .gz names, and the same names without .gz, so the uncompressed
-    copies a site took before age out. Only names of exactly that form are counted, so
-    nothing else matching the prefix is touched.
+    folder, which is Root in Switch-RemoteItemSet's hooks); a database that is a symbolic
+    link is refused; sqlite3 and gzip, and runuser when the snapshot is made as another
+    user, must be installed, and that user must be able to write the snapshot's folder;
+    then the standard, under umask 077 so each snapshot is 0600: sqlite3 .backup to
+    <snapshot without .gz>.partial, PRAGMA integrity_check, gzip to <snapshot>.partial,
+    gzip -t, and the rename to <SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz, the
+    time the block was made, in UTC. Everything that writes beside the database runs as
+    -Owner, or else as the database file's own user (runuser), so the files there keep its
+    owner. Then the newest -Keep snapshots stay, across both forms: the .gz names, and the
+    same names without .gz, so the uncompressed copies a site took before age out. Only
+    names of exactly that form are counted, so nothing else matching the prefix is touched.
+
+    The name comes from the time the block was made, so a retry of the same deploy after a
+    dropped connection names the same snapshot: when it is there already, whole, it is
+    kept as the database before the deploy, never taken again over a database the cut-off
+    attempt may have migrated.
 
     A failure says why and exits, so the step stops, and the step's own trap (such as
-    Switch-RemoteItemSet's) puts its changes back: 3 when the database path is empty or
-    holds a single quote, or a tool is missing; 4 when the snapshot fails its integrity
-    check; otherwise the failing command's code. Its partial files are removed and the
-    earlier snapshots stay as they are.
+    Switch-RemoteItemSet's) puts its changes back: 3 when the database path is empty, holds
+    a single quote or is a link, a tool is missing, or the snapshot's folder cannot be
+    written; 4 when the snapshot fails its integrity check; otherwise the failing command's
+    code. Its partial files are removed and the earlier snapshots stay as they are.
 
     The returned string also carries the note properties Database, Snapshot and Restore,
     the values those shell variables will have, for a failure message in the deploy script
@@ -4384,13 +5036,14 @@ function Backup-RemoteDatabase {
     How many snapshots stay, across both forms; the module's three unless set.
 
     .PARAMETER Owner
-    user or user:group to write the snapshot as, through runuser, such as www-data: the
-    database's own user, so whatever is made in its folder stays that user's. The group is
-    passed to runuser only when given. Without it, the block writes as whoever runs it.
+    user or user:group to write the snapshot as, through runuser, such as www-data, so
+    whatever is made in the database's folder stays that user's. The group is passed to
+    runuser only when given. Without it, the snapshot is made as the database file's own
+    user and group, read on the host.
 
     .PARAMETER Umask
-    The umask for the block's own work, such as 077 so the snapshot is for its owner alone;
-    the one in force before is put back after it.
+    No longer used: the snapshot is always made under umask 077, and the umask in force
+    before is put back after it. Still taken, so a script that passes it runs as before.
 
     .PARAMETER Service
     The systemd services that write to the database, stopped first and started again in
@@ -4418,7 +5071,7 @@ function Backup-RemoteDatabase {
     # A site whose database belongs to www-data: the snapshot made as
     # www-data under umask 077, beside the database as example.db.pre-<time>.gz, three kept,
     # before the swap; the migrations after it; the same command in the script's own message.
-    $snapshot = Backup-RemoteDatabase -Database '/var/lib/example/db/example.db' -Owner 'www-data' -Umask '077'
+    $snapshot = Backup-RemoteDatabase -Database '/var/lib/example/db/example.db' -Owner 'www-data'
     $afterSwap = @'
     if ! runuser -u www-data -- php vendor/bin/phinx migrate; then
       echo "The migrations failed. To put the database back, with the site's writes stopped: $snapshot_restore" >&2
@@ -4436,12 +5089,12 @@ function Backup-RemoteDatabase {
         [string]$Database,
 
         [Parameter(Mandatory, ParameterSetName = 'Variable')]
-        [ValidatePattern('^[A-Za-z_][A-Za-z0-9_]*$')]
+        [ValidatePattern('^[A-Za-z_][A-Za-z0-9_]*\z')]
         [string]$DatabaseVariable,
 
         [string]$SnapshotPrefix,
 
-        [ValidatePattern('^[A-Za-z0-9._@-]*$')]
+        [ValidatePattern('^[A-Za-z0-9._@-]*\z')]
         [string]$SnapshotSuffix = '',
 
         [ValidateRange(1, 1000)]
@@ -4449,10 +5102,10 @@ function Backup-RemoteDatabase {
 
         [string]$Owner,
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$Umask,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$Service = @()
     )
     $byPath = $PSCmdlet.ParameterSetName -eq 'Path'
@@ -4469,8 +5122,8 @@ function Backup-RemoteDatabase {
         }
         if ($SnapshotPrefix -match "'") { throw 'The snapshot path cannot hold a single quote (it goes into sqlite3 .backup).' }
     }
-    $user, $group = Split-Owner -Owner $Owner
-    if ($Owner -notmatch ':') { $group = '' }
+    $user, $group = Split-Owner -Owner $Owner -NoDefaultGroup
+    if ($Umask) { Write-Verbose "-Umask $Umask is no longer used: the snapshot is always made under umask 077." }
     $stamp = [datetime]::UtcNow.ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture)
 
     $variable = [ordered]@{
@@ -4480,7 +5133,6 @@ function Backup-RemoteDatabase {
         snapshot_keep     = "$Keep"
         snapshot_user     = $user
         snapshot_group    = $group
-        snapshot_mask     = $Umask
         snapshot_services = $Service -join ' '
         snapshot_from     = $DatabaseVariable
     }
@@ -4514,16 +5166,30 @@ snapshot_restore=
 case "$snapshot_db$snapshot" in
   *\'*) echo "The database or snapshot path holds a single quote, so it cannot be snapshotted: $snapshot" >&2; exit 3 ;;
 esac
+if [ -L "$snapshot_db" ]; then echo "$snapshot_db is a symbolic link, so it is not snapshotted." >&2; exit 3; fi
 if [ ! -f "$snapshot_db" ]; then
   echo "No database at $snapshot_db yet, so there is nothing to snapshot."
   snapshot=
 else
+  # Made as -Owner, or else as the database file's own user, so what is made beside it
+  # stays theirs.
+  if [ -z "$snapshot_user" ]; then snapshot_owner "$snapshot_db"; fi
+  if [ -n "$snapshot_user" ] && [ "$snapshot_user" = "$(id -un)" ]; then snapshot_user=; snapshot_group=; fi
   for snapshot_t in sqlite3 gzip ${snapshot_user:+runuser}; do
     if ! command -v "$snapshot_t" >/dev/null 2>&1; then echo "$snapshot_t is not installed on the host, so the database cannot be snapshotted." >&2; exit 3; fi
   done
   snapshot_umask_was=$(umask)
-  if [ -n "$snapshot_mask" ]; then umask "$snapshot_mask"; fi
-  snapshot_take "$snapshot_db" "$snapshot" "$snapshot_prefix" "$snapshot_suffix" "$snapshot_keep" 'the step stops here' || exit
+  umask 077
+  if ! { snapshot_as mkdir -p "$(dirname "$snapshot")" && snapshot_as test -w "$(dirname "$snapshot")"; }; then
+    echo "${snapshot_user:-$(id -un)} cannot write $(dirname "$snapshot"), where the snapshot of $snapshot_db goes." >&2
+    exit 3
+  fi
+  if [ -f "$snapshot" ] && [ ! -L "$snapshot" ]; then
+    # Only a retry of this same deploy names it again: the snapshot it took is kept.
+    echo "Keeping $snapshot, which this deploy's cut-off attempt took."
+  else
+    snapshot_take "$snapshot_db" "$snapshot" "$snapshot_prefix" "$snapshot_suffix" "$snapshot_keep" 'the step stops here' || exit
+  fi
   umask "$snapshot_umask_was"
   snapshot_restore="rm -f $(snapshot_quote "$snapshot_db-wal") $(snapshot_quote "$snapshot_db-shm") && gunzip -c $(snapshot_quote "$snapshot") > $(snapshot_quote "$snapshot_db")"
   if [ -n "$snapshot_services" ]; then snapshot_restore="systemctl stop $snapshot_services && $snapshot_restore && systemctl start $snapshot_services"; fi
@@ -4632,7 +5298,7 @@ function Export-PluginRepository {
     if (-not (Test-Path -LiteralPath $Manifest)) { throw "Not built: $Manifest" }
     $manifestText = Get-Content -LiteralPath $Manifest -Raw
     $version = Get-AssemblyVersion -Text $manifestText
-    if ($version -notmatch '^\d+(\.\d+){1,3}$') { throw "The built manifest has no usable AssemblyVersion: '$version' ($Manifest)." }
+    if ($version -notmatch '^\d+(\.\d+){1,3}\z') { throw "The built manifest has no usable AssemblyVersion: '$version' ($Manifest)." }
     Assert-SafeRemoteName -Value $IndexPath -What 'IndexPath' -AllowSlash
     foreach ($name in $File.Keys) {
         Assert-SafeRemoteName -Value $name -What 'Repository path' -AllowSlash
@@ -4697,7 +5363,9 @@ function Publish-PluginRepository {
     -Version must be higher than, since Dalamud updates to nothing else. A first publish,
     with nothing live yet, passes. Then the whole repository folder swaps in as
     Switch-RemoteDirectory does, keeping the previous as <Live>.old, so no file is ever
-    written straight onto a live one.
+    written straight onto a live one. A retry after a dropped connection carries on as
+    Switch-RemoteDirectory's does: once the cut-off attempt's swap has happened, the
+    version checks are not made again, since the live index already holds the new version.
 
     Swapping the whole folder replaces everything in it: check before the first run that
     the live folder holds only this plugin's files.
@@ -4755,7 +5423,7 @@ function Publish-PluginRepository {
         [string]$Live,
 
         [Parameter(Mandatory)]
-        [ValidatePattern('^\d+(\.\d+){1,3}$')]
+        [ValidatePattern('^\d+(\.\d+){1,3}\z')]
         [string]$Version,
 
         [Parameter(Mandatory)]
@@ -4773,7 +5441,7 @@ function Publish-PluginRepository {
         [string]$Archive,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
@@ -4795,7 +5463,7 @@ function Publish-PluginRepository {
     Assert-SafeRemoteName -Value $IndexPath -What 'IndexPath' -AllowSlash
     $check = @'
 read_version() { sed -n 's/.*"AssemblyVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1; }
-uploaded=$(read_version "$src/$index")
+uploaded=$(read_version "$from/$index")
 if [ "$uploaded" != "$version" ]; then echo "The uploaded $index says '$uploaded', not $version; nothing was changed." >&2; exit 3; fi
 published=$(read_version "$live/$index")
 if [ -n "$published" ] && [ "$(printf '%s\n%s\n' "$published" "$version" | sort -V | tail -n 1)" = "$published" ]; then
@@ -4823,41 +5491,6 @@ echo "Publishing $version (published now: ${published:-none})."
 
 #region Cron files and worker units
 
-function Get-HostConfigShell {
-    <#
-    .SYNOPSIS
-    Shell functions for a site's cron file and units, shared by Install-HostConfig and Restore-HostConfig: where each previous copy is kept, and putting back every change the rollback record lists.
-    #>
-    @'
-# The previous copy of a live file, kept in the site's state folder under its path with
-# each / made _ (/etc/cron.d/example becomes _etc_cron.d_example.old).
-cfg_saved() { printf '%s/%s.old' "$cfg_state" "$(printf '%s' "$1" | tr '/' '_')"; }
-# Puts back every change $cfg_record lists, newest first: a changed file from its previous
-# copy, a new one removed (a new unit stopped and disabled first). systemd reloads if a
-# unit went back. The record goes once it is done.
-cfg_undo() {
-  if [ ! -f "$cfg_record" ]; then return 0; fi
-  cfg_units_back=
-  while read -r kind path state; do
-    if [ "$kind" != file ]; then continue; fi
-    saved=$(cfg_saved "$path")
-    case "$path" in
-      /etc/systemd/system/*)
-        cfg_units_back=1
-        if [ "$state" = new ]; then systemctl disable --now --quiet "$(basename "$path")" 2>/dev/null || true; fi
-        ;;
-    esac
-    if [ "$state" = changed ] && [ -f "$saved" ]; then cp -p "$saved" "$path"; else rm -f "$path"; fi
-    echo "Put back $path ($state in the deploy)."
-  done <<CFG_RECORD
-$(tac "$cfg_record")
-CFG_RECORD
-  if [ -n "$cfg_units_back" ]; then systemctl daemon-reload; fi
-  rm -f "$cfg_record"
-}
-'@
-}
-
 function Install-HostConfig {
     <#
     .SYNOPSIS
@@ -4876,13 +5509,15 @@ function Install-HostConfig {
         the URL can be built;
       - each file is made LF-only with a trailing newline, then compared with the live
         copy (cmp); one that differs is installed (root:root, 644 for the cron file,
-        -UnitMode for units), its previous copy kept in /var/lib/shared-deploy/<Name>;
-      - if a unit changed, systemd reloads; a new timer is enabled and started, a changed
-        one restarted if it runs, and a new -Service enabled;
-      - each -Service restarts, so the worker runs the code now in place, and must be
-        active after -SettleSeconds; with -HealthUrl, the URL must answer within
-        -HealthTimeoutSeconds instead of the wait, polled once a second (and given up early
-        once the first service has failed for good), and every -Service must then be active;
+        -UnitMode for units), made beside the live copy and renamed in, its previous copy
+        kept in /var/lib/shared-deploy/<Name>;
+      - if a unit changed, systemd reloads; a new timer, path or socket unit is enabled and
+        started, a changed one restarted if it runs, and a new -Service enabled;
+      - each -Service restarts, systemd's start limit cleared first, so the worker runs the
+        code now in place, and must be active after -SettleSeconds; with -HealthUrl, the
+        URL must answer within -HealthTimeoutSeconds, by the clock, instead of the wait,
+        fetched once a second (and given up early once the first service has failed for
+        good), and every -Service must then be active;
       - on any failure, every file goes back as it was (a new unit stopped, disabled and
         removed), systemd reloads, each -Service that was running before restarts and the
         others stop, and the step fails.
@@ -4976,20 +5611,20 @@ function Install-HostConfig {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-z0-9][a-z0-9-]*$', Options = 'None')]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*\z', Options = 'None')]
         [string]$Name,
 
         [string]$CronFile,
 
-        [ValidatePattern('^[A-Za-z0-9_-]+$')]
+        [ValidatePattern('^[A-Za-z0-9_-]+\z')]
         [string]$CronName,
 
         [string[]]$Unit = @(),
 
-        [ValidatePattern('^[0-7]{3,4}$')]
+        [ValidatePattern('^[0-7]{3,4}\z')]
         [string]$UnitMode = '644',
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$Service = @(),
 
         [ValidateRange(0, 3600)]
@@ -5010,7 +5645,7 @@ function Install-HostConfig {
         [string]$Archive,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
-        [ValidatePattern('^[0-9a-fA-F]{64}$')]
+        [ValidatePattern('^[0-9a-fA-F]{64}\z')]
         [string]$Sha256,
 
         [Parameter(Mandatory, ParameterSetName = 'Archive')]
@@ -5050,7 +5685,6 @@ function Install-HostConfig {
         cfg_units     = $Unit -join ' '
         cfg_unit_mode = $UnitMode
         cfg_services  = $Service -join ' '
-        cfg_main      = if ($Service) { $Service[0] } else { '' }
         cfg_settle    = "$SettleSeconds"
         cfg_no_backup = if ($NoBackup) { '1' } else { '' }
         env_file      = $EnvFile
@@ -5085,16 +5719,10 @@ fi
 for u in $cfg_units; do
   tr -d '\r' < "$bundle/$u" > "$cfg_work/$(basename "$u")"
 done
-mkdir -p "$cfg_state"
-chmod 700 "$cfg_state"
+trap 'rm -rf "$cfg_work"' EXIT
 # A retry of this run first undoes what its cut-off attempt changed. A record an earlier
 # deploy left, kept for Restore-HostConfig, goes with its copies: this run keeps its own.
-cfg_run="run ${token:-none}"
-if [ -f "$cfg_record" ]; then
-  if [ "$(head -n 1 "$cfg_record")" = "$cfg_run" ]; then cfg_undo; else rm -f "$cfg_record"; fi
-fi
-find "$cfg_state" -maxdepth 1 -name '*.old' -type f -delete
-printf '%s\n' "$cfg_run" > "$cfg_record"
+cfg_begin
 cfg_was_active=
 for s in $cfg_services; do
   if systemctl is-active --quiet "$s" 2>/dev/null; then cfg_was_active="$cfg_was_active $s"; fi
@@ -5119,32 +5747,15 @@ trap cfg_abort EXIT
     $install = @'
 cfg_changed_units=
 cfg_new_units=
-# cfg_put <file> <live path> <mode>: installs the file where it differs, its previous copy
-# kept and the change recorded first, and sets cfg_did when it did. Called on its own line,
-# never as a condition, so set -e still stops it at a failed copy or install.
-cfg_put() {
-  cfg_did=
-  if cmp -s "$1" "$2"; then return 0; fi
-  saved=$(cfg_saved "$2")
-  if [ -f "$2" ]; then
-    cp -p "$2" "$saved"
-    printf 'file %s changed\n' "$2" >> "$cfg_record"
-  else
-    printf 'file %s new\n' "$2" >> "$cfg_record"
-  fi
-  install -m "$3" -o root -g root "$1" "$2"
-  cfg_did=1
-  echo "Installed $2."
-}
 if [ -n "$cfg_cron" ]; then
-  cfg_put "$cfg_work/cron" "$cfg_cron_live" 644
+  cfg_put "$cfg_work/cron" "$cfg_cron_live" 644 root root
 fi
 for u in $cfg_units; do
   name=$(basename "$u")
   live="/etc/systemd/system/$name"
   had=
-  if [ -f "$live" ]; then had=1; fi
-  cfg_put "$cfg_work/$name" "$live" "$cfg_unit_mode"
+  if [ -e "$live" ] || [ -L "$live" ]; then had=1; fi
+  cfg_put "$cfg_work/$name" "$live" "$cfg_unit_mode" root root
   if [ -n "$cfg_did" ]; then
     cfg_changed_units="$cfg_changed_units $name"
     if [ -z "$had" ]; then cfg_new_units="$cfg_new_units $name"; fi
@@ -5156,7 +5767,7 @@ if [ -n "$cfg_changed_units" ]; then
     case " $cfg_new_units " in
       *" $name "*)
         case "$name" in
-          *.timer) systemctl enable --now --quiet "$name" ;;
+          *.timer|*.path|*.socket) systemctl enable --now --quiet "$name" ;;
           *.service) case " $cfg_services " in *" ${name%.service} "*) systemctl enable --quiet "$name" ;; esac ;;
         esac
         ;;
@@ -5167,45 +5778,17 @@ if [ -n "$cfg_changed_units" ]; then
     esac
   done
 fi
-# A worker that failed or restarted often may be held by systemd's start limit; reset-failed
-# clears it, so the restart is never refused.
-for s in $cfg_services; do systemctl reset-failed "$s" 2>/dev/null || true; systemctl restart "$s" || true; done
-cfg_failed=
-if [ -n "$health" ]; then
-  # Polled once a second until it answers; a service systemd has given up on stops the wait.
-  cfg_up=
-  cfg_i=0
-  while [ "$cfg_i" -lt "$health_wait" ]; do
-    if curl -fs -m 2 -o /dev/null "$health"; then cfg_up=1; break; fi
-    if systemctl is-failed --quiet "$cfg_main"; then break; fi
-    cfg_i=$((cfg_i + 1))
-    sleep 1
-  done
-  if [ -z "$cfg_up" ]; then
-    echo "$cfg_main did not answer $health within ${health_wait}s." >&2
-    journalctl -u "$cfg_main" -n 30 --no-pager >&2 || true
-    exit 1
-  fi
-  echo "$cfg_main answered $health."
-elif [ -n "$cfg_services" ]; then
-  sleep "$cfg_settle"
+svc_restart $cfg_services
+if ! svc_check "$health" "$health_wait" "$cfg_settle" $cfg_services; then
+  echo "Did not stay active:$svc_down" >&2
+  exit 1
 fi
-for s in $cfg_services; do
-  if ! systemctl is-active --quiet "$s"; then
-    cfg_failed="$cfg_failed $s"
-    journalctl -u "$s" -n 30 --no-pager >&2 || true
-  fi
-done
-if [ -n "$cfg_failed" ]; then echo "Did not stay active:$cfg_failed" >&2; exit 1; fi
 trap - EXIT
 rm -rf "$cfg_work"
-if [ -n "$cfg_no_backup" ]; then
-  rm -f "$cfg_record"
-  find "$cfg_state" -maxdepth 1 -name '*.old' -type f -delete
-fi
+if [ -n "$cfg_no_backup" ]; then cfg_drop; fi
 if [ -n "$cfg_services" ]; then echo "Active: $cfg_services"; fi
 '@
-    $step = Join-ShellScript -Variable $variable -Body @($health, (Get-HostConfigShell), $check, $install)
+    $step = Join-ShellScript -Variable $variable -Body @($health, (Get-RecordShell), (Get-ServiceShell), $check, $install)
     if ($AsStep) { return $step }
     Invoke-DeployBundle -Archive $Archive -Sha256 $Sha256 -ExpectedFileCount $ExpectedFileCount -Step $step -AsScript:$AsScript -Connection $Connection -NoRetry:$NoRetry
 }
@@ -5256,10 +5839,10 @@ function Restore-HostConfig {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-z0-9][a-z0-9-]*$', Options = 'None')]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*\z', Options = 'None')]
         [string]$Name,
 
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$Service = @(),
 
         [ValidateRange(0, 3600)]
@@ -5285,19 +5868,12 @@ else
   rm -f "$cfg_record"
   echo 'The last deploy changed no cron file or unit; nothing to put back.'
 fi
-find "$cfg_state" -maxdepth 1 -name '*.old' -type f -delete 2>/dev/null || true
-# A worker that failed or restarted often may be held by systemd's start limit; reset-failed
-# clears it, so the restart is never refused.
-for s in $cfg_services; do systemctl reset-failed "$s" 2>/dev/null || true; systemctl restart "$s" || true; done
-if [ -n "$cfg_services" ]; then sleep "$cfg_settle"; fi
-cfg_down=
-for s in $cfg_services; do
-  if ! systemctl is-active --quiet "$s"; then cfg_down="$cfg_down $s"; journalctl -u "$s" -n 30 --no-pager >&2 || true; fi
-done
-if [ -n "$cfg_down" ]; then echo "Did not come back up:$cfg_down" >&2; exit 1; fi
+if [ -d "$cfg_state" ]; then find "$cfg_state" -maxdepth 1 -name '*.old' ! -type d -delete; fi
+svc_restart $cfg_services
+if ! svc_check '' 0 "$cfg_settle" $cfg_services; then echo "Did not come back up:$svc_down" >&2; exit 1; fi
 if [ -n "$cfg_services" ]; then echo "Back up: $cfg_services"; fi
 '@
-    $script = Join-ShellScript -Variable $variable -Body @((Get-HostConfigShell), $restore)
+    $script = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), (Get-ServiceShell), $restore)
     if ($AsScript) { return $script }
     Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Putting $Name's cron file and units back failed on the host"
 }
@@ -5312,7 +5888,7 @@ function Assert-UnitPath {
     Throws unless a path can go into a systemd unit unquoted: absolute, one line, no spaces, quotes, backslashes or % (a systemd specifier).
     #>
     param([string]$Value, [string]$What)
-    if (-not $Value -or $Value -notmatch '^/[^\s''"\\%]*$' -or $Value.TrimEnd('/') -eq '') {
+    if (-not $Value -or $Value -notmatch '^/[^\s''"\\%]*\z' -or $Value.TrimEnd('/') -eq '') {
         throw "$What '$Value' must be an absolute path with no spaces, quotes, backslashes or %, and not the filesystem root."
     }
 }
@@ -5386,13 +5962,23 @@ function Install-BackupTimer {
     A project's backup timer, installed by the deploy rather than by hand. It backs up a
     SQLite database (-Database), a folder such as the site's uploads (-Folder), or runs the
     project's own backup command (-Command). In one remote run on the held connection:
+      - -Directory, where the shared job writes, is checked before anything changes: a
+        symbolic link there is refused, and a folder already there must belong to -Owner
+        and be closed to everyone else (mode 0700, as the deploy makes it), or the deploy
+        stops, saying how to fix it; nothing chowns it. One that is missing is made, 0700,
+        and given to -Owner;
       - the units, and the shared job's script unless -Command names the project's own, are
         written here and compared with the live copies (cmp); if all match, nothing changes;
-      - if any differs or is new, the previous copies are kept aside, the new ones
-        installed, systemd reloaded, and the service run once, waited for. If that run
-        fails, its journal is printed, the previous copies come back (or the new ones are
-        removed), and this throws;
+      - if any differs or is new, a first run is recorded as pending, then each that differs
+        is installed (made beside the live copy and renamed in), its previous copy kept and
+        the change recorded first in /var/lib/shared-deploy/<Name>-backup.timer, which only
+        root can read; systemd reloads, and the service runs once, waited for. If that run
+        fails, its journal is printed, every copy goes back as it was (a new unit stopped,
+        disabled and removed), and this throws;
       - the timer is enabled and started, re-armed if it changed, and its next run printed.
+    One run at a time holds the state folder's lock. A record a cut-off run left, by a retry
+    after a dropped connection or by an earlier deploy, is put back first, so the install
+    and its first run happen again rather than being taken for unchanged.
 
     The shared job copies the live SQLite database with VACUUM INTO, which reads it
     consistently while the app keeps writing, WAL included, to <copy>.partial. The copy is
@@ -5453,8 +6039,9 @@ function Install-BackupTimer {
 
     .PARAMETER Directory
     Where the shared job writes its copies; for a database by default a backups folder
-    beside it, and for a folder always given. It is created if missing and given to
-    -Owner, since the job runs as that user.
+    beside it, and for a folder always given. It is made if missing, mode 0700, and given
+    to -Owner, since the job runs as that user; one already there must be -Owner's, mode
+    0700, and not a link, or the deploy stops.
 
     .PARAMETER Prefix
     What the copies' names start with; by default <Name>-.
@@ -5527,7 +6114,7 @@ function Install-BackupTimer {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-z0-9][a-z0-9-]*$', Options = 'None')]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*\z', Options = 'None')]
         [string]$Name,
 
         [Parameter(Mandatory, ParameterSetName = 'Shared')]
@@ -5542,12 +6129,12 @@ function Install-BackupTimer {
 
         [Parameter(ParameterSetName = 'Shared')]
         [Parameter(ParameterSetName = 'Folder')]
-        [ValidatePattern('^[A-Za-z0-9._@-]*$')]
+        [ValidatePattern('^[A-Za-z0-9._@-]*\z')]
         [string]$Prefix,
 
         [Parameter(ParameterSetName = 'Shared')]
         [Parameter(ParameterSetName = 'Folder')]
-        [ValidatePattern('^[A-Za-z0-9._@-]*$')]
+        [ValidatePattern('^[A-Za-z0-9._@-]*\z')]
         [string]$Suffix,
 
         [Parameter(ParameterSetName = 'Shared')]
@@ -5559,7 +6146,7 @@ function Install-BackupTimer {
         [string[]]$Exclude = @(),
 
         [Parameter(Mandatory, ParameterSetName = 'Command')]
-        [ValidatePattern('^/[^\r\n%]+$')]
+        [ValidatePattern('^/[^\r\n%]+\z')]
         [string]$Command,
 
         [Parameter(ParameterSetName = 'Command')]
@@ -5576,13 +6163,13 @@ function Install-BackupTimer {
         [Parameter(Mandatory)]
         [string]$Owner,
 
-        [ValidatePattern('^[A-Za-z0-9 *:,./~-]+$')]
+        [ValidatePattern('^[A-Za-z0-9 *:,./~-]+\z')]
         [string]$OnCalendar = '*-*-* 10:00:00 UTC',
 
-        [ValidatePattern('^[0-9]+(ms|s|min|h)?$')]
+        [ValidatePattern('^[0-9]+(ms|s|min|h)?\z')]
         [string]$RandomizedDelay = '15min',
 
-        [ValidatePattern('^[^\r\n%]+$')]
+        [ValidatePattern('^[^\r\n%]+\z')]
         [string]$Description,
 
         [switch]$AsScript,
@@ -5818,6 +6405,7 @@ echo "Backup: $dest ($(du -h "$dest" | cut -f1) compressed, $size uncompressed, 
         'WantedBy=timers.target'
     )
 
+    $state = "/var/lib/shared-deploy/$unit.timer"
     $variable = [ordered]@{
         unit         = $unit
         service_text = ($service -join "`n")
@@ -5827,19 +6415,45 @@ echo "Backup: $dest ($(du -h "$dest" | cut -f1) compressed, $size uncompressed, 
         dir          = $Directory
         owner        = $user
         group        = $group
+        cfg_state    = $state
+        cfg_record   = "$state/rollback"
+        # The same on a retry of this script, so a retry knows its own record.
+        token        = [guid]::NewGuid().ToString()
     }
     $body = @'
 service="/etc/systemd/system/$unit.service"
 timer="/etc/systemd/system/$unit.timer"
+if ! command -v flock >/dev/null; then echo 'flock (util-linux) is not installed on the host; nothing was changed.' >&2; exit 3; fi
+# The folder the job writes, checked before anything changes: never a link, and one that is
+# there already must be the job's user's and closed to everyone else. Nothing chowns it, so a
+# link or folder its user planted can never hand a path to it.
+if [ -n "$dir" ]; then
+  if [ -L "$dir" ]; then echo "$dir is a symbolic link, and the backups go only into a real folder; nothing was changed." >&2; exit 3; fi
+  if [ -e "$dir" ] && [ ! -d "$dir" ]; then echo "$dir is not a folder; nothing was changed." >&2; exit 3; fi
+  if [ -d "$dir" ]; then
+    dir_owner=$(stat -c %U "$dir")
+    dir_mode=$(stat -c %a "$dir")
+    if [ "$dir_owner" != "$owner" ] || [ $((0$dir_mode & 077)) -ne 0 ]; then
+      echo "$dir belongs to $dir_owner with mode $dir_mode, and must be $owner's alone (0700), as the deploy makes it; nothing was changed. Once it holds only backups: chown $owner:$group $dir && chmod 700 $dir" >&2
+      exit 3
+    fi
+  else
+    mkdir -p "$(dirname "$dir")"
+    mkdir -m 700 "$dir"
+    chown -h "$owner:$group" "$dir"
+  fi
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 printf '%s\n' "$service_text" > "$work/service"
 printf '%s\n' "$timer_text" > "$work/timer"
-targets="$service $timer"
-if [ -n "$job" ]; then printf '%s\n' "$job_text" > "$work/job"; targets="$targets $job"; fi
-if [ -n "$dir" ]; then
-  if [ -d "$dir" ]; then chown "$owner:$group" "$dir"; else install -d -m 700 -o "$owner" -g "$group" "$dir"; fi
-fi
+if [ -n "$job" ]; then printf '%s\n' "$job_text" > "$work/job"; fi
+# One run at a time; a record a cut-off run left is put back first, whichever run left it,
+# so what it installed is installed and checked again rather than taken for unchanged.
+mkdir -p "$cfg_state"
+exec 9> "$cfg_state/lock"
+if ! flock -w 600 9; then echo "Another run still holds $cfg_state/lock; nothing was changed." >&2; exit 3; fi
+cfg_begin any
 changed=
 cmp -s "$work/service" "$service" || changed=1
 cmp -s "$work/timer" "$timer" || changed=1
@@ -5847,38 +6461,43 @@ if [ -n "$job" ]; then cmp -s "$work/job" "$job" || changed=1; fi
 state=unchanged
 if [ -n "$changed" ]; then
   had=
-  if [ -f "$service" ]; then had=1; fi
-  for f in $targets; do
-    if [ -f "$f" ]; then cp -p "$f" "$work/old.$(basename "$f")"; fi
-  done
-  install -m 644 -o root -g root "$work/service" "$service"
-  install -m 644 -o root -g root "$work/timer" "$timer"
+  if [ -e "$service" ]; then had=1; fi
+  bt_abort() {
+    bt_rc=$?
+    trap - EXIT
+    cfg_undo
+    if [ -n "$had" ]; then echo "$unit failed its first run, so the previous timer is back." >&2; else echo "$unit failed its first run, so no timer was installed." >&2; fi
+    rm -rf "$work"
+    exit "$bt_rc"
+  }
+  trap bt_abort EXIT
+  # Recorded before anything is installed: the record stands until the first run passes.
+  cfg_note 'first-run pending'
+  cfg_put "$work/service" "$service" 644 root root
+  cfg_put "$work/timer" "$timer" 644 root root
   if [ -n "$job" ]; then
     install -d -m 755 "$(dirname "$job")"
-    install -m 755 -o root -g root "$work/job" "$job"
+    cfg_put "$work/job" "$job" 755 root root
   fi
   systemctl daemon-reload
   echo "Running $unit once to check it..."
   if ! systemctl start "$unit.service"; then
     journalctl -u "$unit.service" -n 20 --no-pager >&2 || true
-    for f in $targets; do
-      if [ -f "$work/old.$(basename "$f")" ]; then cp -p "$work/old.$(basename "$f")" "$f"; else rm -f "$f"; fi
-    done
-    systemctl daemon-reload
-    if [ -n "$had" ]; then echo "$unit failed its first run, so the previous timer is back." >&2; else echo "$unit failed its first run, so no timer was installed." >&2; fi
     exit 1
   fi
   journalctl -u "$unit.service" -n 1 -o cat --no-pager || true
   if [ -n "$had" ]; then state=updated; else state=installed; fi
   systemctl enable --quiet "$unit.timer"
   systemctl restart "$unit.timer"
+  trap 'rm -rf "$work"' EXIT
 else
   systemctl enable --quiet --now "$unit.timer"
 fi
+cfg_drop
 next=$(systemctl show "$unit.timer" -p NextElapseUSecRealtime --value 2>/dev/null || true)
 echo "Backup timer $unit: $state; next run ${next:-not scheduled}."
 '@
-    $remote = Join-ShellScript -Variable $variable -Body @($body)
+    $remote = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), $body)
     if ($AsScript) { return $remote }
     Invoke-RemoteFlow -Connection $Connection -Script $remote -NoRetry:$NoRetry -FailureMessage "The backup timer $unit was not installed"
 }
@@ -5897,14 +6516,16 @@ function Copy-LiveDatabase {
       - if the local database is open (a dev server is running), it warns and skips, before
         any connection;
       - sqlite3 .backup takes a consistent snapshot on the host while the service keeps
-        running, under umask 077, since it holds live accounts and secrets;
-      - the snapshot is downloaded beside the local database, then the current local copy is
-        moved to <Destination>.bak-<time> and the download takes its place, with any stale
-        -wal and -shm removed; the newest three .bak copies are kept;
+        running, under umask 077, since it holds live accounts and secrets, and gzip
+        compresses it to <Snapshot>.gz;
+      - that is downloaded and decompressed beside the local database, and must match the
+        snapshot's SHA-256 the host gave; then the current local copy is moved to
+        <Destination>.bak-<time> and the download takes its place,
+        with any stale -wal and -shm removed; the newest three .bak copies are kept;
       - the host's snapshot is removed whether or not the download worked.
     Returns $true when the local database was refreshed. Its commands ride the connection
-    Open-DeployConnection holds, and a snapshot of 1 MB or more downloads on a connection of
-    its own (Get-File).
+    Open-DeployConnection holds, and a compressed snapshot of 1 MB or more downloads on a
+    connection of its own (Get-File).
 
     The snapshot is made as the SSH user unless -Owner names the database's own user, as
     for a site whose database folder must hold only that user's files (www-data): then
@@ -5918,8 +6539,8 @@ function Copy-LiveDatabase {
     The local development database, such as devdata/example.sqlite.
 
     .PARAMETER Snapshot
-    Where the snapshot is made on the host; by default <Database>.pull. With -Owner, that
-    user must be able to write there.
+    Where the snapshot is made on the host, compressed beside it as <Snapshot>.gz; by
+    default <Database>.pull. With -Owner, that user must be able to write there.
 
     .PARAMETER Owner
     user or user:group to make the host's snapshot as, through runuser, such as www-data.
@@ -5958,42 +6579,56 @@ function Copy-LiveDatabase {
     if (-not $Snapshot) { $Snapshot = "$Database.pull" }
     Assert-RemotePath -Value $Snapshot -What 'Snapshot'
     if ($Snapshot -match "'") { throw 'The snapshot path cannot hold a single quote (it goes into sqlite3 .backup).' }
-    $user, $group = Split-Owner -Owner $Owner
-    if ($Owner -notmatch ':') { $group = '' }
+    $user, $group = Split-Owner -Owner $Owner -NoDefaultGroup
     if (Test-FileInUse -Path $Destination) {
         Write-Warning "The local database is in use (stop the dev server to refresh it): $Destination. The pull was skipped."
         return $false
     }
     $active = Get-ActiveConnection -Connection $Connection
-    $db = ConvertTo-ShellLiteral -Value $Database
-    $snap = ConvertTo-ShellLiteral -Value $Snapshot
     Write-Step 'Taking an online snapshot of the live database...'
-    $take = @(
-        'set -e'
-        'umask 077'
-        "snapshot_user=$(ConvertTo-ShellLiteral -Value $user)"
-        "snapshot_group=$(ConvertTo-ShellLiteral -Value $group)"
-        (Get-SnapshotShell)
-        "if [ ! -f $db ]; then echo no-database; exit 0; fi"
-        "snapshot_as mkdir -p `"`$(dirname $snap)`""
-        "rm -f $snap"
-        "snapshot_as sqlite3 $db `".backup '$Snapshot'`""
-        'echo snapshot-ok'
-    ) -join "`n"
+    $variable = [ordered]@{ db = $Database; snap = $Snapshot; snapshot_user = $user; snapshot_group = $group }
+    $take = Join-ShellScript -Variable $variable -Body @((Get-SnapshotShell), @'
+umask 077
+if [ ! -f "$db" ]; then echo no-database; exit 0; fi
+snapshot_as mkdir -p "$(dirname "$snap")"
+rm -f "$snap" "$snap.gz"
+snapshot_as sqlite3 "$db" ".backup '$snap'"
+sum=$(snapshot_as sha256sum "$snap")
+echo "snapshot-sha256 ${sum%% *}"
+snapshot_as gzip -f "$snap"
+echo snapshot-ok
+'@)
     $lines = Invoke-Remote -Script $take -Connection $active -NoRetry:$NoRetry
     if ($lines -notcontains 'snapshot-ok') {
         Write-Host '    No database on the host yet; skipping the pull.'
         return $false
     }
+    $snapshotHash = @($lines | Where-Object { $_ -match '^snapshot-sha256 [0-9a-f]{64}$' } | ForEach-Object { $_.Substring(16) })[0]
+    if (-not $snapshotHash) { throw 'The host did not give the snapshot''s SHA-256; the local database was not changed.' }
     $download = "$Destination.download"
+    $compressed = "$download.gz"
     try {
         $folder = Split-Path -Path $Destination -Parent
         if ($folder -and -not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder -Force }
-        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
-        Write-Step "Downloading the snapshot -> $Destination ..."
-        if (-not (Get-File -Source $Snapshot -Destination $download -Connection $active -NoRetry:$NoRetry)) {
-            Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $download, $compressed -Force -ErrorAction SilentlyContinue
+        Write-Step "Downloading the snapshot, compressed -> $Destination ..."
+        if (-not (Get-File -Source "$Snapshot.gz" -Destination $compressed -Connection $active -NoRetry:$NoRetry)) {
+            Remove-Item -LiteralPath $compressed -Force -ErrorAction SilentlyContinue
             throw 'The snapshot could not be downloaded; the local database was not changed.'
+        }
+        try {
+            Expand-GzipFile -Path $compressed -Destination $download
+        } catch {
+            Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+            throw "The downloaded snapshot could not be decompressed ($($_.Exception.Message)); the local database was not changed."
+        } finally {
+            Remove-Item -LiteralPath $compressed -Force -ErrorAction SilentlyContinue
+        }
+        # The gzip reader takes a cut-short stream without complaint, so the result is checked
+        # against the snapshot itself.
+        if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne $snapshotHash) {
+            Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+            throw 'The decompressed snapshot does not match the host''s SHA-256 of it; the local database was not changed.'
         }
         if (Test-Path -LiteralPath $Destination) {
             try {
@@ -6012,8 +6647,8 @@ function Copy-LiveDatabase {
         Write-Ok "Local database refreshed: $Destination (previous copies kept as $leaf.bak-<time>, newest $($script:SnapshotKeep); they hold live data, keep them local)."
         $true
     } finally {
-        $cleanup = Invoke-RemoteCore -Connection $active -Script "rm -f $snap" -NoRetry:$NoRetry
-        if ($cleanup.ExitCode -ne 0) { Write-Warning "The snapshot on the host could not be removed: $Snapshot" }
+        $cleanup = Invoke-RemoteCore -Connection $active -Script "rm -f $(ConvertTo-ShellLiteral -Value $Snapshot) $(ConvertTo-ShellLiteral -Value "$Snapshot.gz")" -NoRetry:$NoRetry
+        if ($cleanup.ExitCode -ne 0) { Write-Warning "The snapshot on the host could not be removed: $Snapshot.gz" }
     }
 }
 
@@ -6074,8 +6709,7 @@ function Copy-LiveFolder {
     Assert-RemotePath -Value $Folder -What 'Folder'
     $leaf = Split-Path -Path $Folder -Leaf
     Assert-SafeRemoteName -Value $leaf -What "Folder's name"
-    $user, $group = Split-Owner -Owner $Owner
-    if ($Owner -notmatch ':') { $group = '' }
+    $user, $group = Split-Owner -Owner $Owner -NoDefaultGroup
     $active = Get-ActiveConnection -Connection $Connection
     $archive = ".shared-deploy/$(Get-PathKey -Value $Folder).pull.tar.gz"
     $variable = [ordered]@{
@@ -6212,8 +6846,7 @@ function Sync-LiveFolder {
     $Folder = $Folder.TrimEnd('/')
     Assert-RemotePath -Value $Folder -What 'Folder'
     Assert-ExcludePattern -Pattern $Exclude
-    $user, $group = Split-Owner -Owner $Owner
-    if ($Owner -notmatch ':') { $group = '' }
+    $user, $group = Split-Owner -Owner $Owner -NoDefaultGroup
     $active = Get-ActiveConnection -Connection $Connection
     $list = ".shared-deploy/$(Get-PathKey -Value $Folder).sync.list"
     $owners = [ordered]@{ src = $Folder; snapshot_user = $user; snapshot_group = $group }
@@ -6479,7 +7112,7 @@ function Get-ServiceMemory {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory, Position = 0)]
-        [ValidatePattern('^[A-Za-z0-9_.@-]+$')]
+        [ValidateScript({ Assert-ServiceName -Value $_ })]
         [string[]]$ServiceName,
 
         [object]$Connection,
@@ -6590,8 +7223,9 @@ function Invoke-SmokeCheck {
     report the new version, a POST whose answer must hold known words, or a plugin index
     that must list the new version. Each check is a URL with an expected status (200 unless
     given) and, optionally, text the body must contain (case-sensitive, as grep) or the
-    version it must report. A check is tried up to -Attempts times, -DelaySeconds apart. A
-    line is printed for each.
+    version it must report. A redirect is never followed: a URL that redirects answers its
+    3xx, so a check names the address that answers, or expects the redirect's status. A
+    check is tried up to -Attempts times, -DelaySeconds apart. A line is printed for each.
 
     -SiteUrl adds the two checks most deploys make: with -Version, <SiteUrl>/healthz must
     report that version, and with -EntryScript, <SiteUrl>/ must name that script (the
@@ -6676,7 +7310,7 @@ function Invoke-SmokeCheck {
 
         [string]$EntryScript,
 
-        [ValidatePattern('^[A-Za-z0-9._-]+$')]
+        [ValidatePattern('^[A-Za-z0-9._-]+\z')]
         [string]$DeployId,
 
         [ValidateRange(1, 600)]
@@ -6721,10 +7355,14 @@ function Invoke-SmokeCheck {
         $wantVersion = [string]$entry['Version']
         $address = [string]$entry['Url']
         $bust = -not ($entry.ContainsKey('CacheBust') -and -not $entry['CacheBust'])
+        # A redirect is the answer itself, never followed: a check passes on what the URL
+        # answers, not on wherever it sends the request.
         $request = @{
             Method             = $method
             TimeoutSec         = $TimeoutSec
             SkipHttpErrorCheck = $true
+            MaximumRedirection = 0
+            ErrorAction        = 'SilentlyContinue'
         }
         if ($entry.ContainsKey('Body')) { $request.Body = $entry['Body'] }
         if ($entry.ContainsKey('ContentType')) { $request.ContentType = $entry['ContentType'] }

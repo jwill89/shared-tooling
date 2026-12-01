@@ -53,7 +53,7 @@ Single-file uploads (`Send-File`, `Send-FileVerified`) stay for the rare case th
 - PowerShell 7.4 or later (`CompatiblePSEditions = 'Core'`), on Windows.
 - PuTTY's `plink` 0.85 or later (connection sharing), on PATH or in `C:\Program Files\PuTTY`, with the key loaded in Pageant if it has a passphrase. pscp is not used.
 - Windows' own `tar.exe` for `Compress-DeployArchive`.
-- On the host: bash as the SSH user's shell, systemd (247 or later for `Get-ServiceMemory`), GNU coreutils (`sha256sum`, `cat`, `tac`, `sort -V`, `stat`) and `awk`, `sqlite3` and `gzip` for database snapshots and backups, GNU `tar` for a folder's, GNU `find` and `xargs` for `Sync-LiveFolder`, `runuser` (util-linux) for an `-Owner` on `Backup-RemoteDatabase`, `Copy-LiveDatabase`, `Copy-LiveFolder` or `Sync-LiveFolder`, `curl` for `-HealthUrl`, cron reading `/etc/cron.d` for a site's cron file, uv at `<app dir>/bin/uv` for `Install-PythonEnvironment` (with outbound HTTPS, to fetch a Python and the packages), and for a vhost, Apache in Debian's layout (`/etc/apache2` with `sites-available` and `sites-enabled`, and an `apachectl` that reads `APACHE_CONFDIR`).
+- On the host: bash as the SSH user's shell, systemd (247 or later for `Get-ServiceMemory`), GNU coreutils (`sha256sum`, `cat`, `tac`, `sort -V`, `stat`, `cp --remove-destination`) and `awk`, `flock` (util-linux) for `Invoke-DeployBundle` and `Install-BackupTimer`, `sqlite3` and `gzip` for database snapshots and backups, GNU `tar` for a folder's, GNU `find` and `xargs` for `Sync-LiveFolder`, `runuser` (util-linux) to make a database snapshot as the database's own user and for an `-Owner` on `Install-PythonEnvironment`, `Copy-LiveDatabase`, `Copy-LiveFolder` or `Sync-LiveFolder`, `getent` for `Install-ServiceBinary -Owner`, `curl` for `-HealthUrl`, cron reading `/etc/cron.d` for a site's cron file, uv at `<app dir>/bin/uv` for `Install-PythonEnvironment` (with outbound HTTPS, to fetch a Python and the packages), and for a vhost, Apache in Debian's layout (`/etc/apache2` with `sites-available` and `sites-enabled`, and an `apachectl` that reads `APACHE_CONFDIR`).
 
 ## The one connection
 
@@ -61,15 +61,36 @@ Single-file uploads (`Send-File`, `Send-FileVerified`) stay for the rare case th
 
 A remote script goes to the host on plink's standard input, never as plink's command: the shared connection ends a command over about 16 KB (`FATAL ERROR: Error 109: The pipe has been ended`) before the host runs any of it, while the connection itself stays up. plink's command is a short, fixed one that reads the script, checks its SHA-256, prints a line saying it started, and runs it as sshd would have (`$SHELL -c`), with an empty standard input and its errors merged into its output in order. So a script runs whole or not at all, up to the 128 KB Linux takes in one argument; a longer one is refused before anything is sent. A step that never started (plink could not connect, or the script arrived incomplete) fails saying none of it ran, rather than as a failure on the host, and is not retried unless the connection dropped.
 
+A dropped connection is what plink itself says on its own error output (`Network error`, `Connection reset` and the like), or the held connection's holder having exited. What a script prints never counts, since its errors reach plink's standard output: a step whose `journalctl` dump says "connection refused" failed on the host, and is not retried. A host key plink refuses (not cached, changed, or not the `HostKey` pin) fails at once with a message of its own, never taken for the rate limit.
+
 Uploads and downloads stream through plink too: the archive is the standard input of `cat > <file>` on the host, and a download is the standard output of `cat <file>`, checked against the host's `sha256sum`.
 
 A channel of a shared connection keeps PuTTY's small fixed window, so it moves one window a round trip: about 0.5 MB/s to a host 30 ms away, where a 9 GB folder takes six hours. So a transfer of 1 MB or more (an `Invoke-Upload` or `Send-File` upload, a `Get-File` download, a `Sync-LiveFolder` batch) runs on a plink of its own, `plink -batch -noshare -a -x`, which PuTTY runs in its simple mode with no window limit: about 8 MB/s over the same link. `Get-File` reads the file's size and SHA-256 on the held connection first, to choose. The module counts the connections it opens, the holder's among them, and waits before a fifth in any 30 seconds, so `ufw limit ssh` never refuses one and a connection from elsewhere still gets through. A large transfer whose connection fails is tried once more after 35 seconds, and the held connection is left as it is.
 
-Before each remote step the holder is checked; if it has exited, a new one starts (one new connection) and a line says it reconnected. A step that failed because the connection dropped is retried once after reconnecting. A reconnect is tried at once, and only if it is refused (the ufw window) does it wait 35 seconds and try once more. Marker files in the SSH user's `~/.shared-deploy` let a retried remote run resume: steps that already finished are skipped, and a run that already completed says so and succeeds.
+Before each remote step the holder is checked; if it has exited, a new one starts (one new connection) and a line says it reconnected. A step that failed because the connection dropped is retried once after reconnecting. A reconnect is tried at once, and only if it is refused (the ufw window) does it wait 35 seconds and try once more. Marker files in the SSH user's `~/.shared-deploy` let a retried remote run resume: steps that already finished are skipped, and a run that already completed says so and succeeds. See [Retries and records](#retries-and-records) for what a retried step does.
 
 Nothing leaves a plink holding the connection: `Close-DeployConnection` stops it, `Fail` closes it before it exits, PowerShell's exit stops it, and the holder runs in a Windows job object that ends it with the PowerShell process, even one that was killed.
 
 Connection sharing has run real deploys on one held connection, from the upload through the smoke check and the dev-database pull. The remote-script path above, the reconnect after the holder has exited, and large transfers on their own connections (their files, their count in 30 seconds and their speed with 30 ms added) are tested against a local OpenSSH server; a connection that drops in the middle of a step is still tested only against a stand-in plink.
+
+## Retries and records
+
+A connection can drop while a step runs on the host. The host goes on running the cut-off script until it next writes to the closed connection, and the retry then finds whatever that left. So:
+
+- `Invoke-DeployBundle` holds a lock for its whole run (`flock` on `~/.shared-deploy/<key>.lock`, named for the archive's path): a retry, or a second deploy of the same archive, waits up to 30 minutes for the earlier run to end before it reads what is done. Each step runs in a subshell of its own, without the lock, so nothing a step starts holds it, and a variable, a trap or an `exit` in one step stays in that step.
+- A step the drop cut off runs again from its start, and each flow function's step carries on from what its cut-off attempt left:
+
+| Step | Its record | What a retry does |
+| --- | --- | --- |
+| `Install-ServiceBinary` | `/var/lib/shared-deploy/<first ServiceName>.service`, only root's: the binary, the units, the services it enabled, the snapshot | puts back what the attempt changed and keeps the snapshot it took, the database before the deploy; then installs again |
+| `Install-HostConfig` | `/var/lib/shared-deploy/<Name>` | puts back what the attempt changed, then installs again |
+| `Install-BackupTimer` | `/var/lib/shared-deploy/<Name>-backup.timer`, with a lock of its own | puts back what any cut-off run installed, this deploy's or an earlier one's, then installs again and runs the job once |
+| `Switch-RemoteDirectory`, `Publish-PluginRepository` | `~/.shared-deploy/swap-<key>` of the SSH user: how far the swap got, and the files it changed | carries on from `<live>.new` once the folder was staged, or after the swap once it happened; or finishes a rollback that was under way, and fails as that attempt did |
+| `Switch-RemoteItemSet` | `~/.shared-deploy/items-<key>` of the SSH user: how far the swap got, and the items it added, which a rollback removes | before the swap, starts again from the upload, which keeps the items; once the renames began, finishes them and runs `-AfterSwap` again; or finishes a rollback that was under way, and fails as that attempt did |
+| `Backup-RemoteDatabase` | the snapshot's name, fixed when the block is made | keeps the snapshot the attempt took, rather than taking one of a database the attempt may have migrated |
+| a vhost | `<file>.rollback` | puts back what the attempt changed, then installs again |
+
+Each change is written to its record before it is made. The same record is what a failure inside the step puts back, and what the step's `Restore-` function reads after a failed smoke check; `-NoBackup` removes it once the step succeeds. A previous copy kept for a rollback is in that record's folder, never beside the live file, where a link the folder's owner planted could turn root's copy into a write somewhere else. `<Binary>.old` stays beside the binary, and a link there is refused.
 
 ## Importing it
 
@@ -105,19 +126,19 @@ Settings, tools and the connection:
 
 Remote commands:
 
-- `Invoke-RemoteWithRetry`: runs a command, prints its output indented, returns `$true` or `$false`.
+- `Invoke-RemoteWithRetry`: runs a command, prints its output indented, returns `$true` or `$false`. Only a dropped connection is retried, never a command that ran and failed, so a command given to it should be safe to run twice.
 - `Invoke-Remote`: runs a command and returns its output lines; throws on failure.
 - `Invoke-RemoteStep`: runs several self-contained blocks (the `Restore-` functions' `-AsScript`) in one call; throws on failure.
 - `Format-RemoteScript`: fills `__NAME__` and `{{NAME}}` placeholders literally.
-- `Expand-DeployTemplate`: fills a template file the deploy ships (a cron file, a unit, a vhost) the same way, drops its CRs, refuses it while a placeholder is left unfilled, and returns the filled copy's path for `Compress-DeployArchive`.
+- `Expand-DeployTemplate`: fills a template file the deploy ships (a cron file, a unit, a vhost) the same way, drops its CRs, refuses it while a placeholder is left unfilled, and returns the filled copy's path for `Compress-DeployArchive`: a path of its own for each filled text, in a temp folder removed when PowerShell exits.
 
 Transfers:
 
-- `Compress-DeployArchive`: packs everything a deploy needs into one ustar `.tar.gz`, from wherever each piece lives, and returns its path, file count and SHA-256.
-- `Invoke-Upload`: streams the archive to the host with an elapsed-time bar and a 15-minute limit, on a connection of its own from 1 MB; returns `Ok`, `Err` and `Elapsed`.
-- `Send-File`: single files, for the rare case outside the archive; one of 1 MB or more on a connection of its own.
+- `Compress-DeployArchive`: packs everything a deploy needs into one ustar `.tar.gz`, from wherever each piece lives, its names in UTF-8, and returns its path, file count (counted from what it packed) and SHA-256.
+- `Invoke-Upload`: streams the archive to the host under umask 077, with an elapsed-time bar and a 15-minute limit, on a connection of its own from 1 MB; returns `Ok`, `Err` and `Elapsed`.
+- `Send-File`: single files, for the rare case outside the archive, under umask 077 (a new file is 0600; one already there keeps its owner and mode); one of 1 MB or more on a connection of its own.
 - `Get-File`: downloads a file and checks it against the host's SHA-256; one of 1 MB or more on a connection of its own.
-- `Send-FileVerified`: one file beside its place, checked on the host, then renamed in.
+- `Send-FileVerified`: one file beside its place, checked on the host, given the live file's mode and owner, then renamed in, so a 0600 env file stays 0600 and its owner's.
 
 Builds and checks before a deploy:
 
@@ -133,32 +154,32 @@ Builds and checks before a deploy:
 
 The remote run:
 
-- `Invoke-DeployBundle`: unpacks the uploaded archive, checks its SHA-256 and file count, then runs each step; resumes after a dropped connection.
+- `Invoke-DeployBundle`: unpacks the uploaded archive, checks its SHA-256 and file count, then runs each step in a subshell of its own, all under one lock per deploy; resumes after a dropped connection ([Retries and records](#retries-and-records)).
 
 Service binaries:
 
-- `Install-ServiceBinary`: for one service or a set: checks first (the binary and units are in the upload, the health URL can be built, the vhost goes in as [The vhost](#the-vhost) says), then stops them, keeps `<binary>.old`, snapshots the database with `sqlite3 .backup` as the database file's own user, 0600, checked and compressed with gzip before anything is installed (newest three kept), installs the units that differ (compared with `cmp`) and the binary, restarts, checks (every service active, or `-HealthUrl` answers, with parts read from the env file), and rolls everything back together on failure.
-- `Restore-ServiceBinary`: puts the previous binary, units, vhost (with the sites it replaced) and optionally the newest database snapshot back after a failed smoke check.
+- `Install-ServiceBinary`: for one service or a set: checks first (the binary and units are in the upload, the binary and `<binary>.old` are not links, `-Owner` exists, the health URL can be built, the vhost goes in as [The vhost](#the-vhost) says), then stops them, snapshots the database with `sqlite3 .backup` as the database file's own user, 0600, named by the host's clock, checked and compressed with gzip before anything is installed (newest three kept), installs the units that differ (compared with `cmp`, made LF-only, their previous copies in `/var/lib/shared-deploy/<service>.service`, which only root can read), keeps `<binary>.old` and installs the binary, restarts, checks (every service active, or `-HealthUrl` answers within its time, with parts read from the env file), and on any failure after the stop puts the binary, units, enabled services and vhost back together and starts the services on them.
+- `Restore-ServiceBinary`: puts back what the last deploy's record lists (the binary, units and vhost, with the sites it replaced) and optionally the newest database snapshot, as the database's own user, after a failed smoke check.
 
 Folder swaps:
 
-- `Switch-RemoteDirectory`: swaps a folder from the upload into place by renames, keeping `<live>.old`, with hooks before and after the swap and `-OnRestore` once a failure after it has put the old folder back; with `-Vhost`, the vhost goes in with it, named after `-ServerName` for a site served from the folder or `-ServiceName` for a service whose code is the folder.
-- `Restore-RemoteDirectory`: puts `<live>.old` back, with `-ServerName` or `-ServiceName` the vhost, then runs `-OnRestore`.
+- `Switch-RemoteDirectory`: swaps a folder from the upload into place by renames, keeping `<live>.old`, with hooks before and after the swap and `-OnRestore` once a failure after it has put the old folder back; each `-File` goes in where it differs, its previous copy kept in the SSH user's `~/.shared-deploy/swap-<key>`, never beside it; with `-Vhost`, the vhost goes in with it, named after `-ServerName` for a site served from the folder or `-ServiceName` for a service whose code is the folder.
+- `Restore-RemoteDirectory`: puts `<live>.old` back and the files the last swap changed, with `-ServerName` or `-ServiceName` the vhost, then runs `-OnRestore`.
 - `Switch-RemoteItemSet`: swaps several top-level entries of one folder (a PHP app's code) through a staging folder, and puts the old ones back if a later step fails; it takes `-Vhost` and `-ServerName` too.
-- `Restore-RemoteItemSet`: puts that backup back, and with `-ServerName` the vhost.
+- `Restore-RemoteItemSet`: puts that backup back, removes the items the deploy added, and with `-ServerName` puts the vhost back.
 
 Python environments:
 
-- `Install-PythonEnvironment`: returns the shell for `Switch-RemoteDirectory -BeforeSwap` that installs the exact Python the new folder's `.python-version` names (`uv python install` into `<app dir>/python`), builds the environment its hashed requirements pin in `<app dir>/venvs/<key>` (keyed by the Python and the requirements, reused while neither changes, given to `-Owner`, a completion marker written last), links it as the folder's `.venv`, compiles the folder's bytecode, and removes environments no folder links to (the new one, the live one and `<live>.old` keep theirs).
+- `Install-PythonEnvironment`: returns the shell for `Switch-RemoteDirectory -BeforeSwap` that installs the exact Python the new folder's `.python-version` names (`uv python install` into `<app dir>/python`), builds the environment its hashed requirements pin in `<app dir>/venvs/<key>` from wheels alone (`--no-build`; keyed by the Python and the requirements, reused while neither changes, a completion marker written, then given to `-Owner`), links it as the folder's `.venv`, compiles the folder's bytecode as `-Owner` (`runuser`), so root never runs a Python the service's user holds, and removes environments no folder links to (the new one, the live one and `<live>.old` keep theirs).
 
 Cron files and worker units:
 
-- `Install-HostConfig`: a site's cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back.
+- `Install-HostConfig`: a site's cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; a new timer, path or socket unit is enabled and started; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` by the clock (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back.
 - `Restore-HostConfig`: puts back what the last `Install-HostConfig` changed and restarts the workers, after a failed smoke check; run it after the code's own `Restore-`.
 
 Database snapshots:
 
-- `Backup-RemoteDatabase`: returns a shell block for a step's hook that snapshots a site's SQLite database to `Install-ServiceBinary -Database`'s standard, with the same shell underneath, for a PHP site's migrations. The path is given (`-Database`) or read from a shell variable at run time (`-DatabaseVariable`, such as one set from the host's `.env`). With `-Owner` everything it writes beside the database is written as that user through `runuser`, under `-Umask` if given. Afterwards `$snapshot`, `$snapshot_db` and `$snapshot_restore` (the exact command that puts it back) are set for the step's failure message; the returned string carries the same as `.Snapshot`, `.Database` and `.Restore` for the deploy script's own messages when the path is given.
+- `Backup-RemoteDatabase`: returns a shell block for a step's hook that snapshots a site's SQLite database to `Install-ServiceBinary -Database`'s standard, with the same shell underneath, for a PHP site's migrations. The path is given (`-Database`) or read from a shell variable at run time (`-DatabaseVariable`, such as one set from the host's `.env`). Everything it writes beside the database is written through `runuser` as `-Owner`, or else as the database file's own user, always under umask 077; that user must be able to write the snapshot's folder. A retry of the same deploy keeps the snapshot it already took. Afterwards `$snapshot`, `$snapshot_db` and `$snapshot_restore` (the exact command that puts it back) are set for the step's failure message; the returned string carries the same as `.Snapshot`, `.Database` and `.Restore` for the deploy script's own messages when the path is given.
 
 Plugins:
 
@@ -167,11 +188,11 @@ Plugins:
 
 Scheduled backup:
 
-- `Install-BackupTimer`: a daily systemd timer and its oneshot service, with the standard hardening. It renders the units and the shared job, installs them only where they differ from the live copies (`cmp`), runs the service once to check them, and puts the previous copies back if that run fails. The shared job writes a `VACUUM INTO` copy of the live database, checks it with `PRAGMA integrity_check`, compresses it with gzip and checks that (`gzip -t`), names it `<prefix>YYYY-MM-DD<suffix>.gz` (UTC) and keeps 28 days, leaving every other file in its folder alone. `-Folder` backs up a folder instead, as a `.tar.gz` checked with `gzip -t` and a full `tar` listing, into a `-Directory` outside it, with the same names and retention, the service reading the folder and writing only there; `-Exclude` leaves out what needn't be kept, such as a cache. `-Command` runs a project's own job instead (`myapp backup`, say). A project with a database and a folder installs two timers under two names. Call it after the smoke check.
+- `Install-BackupTimer`: a daily systemd timer and its oneshot service, with the standard hardening. It checks the folder the job writes first (never a link; one already there must be the job's user's alone, 0700, or the deploy stops, since nothing chowns it), renders the units and the shared job, installs them only where they differ from the live copies (`cmp`), their previous copies in `/var/lib/shared-deploy/<name>-backup.timer`, runs the service once to check them, and puts the previous copies back if that run fails; a first run cut off is run again by the next deploy. The shared job writes a `VACUUM INTO` copy of the live database, checks it with `PRAGMA integrity_check`, compresses it with gzip and checks that (`gzip -t`), names it `<prefix>YYYY-MM-DD<suffix>.gz` (UTC) and keeps 28 days, leaving every other file in its folder alone. `-Folder` backs up a folder instead, as a `.tar.gz` checked with `gzip -t` and a full `tar` listing, into a `-Directory` outside it, with the same names and retention, the service reading the folder and writing only there; `-Exclude` leaves out what needn't be kept, such as a cache. `-Command` runs a project's own job instead (`myapp backup`, say). A project with a database and a folder installs two timers under two names. Call it after the smoke check.
 
 Development copies:
 
-- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, a checked download, three timestamped local copies kept, the host's copy removed; warns and skips if the local database is in use. The host's copy lives only for the pull, so it is not compressed. `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
+- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, gzipped for the download, decompressed and checked against the snapshot's SHA-256, three timestamped local copies kept, the host's copies removed; warns and skips if the local database is in use. `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
 - `Copy-LiveFolder`: the same for a folder: a fresh `.tar.gz` made on the host (as `-Owner`, through `runuser`) into the SSH user's `~/.shared-deploy` and checked with `gzip -t`, a checked download kept as `<folder>-<time>.tar.gz` in a local folder, the newest three kept, the host's copy removed. The archive is kept, not unpacked.
 - `Sync-LiveFolder`: for a folder too large to archive on the host, a copy of it in a local folder, brought up to date: only the files that are new or changed (by size and modification time) are fetched, in batches streamed as tar straight from the host, with nothing written there but each batch's list of names, and each file checked against the host's SHA-256 before it takes its place. A local file the host no longer has stays unless `-Delete` is passed; `-Exclude` reads as `Install-BackupTimer`'s does.
 
@@ -181,7 +202,7 @@ Service memory:
 
 Smoke check:
 
-- `Invoke-SmokeCheck`: fetches each URL from this machine, checks its status (200 unless given) and optional text or version, tries each up to `-Attempts` times; on a failure runs `-Rollback` and throws. It needs `-Rollback`, or `-NoRollback` for a deploy with nothing to undo. Every request carries a fresh `?deploy=<id>-<attempt>` token, so no cached copy can answer it; a check with `CacheBust = $false` goes out as written. `-SiteUrl` with `-Version` checks that `/healthz` reports that version (its JSON's `version` field, or the version as a whole word), and with `-EntryScript` that `/` names this build's entry script.
+- `Invoke-SmokeCheck`: fetches each URL from this machine, checks its status (200 unless given) and optional text or version, tries each up to `-Attempts` times; on a failure runs `-Rollback` and throws. A redirect is never followed: a URL that redirects answers its 3xx, so a check names the address that answers, or expects the redirect. It needs `-Rollback`, or `-NoRollback` for a deploy with nothing to undo. Every request carries a fresh `?deploy=<id>-<attempt>` token, so no cached copy can answer it; a check with `CacheBust = $false` goes out as written. `-SiteUrl` with `-Version` checks that `/healthz` reports that version (its JSON's `version` field, or the version as a whole word), and with `-EntryScript` that `/` names this build's entry script.
 
 ## Backups on the host
 
@@ -189,7 +210,7 @@ Every backup the module keeps on the host is compressed with gzip. A database's 
 
 | What | Name | Kept |
 | --- | --- | --- |
-| `Install-ServiceBinary -Database`'s snapshot, taken after the stop | `<SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz` (UTC) | the newest three |
+| `Install-ServiceBinary -Database`'s snapshot, taken after the stop and named by the host's clock | `<SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz` (UTC) | the newest three |
 | `Backup-RemoteDatabase`'s snapshot, taken where the step puts it (before the migrations) | `<SnapshotPrefix><yyyyMMdd-HHmmss><SnapshotSuffix>.gz` (UTC), such as `.backups/example-<yyyyMMdd-HHmmss>.db.gz` | the newest `-Keep` (three) |
 | `Install-BackupTimer`'s shared job, daily | `<Prefix>YYYY-MM-DD<Suffix>.gz` | 28 days |
 | `Install-BackupTimer -Folder`'s job, daily, checked with `gzip -t` and a full `tar` listing in place of the integrity check | `<Prefix>YYYY-MM-DD<Suffix>.gz`, such as `example-media-2026-01-31.tar.gz` (`<Suffix>` is `.tar` unless given) | 28 days, or `-Keep` |
@@ -344,7 +365,7 @@ try {
 
     Write-Step "Checking $($settings.SiteUrl)..."
     Invoke-SmokeCheck -Url $settings.SiteUrl -Attempts 3 -Rollback {
-        Restore-RemoteDirectory -Live $live -File "$webRoot/.htaccess"
+        Restore-RemoteDirectory -Live $live
     }
 } finally {
     Close-DeployConnection
@@ -462,7 +483,7 @@ Switch-RemoteItemSet -Archive 'example-deploy.tgz' -Sha256 $archive.Sha256 -Expe
 A site whose database belongs to `www-data`: the snapshot made as `www-data` under umask 077 before the swap, `<Database>.pre-<time>.gz` with three kept, and the same restore command in the deploy script's own message:
 
 ```powershell
-$snapshot = Backup-RemoteDatabase -Database '/var/lib/example/db/example.db' -Owner 'www-data' -Umask '077'
+$snapshot = Backup-RemoteDatabase -Database '/var/lib/example/db/example.db' -Owner 'www-data'
 $afterSwap = @'
 if ! runuser -u www-data -- php vendor/bin/phinx migrate; then
   echo "The migrations failed. To put the database back, with the site's writes stopped: $snapshot_restore" >&2

@@ -6,25 +6,29 @@
 
 | Import | What it is |
 | --- | --- |
-| `@jwill89/lint-web` | ESLint for Vue 3 + TypeScript: Vue's recommended rules, typescript-eslint's `strictTypeChecked`, vuejs-accessibility's recommended rules, the curated rules below, test-file relaxations and the specs' wait rule, and Prettier's conflict list last. |
-| `@jwill89/lint-web` named `vueConventions` | The Vue style-guide rules six front ends already state: `<script setup lang="ts">` only, typed refs, macros in order, buttons with a type, no inline styles, no unregistered components. |
+| `@jwill89/lint-web` | ESLint for Vue 3 + TypeScript: Vue's recommended rules, typescript-eslint's `strictTypeChecked`, vuejs-accessibility's recommended rules, the curated rules below, the Vue conventions (`vueConventions`), test-file relaxations and the specs' wait rule, and `eslint-config-prettier` last. |
+| `@jwill89/lint-web` named `vueConventions` | The Vue style-guide rules the default export already includes: `<script setup lang="ts">` only, typed refs, macros in order, buttons with a type, no inline styles, no unregistered components. A config that still lists it after the base loads to the same effect. |
 | `@jwill89/lint-web` named `tsStylistic` | typescript-eslint's `stylisticTypeChecked` rules, with `prefer-nullish-coalescing` leaving strings and booleans to `\|\|`. |
 | `@jwill89/lint-web` named `defineConfigWithVueTs`, `vueTsConfigs` | Re-exported from this package's install, for a project that needs more of them (see "One copy of each plugin"). |
-| `@jwill89/lint-web/react` | ESLint for React + TypeScript: the same curated rules on `strictTypeChecked`, React's hooks rules, and JSX accessibility from `eslint-plugin-jsx-a11y-x` (rules named `jsx-a11y-x/…`). |
+| `@jwill89/lint-web/react` | ESLint for React + TypeScript: the same curated rules on `strictTypeChecked`, React's hooks rules (`exhaustive-deps` at error), and JSX accessibility from `eslint-plugin-jsx-a11y-x` (rules named `jsx-a11y-x/…`). |
 | `@jwill89/lint-web/js` | ESLint for plain JavaScript, a static site's own scripts with no Vue, React or TypeScript: ESLint's recommended rules and the curated rules that apply to JavaScript, with browser globals, and Node's for the config files at the root. |
 | `@jwill89/lint-web/js` named `tseslint` | typescript-eslint, re-exported from this package's install, for a plain-JavaScript site whose `jsconfig.json` or `tsconfig.json` sets `checkJs` and that adds the type-checked rules. |
 | `@jwill89/lint-web/prettier` | `semi: false`, `singleQuote: true`, `printWidth: 100`, `trailingComma: 'all'`, with type declarations for a `prettier.config.ts`. |
 | `@jwill89/lint-web/stylelint` | `stylelint-config-standard` and `stylelint-config-recommended-vue`, BEM-style kebab-case classes, kebab-case custom properties, grouped tokens. Named export `paletteRules(message)` adds the palette rule. |
-| `@jwill89/lint-web/stylelint/tailwind` | Tailwind 4's at-rules and its `--color-*: initial` custom properties, layered on the above. |
-| `@jwill89/lint-web/tsconfig.app.json` | `@vue/tsconfig`'s DOM base with unused locals and parameters and switch fallthrough checked. |
-| `@jwill89/lint-web/tsconfig.node.json` | The Node-side files: Vite, Vitest and Playwright configs. |
+| `@jwill89/lint-web/stylelint/tailwind` | Tailwind 4's at-rules, with their preludes unchecked (`@apply p-4`), its functions in a value (`--alpha()`, `--spacing()`, `theme(--spacing-4)`), and its `--color-*: initial` custom properties, layered on the above. Tailwind 3's dotted `theme(colors.gray.200)` still fails `value-no-invalid`: Tailwind 4 reads the theme as custom properties, `var(--color-gray-200)`. |
+| `@jwill89/lint-web/tsconfig.app.json` | `@vue/tsconfig`'s DOM base with unused locals and parameters, switch fallthrough and unchecked indexes (`noUncheckedIndexedAccess`) checked. |
+| `@jwill89/lint-web/tsconfig.node.json` | The Node-side files (Vite, Vitest and Playwright configs): `@vue/tsconfig`'s base on ES2023 with Node's types, and the same checks as the app's. |
 | `@jwill89/lint-web/tsconfig.vitest.json` | What the Vitest specs add to the app's config: Node's and Vite's types, and an empty `exclude` so the specs the app config leaves out are taken in. A project's `tsconfig.vitest.json` extends the app's config and then this. |
 
-The curated rules: `prefer-const`, `no-param-reassign`, `eqeqeq` (smart), `curly` (all), `object-shorthand`, `no-console` (warn and error allowed), `consistent-type-imports`, `no-unused-vars` (a leading `_` opts out), `naming-convention` (PascalCase for types and enum members only, so API types stay as each API's JSON has them: camelCase by the standards, snake_case in older APIs until they move), `restrict-template-expressions` (numbers and booleans allowed), `no-confusing-void-expression` (arrow shorthand allowed), and `label-has-for` satisfied by nesting or by `for`/`id`.
+Each ESLint export has type declarations, as `/prettier` does, so a type-checked `eslint.config.ts` imports it without TS7016.
 
-In the specs (`*.spec.ts`, `*.test.ts` and anything under `__tests__/`), both the Vue and the React config refuse `vi.waitFor` and `vi.waitUntil` called without a timeout, through `no-restricted-syntax` (`eslint-specs.js`): their own 1 s fails on a busy CI runner. Wait with `soon()` from `shared/test/web/wait.js`, or pass a timeout. A project that sets `no-restricted-syntax` for its specs replaces the rule, so it puts the shared entry first in its own, from `specWaitRules`, a named export of both configs: `'no-restricted-syntax': [...specWaitRules['no-restricted-syntax'], { selector: '…', message: '…' }]`.
+The curated rules: `prefer-const`, `no-param-reassign`, `eqeqeq` (smart), `curly` (all), `object-shorthand`, `no-console` (`console.warn` and `console.error` allowed), `consistent-type-imports`, `no-unused-vars` (a leading `_` opts out), `naming-convention` (PascalCase for types and enum members only, so API types stay as each API's JSON has them), `restrict-template-expressions` (numbers and booleans allowed), `no-confusing-void-expression` (arrow shorthand allowed), and `label-has-for` satisfied by nesting or by `for`/`id`. The Vue config adds `vue/no-v-html`. Every rule the configs set is an error, so none passes a build as a warning; the rules a plugin's own set leaves at warn are left as the plugin has them.
 
-`curly` comes back on after Prettier's conflict list. In the old eslint-config, Prettier's list was last and switched it off, so it never ran; expect new findings when a project moves over (`eslint --fix` adds the braces).
+No rule reports formatting. Each config ends with `eslint-config-prettier`, which turns off every rule Prettier's output could break, and none runs a Prettier plugin: `prettier --check` is the format check.
+
+In the specs (anything under `__tests__/`, and any `*.spec.ts` or `*.test.ts`), both the Vue and the React config refuse `vi.waitFor` and `vi.waitUntil` called without a timeout, through `no-restricted-syntax` (`eslint-specs.js`): their own 1 s fails on a busy CI runner. Wait with `soon()` from `shared/test/web/wait.js`, or pass a timeout. A project that sets `no-restricted-syntax` for its specs replaces the rule, so it puts the shared entry first in its own, from `specWaitRules`, a named export of both configs: `'no-restricted-syntax': [...specWaitRules['no-restricted-syntax'], { selector: '…', message: '…' }]`.
+
+`curly` comes back on after `eslint-config-prettier`. In the old eslint-config, Prettier's list was last and switched it off, so it never ran; expect new findings when a project moves over (`eslint --fix` adds the braces).
 
 ## Use it in a project
 
@@ -56,12 +60,11 @@ The project holds shared-tooling as a submodule at `shared/`, so from a front en
 
    ```ts
    // eslint.config.ts
-   import shared, { vueConventions, tsStylistic } from '@jwill89/lint-web'
+   import shared, { tsStylistic } from '@jwill89/lint-web'
 
    export default [
      { ignores: ['dist/**', 'coverage/**', 'src/types/api.generated.ts'] },
      ...shared,
-     vueConventions,
      tsStylistic,
      // the project's own rules
    ]
@@ -88,7 +91,17 @@ The project holds shared-tooling as a submodule at `shared/`, so from a front en
    export default {
      extends: ['@jwill89/lint-web/stylelint'],
      rules: paletteRules('Use a tokens.css color: var(--x), or color-mix(in srgb, var(--x) N%, transparent) for a tint'),
-     overrides: [{ files: ['src/assets/tokens.css'], rules: { 'color-no-hex': null } }],
+     // The token file defines the colors, so all three palette rules are off there.
+     overrides: [
+       {
+         files: ['src/assets/tokens.css'],
+         rules: {
+           'color-no-hex': null,
+           'color-named': null,
+           'declaration-property-value-disallowed-list': null,
+         },
+       },
+     ],
    }
    ```
 
@@ -105,7 +118,7 @@ The project holds shared-tooling as a submodule at `shared/`, so from a front en
    }
    ```
 
-   `task shared:update` writes it where it is missing, or adds the base to an `extends` that lacks it (`task shared:web:specs -- --fix` does the same at any time). An app with one `tsconfig.json` and its specs beside the code extends that file instead, and leaves the specs out of it; the base file's header shows both files.
+   `task shared:update` writes it where it is missing, or adds the base to an `extends` that lacks it (`task shared:web:specs -- --fix` does the same at any time). An app with one `tsconfig.json` extends that file instead, and leaves the specs out of it; the base file's header shows both files.
 
    A static site with no Vue, React or TypeScript takes the plain-JavaScript config and Prettier's (the `prettier.config.js` above):
 
@@ -135,11 +148,15 @@ The project holds shared-tooling as a submodule at `shared/`, so from a front en
    ]
    ```
 
-4. Remove what the package now supplies from the project's own `devDependencies`: `eslint-plugin-vue`, `eslint-plugin-vuejs-accessibility`, `@vue/eslint-config-typescript`, `@vue/eslint-config-prettier`, `stylelint-config-standard`, `stylelint-config-recommended-vue`, `postcss-html`, `@vue/tsconfig`, and the old `@jwill89/eslint-config`.
+4. Remove what the package now supplies from the project's own `devDependencies`: `eslint-plugin-vue`, `eslint-plugin-vuejs-accessibility`, `@vue/eslint-config-typescript`, `stylelint-config-standard`, `stylelint-config-recommended-vue`, `postcss-html`, `@vue/tsconfig`, and the old `@jwill89/eslint-config`. Remove `@vue/eslint-config-prettier` and `eslint-plugin-prettier` too: no config runs Prettier inside ESLint, since Prettier's own check is the format check.
 
 ## One copy of each plugin
 
 ESLint refuses two different copies of a plugin under one name. This package registers every plugin it uses, so a project imports them from here rather than installing its own: `defineConfigWithVueTs` and `vueTsConfigs` are re-exported for that. A project-specific plugin the package doesn't use is fine to install directly.
+
+## Changing a config
+
+`task presets` (`scripts/test-presets.mjs`) loads every config, then lints `fixtures/` with each and fails unless each reports exactly the findings it lists, every one an error. So a rule that goes missing, is misspelled or drops to a warning fails there, and a change to a rule changes that list, or a fixture, in the same change. It also type-checks `fixtures/types/eslint.config.ts`, which imports every export through the type declarations, and fails when a file the package exports or imports is missing from `files`.
 
 ## Updating
 

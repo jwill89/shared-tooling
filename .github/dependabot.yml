@@ -1,6 +1,6 @@
 # Weekly updates for what shared-tooling pins for every project: the GitHub Actions its
-# reusable workflows use, lint/web's and test/a11y's npm packages, and lint/go's Go
-# modules. Projects can't update these themselves, since they reach them through the
+# reusable workflows use, lint/web's and test/a11y's npm packages, lint/go's and the
+# runners' scaler's Go modules, and the runners' base images. Projects can't update these themselves, since they reach them through the
 # shared/ submodule; a merged update reaches them with the next release (`task release`,
 # then `task shared:update` in each). Minors and patches come grouped, one pull request
 # per ecosystem; majors one by one.
@@ -12,8 +12,11 @@
 # in lint/web/package.json with them.
 version: 2
 updates:
+  # The workflows, and the composite action web.yml and e2e.yml share.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/node-install
     schedule:
       interval: weekly
       day: monday
@@ -35,10 +38,28 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: gomod
-    directory: /lint/go
+    directories:
+      - /lint/go
+      - /runner/scaler
     schedule:
       interval: weekly
       day: monday
     groups:
       go:
+        patterns: ['*']
+
+  # The runners' images: the scaler's Go build image, and the job image's Ubuntu, which
+  # stays on the release GitHub's ubuntu-24.04 runs, as the workflows' runs-on lines do,
+  # and takes its fixes at each rebuild (docker build --pull).
+  - package-ecosystem: docker
+    directories:
+      - /runner
+      - /runner/scaler
+    schedule:
+      interval: weekly
+      day: monday
+    ignore:
+      - dependency-name: ubuntu
+    groups:
+      docker:
         patterns: ['*']

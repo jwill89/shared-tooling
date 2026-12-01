@@ -2,7 +2,7 @@
 
 What a comment is for, and how each language writes its doc comments. A comment is read by the next person to change the code, so it says what they can't see in the code itself.
 
-Each rule ends with how it is checked. The rest of the style for each language is in [code-style.md](code-style.md); [README.md](README.md) indexes the guide. A comment is in American English, as everything a repo holds is ([docs-and-agents.md](docs-and-agents.md#working-in-a-repo)).
+Each rule ends with how it is checked. The rest of the style for each language is in [code-style.md](code-style.md); [README.md](README.md) indexes the guide. A comment is in American English, as everything a repo holds is ([docs-and-agents.md](docs-and-agents.md#working-in-a-repo)), and one that turns a check off gives its reason ([code-style.md](code-style.md#configs-and-formatting)).
 
 ## What a comment says
 
@@ -29,7 +29,7 @@ Each rule ends with how it is checked. The rest of the style for each language i
 - Other declarations are linked as `[Name]` or `[pkg.Name]`; lists, headings and code blocks use the doc-comment syntax, so `go doc` and pkg.go.dev render them. [review]
 - A deprecated name has a paragraph beginning `Deprecated:`, saying what to use instead. [review]
 - An exported name gets a doc comment only when the name doesn't already say it. [review]
-- A directive (`//nolint:linter // why`, `//go:embed`) is not a doc comment; a `//nolint` always carries its reason. [review]
+- A directive (`//nolint:linter // why`, `//go:embed`) is not a doc comment. [review]
 
 ## TypeScript and Vue
 
@@ -37,7 +37,6 @@ Each rule ends with how it is checked. The rest of the style for each language i
 - Tags carry no types, which TypeScript already has: `@param name - what it is`, `@returns`, `@throws`, `@example`, `@deprecated` (saying what to use instead), and `{@link Name}` for another declaration. [review]
 - A component documents each prop and emitted event with a `/** */` comment on its member in the `defineProps` and `defineEmits` types, and says what the component is for in a comment at the top of `<script setup>`. [review]
 - A template comment (`<!-- -->`) follows the same rules; Vue drops it from production builds, so it costs nothing to keep. [review]
-- A comment that silences a check (`// eslint-disable-next-line rule -- why`, `// @ts-expect-error why`) always carries its reason. [review]
 
 ## PHP
 

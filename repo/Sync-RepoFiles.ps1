@@ -51,7 +51,7 @@ $files = [ordered]@{
 }
 
 if (-not $Path) {
-    $Path = Invoke-Utf8Output { git -C $PSScriptRoot rev-parse --show-superproject-working-tree }
+    $Path = Get-GitOutput -Path $PSScriptRoot -Argument 'rev-parse', '--show-superproject-working-tree'
     if (-not $Path) {
         throw 'Not inside a submodule; pass -Path with the repo to sync.'
     }
@@ -81,7 +81,7 @@ foreach ($entry in $files.GetEnumerator()) {
         $wanted += "`n"
     }
 
-    if ($current -eq $wanted) {
+    if ($current -ceq $wanted) {
         Write-Host "$($entry.Value) is current"
     } elseif ($Check) {
         Write-Warning "$target differs from shared-tooling/repo/$($entry.Key); run Sync-RepoFiles.ps1 and commit the result."

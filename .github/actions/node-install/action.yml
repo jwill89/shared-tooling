@@ -1,0 +1,132 @@
+name: Node install
+description: >-
+  The front end's install web.yml and e2e.yml share, from the shared-tooling submodule:
+  Node at the version file's version, node_modules from GitHub's cache while nothing it was
+  built from has changed, and otherwise npm ci (from the Font Awesome Pro registry when
+  asked), with the packages' install scripts run once the registry's token is gone. The
+  job sets CI_TOOLS, as every shared workflow's job does.
+
+# A step of a workflow in shared-tooling, after the checkout:
+#
+#   - uses: ./shared/.github/actions/node-install
+#     with:
+#       dir: web
+#       fontawesome: ${{ inputs.fontawesome }}
+#       fontawesome-token: ${{ secrets.FONTAWESOME_TOKEN }}
+
+inputs:
+  dir:
+    description: The front end's folder.
+    default: web
+  node-version-file:
+    description: The Node version file. Defaults to <dir>/.nvmrc.
+    default: ''
+  fontawesome:
+    description: Install from the Font Awesome Pro registry, with fontawesome-token ('true' or 'false').
+    default: 'false'
+  fontawesome-token:
+    description: The Font Awesome package token.
+    default: ''
+  shared-path:
+    description: Where shared-tooling is checked out, relative to the repo.
+    default: shared
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: ${{ inputs.node-version-file || format('{0}/.nvmrc', inputs.dir) }}
+
+    # Every Font Awesome download counts against the account's monthly bandwidth, so a
+    # package is fetched from the registry once, not once per run. node_modules comes back
+    # whole while nothing it was built from has changed: the lockfile, the Node version,
+    # and the shared packages, which are copied in at install (install-links). When
+    # something has changed (a bumped package, a shared-tooling release, a Dependabot
+    # branch), npm's download cache comes back from the newest earlier run, this branch's
+    # or the default branch's, and `npm ci --prefer-offline` fetches only what it lacks.
+    #
+    # A pull request from another repo restores neither with fontawesome: both hold the Pro
+    # packages, which its code may not read. It gets no token either, so its install fails.
+    - name: Cache keys
+      id: keys
+      shell: bash
+      env:
+        MODULES: node-modules-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir), inputs.node-version-file || format('{0}/.nvmrc', inputs.dir), format('{0}/lint/web/*.js', inputs.shared-path), format('{0}/lint/web/*.json', inputs.shared-path), format('{0}/test/a11y/*.js', inputs.shared-path), format('{0}/test/a11y/*.json', inputs.shared-path)) }}
+        DOWNLOADS: npm-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir)) }}
+        RESTORE: ${{ inputs.fontawesome != 'true' || !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
+      run: |
+        {
+          echo "modules=$MODULES"
+          echo "downloads=$DOWNLOADS"
+          echo "restore=$RESTORE"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore dependencies
+      id: deps
+      if: steps.keys.outputs.restore == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.dir }}/node_modules
+        key: ${{ steps.keys.outputs.modules }}
+
+    # A self-hosted runner keeps npm's download cache itself (runner/README.md), so it
+    # never travels to GitHub's; node_modules does, since a run's later jobs restore it.
+    - name: Restore the npm cache
+      id: npm-cache
+      if: runner.environment == 'github-hosted' && steps.keys.outputs.restore == 'true' && steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.npm
+        key: ${{ steps.keys.outputs.downloads }}
+        restore-keys: npm-${{ runner.os }}-
+
+    - name: Font Awesome registry
+      if: inputs.fontawesome == 'true' && steps.deps.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        FONTAWESOME_TOKEN: ${{ inputs.fontawesome-token }}
+      run: |
+        test -n "$FONTAWESOME_TOKEN" || { echo "::error::No Font Awesome token: pass the repo's FONTAWESOME_NPM_TOKEN secret as FONTAWESOME_TOKEN. A pull request from another repo gets no secrets."; exit 1; }
+        {
+          echo "@awesome.me:registry=https://npm.fontawesome.com/"
+          echo "@fortawesome:registry=https://npm.fontawesome.com/"
+          echo "//npm.fontawesome.com/:_authToken=${FONTAWESOME_TOKEN}"
+        } >> ~/.npmrc
+
+    # No package's code runs while the token can be read: the install scripts wait until
+    # it is gone.
+    - name: Install
+      if: steps.deps.outputs.cache-hit != 'true'
+      shell: pwsh
+      working-directory: ${{ inputs.dir }}
+      run: |
+        & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm ci' -Command 'npm ci --prefer-offline --ignore-scripts'
+
+    - name: Remove the registry token
+      if: always() && inputs.fontawesome == 'true'
+      shell: bash
+      run: rm -f ~/.npmrc
+
+    # Saved as soon as the downloads are done, so a step that fails later doesn't throw
+    # them away and send the next run back to the registry.
+    - name: Save the npm cache
+      if: runner.environment == 'github-hosted' && steps.deps.outputs.cache-hit != 'true' && steps.npm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.npm
+        key: ${{ steps.keys.outputs.downloads }}
+
+    - name: Install scripts
+      if: steps.deps.outputs.cache-hit != 'true'
+      shell: pwsh
+      working-directory: ${{ inputs.dir }}
+      run: |
+        & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm install scripts' -Command 'pwsh -NoProfile -File "$CI_TOOLS/Invoke-NpmInstallScript.ps1"'
+
+    - name: Save dependencies
+      if: steps.deps.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ inputs.dir }}/node_modules
+        key: ${{ steps.keys.outputs.modules }}

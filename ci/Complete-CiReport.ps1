@@ -20,11 +20,18 @@ The job's report folder: CI_REPORT_DIR, else ci-report in the runner's temp fold
 #>
 [CmdletBinding()]
 param(
-    [string]$ReportDirectory = $(if ($env:CI_REPORT_DIR) { $env:CI_REPORT_DIR } else { Join-Path $env:RUNNER_TEMP 'ci-report' })
+    [string]$ReportDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'CiReport.psm1') -Force
+if (-not $ReportDirectory) {
+    $ReportDirectory = Get-CiReportDirectory
+}
+if (-not $ReportDirectory) {
+    throw 'No report folder: give -ReportDirectory, or set CI_REPORT_DIR outside a runner.'
+}
 
 $null = New-Item -ItemType Directory -Force -Path $ReportDirectory
 $checks = @(Get-ChildItem -LiteralPath $ReportDirectory -Filter '*.json' -Recurse |
@@ -50,8 +57,7 @@ if (-not @($checks | Where-Object { -not $_.passed }).Count -and $env:GITHUB_STE
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $note -Encoding utf8NoBOM
 }
 
-$slug = ("$env:GITHUB_JOB".ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
-$name = "ci-report-$slug-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$name = "ci-report-$(ConvertTo-CiSlug -Text $env:GITHUB_JOB)-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 if ($env:GITHUB_OUTPUT) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "name=$name" -Encoding utf8NoBOM
 }

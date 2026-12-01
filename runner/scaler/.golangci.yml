@@ -24,6 +24,7 @@ linters:
     - nakedret
     - nilerr
     - noctx # every request and query can be canceled
+    - nolintlint # every nolint names its linter and says why
     - predeclared
     - revive
     - rowserrcheck
@@ -31,14 +32,18 @@ linters:
     - unparam
     - usestdlibvars
     - wastedassign
-    # Not contextcheck: work that outlives a request (a Discord post, a lookup) is handed
-    # a fresh context on purpose, and every one of those would need excusing.
+    # Not contextcheck: work that outlives a request (a post to an outside service, a
+    # lookup) is handed a fresh context on purpose, and every one of those would need
+    # excusing.
     # Not sqlclosecheck: rows are closed by hand where the close's error is kept.
   settings:
     gosec:
       excludes:
-        - G104 # unchecked errors are errcheck's, with its own exclusions above
+        - G104 # unchecked errors are errcheck's, with its own exclusions below
         - G118 # a goroutine given a fresh context does work that outlives its request
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     revive:
       # Its own default rules, less the two below.
       enable-default-rules: true

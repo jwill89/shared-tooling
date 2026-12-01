@@ -4,8 +4,8 @@ How a Vue front end builds its UI: the component kit first, bespoke components o
 
 ## What the shared ESLint enforces
 
-- `lint/web`'s base config and its `vueConventions` hold the Vue style guide: `<script setup lang="ts">` only, typed refs and template refs, macros in order, no required prop with a default, a `type` on every button, no static inline styles, no unregistered components, and no unused refs or needless binds and mustaches. [lint: eslint vueConventions]
-- Props, emits and `v-model` are typed, and a generic control emits the option's own value, never a plain string. [CI]
+- `lint/web`'s base config, which includes its `vueConventions`, holds the Vue style guide: `<script setup lang="ts">` only, typed refs and template refs, macros in order, no required prop with a default, a `type` on every button, no static inline styles, no unregistered components, and no unused refs or needless binds and mustaches. [lint: ESLint vueConventions]
+- Props, emits and `v-model` are typed, and a generic control emits the option's own value, never a plain string. [review]
 
 Template accessibility rules are in [accessibility.md](accessibility.md), and the rest of the code style in [code-style.md](code-style.md).
 
@@ -15,7 +15,7 @@ Template accessibility rules are in [accessibility.md](accessibility.md), and th
 - Once an app has adopted the kit, it uses the kit's component for every job one covers and drops its own copy. [review]
 - Until then, the app's own one component for each job fills that role. [review]
 - An app adopts the kit only after its shared-tooling rollout, and never in the same pass as a backend change, so its end-to-end suite checks one side at a time. [review]
-- Once an app has moved, its ESLint config refuses the old library's imports (`bulma`, `primevue`) with `no-restricted-imports`; see [packages.md](packages.md). [lint: eslint no-restricted-imports]
+- Once an app has moved, its own ESLint config refuses the old library's imports (`bulma`, `primevue`) with `no-restricted-imports`; `lint/web` can't, since an app that hasn't moved still imports them (see [packages.md](packages.md)). [review]
 - The app maps its palette onto the kit's semantic tokens in one file, so it keeps its own look. [review]
 - Icons reach kit components through slots, and the app keeps its own icon setup. [review]
 

@@ -6,8 +6,11 @@ Runs one CI check and records it for the run's report.
 .DESCRIPTION
 Runs the command in bash from the current folder, printing its output as it comes. Then
 it records the check in the job's report folder: its name, command, folder, result and
-time, and on a failure the problems its output names (CiReport.psm1's Get-CiFinding), its
-last lines and its whole output. A failure is also written to the job's summary, and each
+time, the values of the variables its command names that are on the list below, and on a
+failure the problems its output names (CiReport.psm1's Get-CiFinding), its last lines and
+its whole output. A URL's user and password are replaced by *** in what it prints and
+records (Hide-CiCredential), since the report goes up as an artifact that anyone who can
+read the repo can download. A failure is also written to the job's summary, and each
 problem it names (ten at most, the limit a step has) is marked on its line as an
 annotation; one the tool marked itself is left to the tool's mark. A failure that names no
 file is marked once, on the check.
@@ -28,6 +31,10 @@ the step sets in env: stays out of the command's text.
 .PARAMETER Group
 Fold the command's output into a group in the log.
 
+.PARAMETER Variable
+More variables whose values the report may hold, beside the ones the shared workflows set
+(the list in the script). Any other variable the command names is left out of it.
+
 .PARAMETER Shell
 The bash that runs the command.
 
@@ -47,15 +54,33 @@ param(
 
     [switch]$Group,
 
+    [string[]]$Variable = @(),
+
     [string]$Shell = 'bash',
 
-    [string]$ReportDirectory = $(if ($env:CI_REPORT_DIR) { $env:CI_REPORT_DIR } elseif ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP 'ci-report' } else { '' })
+    [string]$ReportDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot 'CiReport.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot '../repo/Utf8Output.psm1') -Force
+if (-not $PSBoundParameters.ContainsKey('ReportDirectory')) {
+    $ReportDirectory = Get-CiReportDirectory
+}
+
+# The variables the shared workflows hand their checks, whose values say what ran and hold
+# no secret. A value is recorded only for these and -Variable's.
+$shared = @(
+    'ACTIONLINT_VERSION', 'ANALYZER_VERSION', 'BEFORE', 'BUILD', 'CHANGELOGS', 'CI_TOOLS', 'COMMAND',
+    'COVERAGE_SCRIPT', 'COVERPKG', 'DALAMUD_SHA256', 'EXCLUDE', 'FLOOR', 'GITHUB_WORKSPACE', 'GOOS_VALUE',
+    'MODULE_DIR', 'MYPY_VERSION', 'PACKAGES', 'PROJECT', 'RACE', 'REQUIREMENTS', 'RUFF_VERSION', 'RUNNER_TEMP',
+    'SCRIPT', 'SETUP', 'SHARED', 'STRICT', 'TESTS', 'TEST_PROJECT', 'VENV', 'VERSION', 'VERSION_FILE'
+)
+$recorded = [System.Collections.Generic.HashSet[string]]::new()
+foreach ($listed in $shared + $Variable) {
+    $null = $recorded.Add($listed)
+}
 
 $directory = (Get-Location).Path
 $output = [System.Collections.Generic.List[string]]::new()
@@ -70,7 +95,7 @@ try {
     Invoke-Utf8Output -ArgumentList $Shell, $Command -ScriptBlock {
         param($Program, $Text)
         & $Program -o pipefail -c $Text 2>&1 | ForEach-Object {
-            $text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+            $text = Hide-CiCredential -Text $(if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ })
             Write-Host $text
             $output.Add($text)
         }
@@ -92,11 +117,7 @@ function Write-CheckRecord {
     $logs = Join-Path $ReportDirectory 'logs'
     $null = New-Item -ItemType Directory -Force -Path $checks, $logs
     $index = @(Get-ChildItem -LiteralPath $checks -Filter '*.json').Count + 1
-    $slug = ($Name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
-    if ($slug.Length -gt 40) {
-        $slug = $slug.Substring(0, 40).TrimEnd('-')
-    }
-    $stem = '{0:000}-{1}' -f $index, $slug
+    $stem = '{0:000}-{1}' -f $index, (ConvertTo-CiSlug -Text $Name -MaxLength 40)
 
     $root = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { (Invoke-Utf8Output { git rev-parse --show-toplevel 2>$null }) }
     if (-not $root) {
@@ -104,21 +125,22 @@ function Write-CheckRecord {
     }
     $relative = [IO.Path]::GetRelativePath($root, $directory) -replace '\\', '/'
     # The values of the environment variables the command names, so the report says what
-    # ran; one whose name suggests a secret is left out, since an artifact isn't masked.
+    # ran: only those on the list, since an artifact isn't masked and a project's own
+    # variable may hold anything.
     $variables = [ordered]@{}
     foreach ($match in [regex]::Matches($Command, '\$\{?(?<name>[A-Za-z_][A-Za-z0-9_]*)')) {
         $variable = $match.Groups['name'].Value
-        if ($variables.Contains($variable) -or $variable -match '(?i)token|secret|passw|key|auth|credential') {
+        if ($variables.Contains($variable) -or -not $recorded.Contains($variable)) {
             continue
         }
         $value = [Environment]::GetEnvironmentVariable($variable)
         if ($null -ne $value) {
-            $variables[$variable] = $value
+            $variables[$variable] = Hide-CiCredential -Text $value
         }
     }
     $check = [ordered]@{
         name      = $Name
-        command   = $Command
+        command   = Hide-CiCredential -Text $Command
         variables = $variables
         directory = $relative
         passed    = $code -eq 0

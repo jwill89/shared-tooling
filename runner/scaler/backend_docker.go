@@ -34,9 +34,25 @@ const (
 	// runnerUID is the job image's runner user, which owns a job's work folder.
 	runnerUID = 1001
 	// cacheMount is where every job container has the shared cache volume, which the job
-	// image's environment points Go, npm and Composer at.
+	// image's environment points Go, npm, Composer, NuGet and uv at.
 	cacheMount = "/ci-cache"
+
+	// jobNetwork is the bridge every job container without Docker access joins. Its
+	// containers can't reach each other (iccOption off), only the internet, so one job
+	// can't reach a server another job runs. A job with Docker access stays on Docker's
+	// default bridge, beside the containers it starts.
+	jobNetwork = "ci-jobs"
+	// iccOption is the bridge driver's setting for traffic between its containers.
+	iccOption = "com.docker.network.bridge.enable_icc"
+	// jobPidsLimit caps the processes and threads in one job's container, so a runaway
+	// job can't use up the distro's: far above what a build, its tests and Chrome use.
+	jobPidsLimit = 8192
 )
+
+// jobCapDrop are the capabilities of Docker's defaults that a job's container goes
+// without: raw sockets, with which it could forge traffic on the bridge, and making
+// device nodes. sudo keeps what it needs.
+var jobCapDrop = []string{"NET_RAW", "MKNOD"}
 
 // dockerBackend runs each runner in a fresh container of the job image. A repo listed in
 // DockerRepos gets the distro's Docker in its containers, and a work folder at the same
@@ -73,7 +89,34 @@ func newDockerBackend(ctx context.Context, config *Config, log *slog.Logger) (*d
 	if _, err := docker.Ping(ctx, client.PingOptions{}); err != nil {
 		return nil, fmt.Errorf("reach Docker: %w", err)
 	}
+	if err := ensureJobNetwork(ctx, docker); err != nil {
+		return nil, err
+	}
 	return b, nil
+}
+
+// ensureJobNetwork makes the jobs' network the first time, and checks that one already
+// there keeps its containers apart.
+func ensureJobNetwork(ctx context.Context, docker *client.Client) error {
+	found, err := docker.NetworkInspect(ctx, jobNetwork, client.NetworkInspectOptions{})
+	switch {
+	case err == nil:
+		if found.Network.Options[iccOption] != "false" {
+			return fmt.Errorf("the %s network lets its containers reach each other; remove it (docker network rm %s) and the scaler makes it again", jobNetwork, jobNetwork)
+		}
+		return nil
+	case !cerrdefs.IsNotFound(err):
+		return fmt.Errorf("look up the %s network: %w", jobNetwork, err)
+	}
+	_, err = docker.NetworkCreate(ctx, jobNetwork, client.NetworkCreateOptions{
+		Driver:  "bridge",
+		Options: map[string]string{iccOption: "false"},
+		Labels:  map[string]string{labelJob: "network"},
+	})
+	if err != nil && !cerrdefs.IsConflict(err) {
+		return fmt.Errorf("make the %s network: %w", jobNetwork, err)
+	}
+	return nil
 }
 
 func (b *dockerBackend) workFolder(repo, name string) string {
@@ -91,12 +134,15 @@ func (b *dockerBackend) start(ctx context.Context, s spec) (string, error) {
 		labelRunner:   s.name,
 		labelRunnerID: strconv.FormatInt(s.runnerID, 10),
 	}
+	pids := int64(jobPidsLimit)
 	host := &container.HostConfig{
 		Init:    &initProcess,
 		ShmSize: b.config.ShmSize,
+		CapDrop: jobCapDrop,
 		Resources: container.Resources{
 			Memory:       b.config.JobMemory,
 			CgroupParent: b.config.CgroupParent,
+			PidsLimit:    &pids,
 		},
 	}
 	if b.config.CacheVolume != "" {
@@ -114,6 +160,8 @@ func (b *dockerBackend) start(ctx context.Context, s spec) (string, error) {
 		labels[labelWork] = s.workFolder
 		host.Binds = append(host.Binds, dockerSocket+":"+dockerSocket, s.workFolder+":"+s.workFolder)
 		host.GroupAdd = []string{strconv.Itoa(b.gid)}
+	} else {
+		host.NetworkMode = container.NetworkMode(jobNetwork)
 	}
 	created, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "ci-" + s.repo + "-" + s.name,

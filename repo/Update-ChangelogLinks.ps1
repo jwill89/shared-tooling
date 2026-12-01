@@ -125,6 +125,9 @@ foreach ($file in $Path) {
     # here once a repo has some, so a repo before its first release links every version as
     # its tag will answer.
     $tags = @(git -C $folder tag --list "$TagPrefix*" 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Couldn't list the tags of the repo $file is in (git exited $LASTEXITCODE)."
+    }
     $tagged = @($versions | Where-Object { $tags -contains "$TagPrefix$_" })
     $neverTagged = [System.Collections.Generic.List[string]]::new()
     $oldest = $versions.Count - 1
@@ -146,7 +149,7 @@ foreach ($file in $Path) {
 
     $body = [regex]::Replace($text, "$referencePattern\n?", '').TrimEnd("`n")
     $updated = if ($lines.Count) { "$body`n`n$($lines -join "`n")`n" } else { "$body`n" }
-    if ($updated -ne $text) {
+    if ($updated -cne $text) {
         [IO.File]::WriteAllText((Resolve-Path -LiteralPath $file).Path, $updated)
         Write-Output "${file}: $($lines.Count) compare links written."
     } else {

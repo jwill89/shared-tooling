@@ -1,8 +1,9 @@
 name: Go
 
 # The Go job every repo with a Go module calls: the shared golangci config is current,
-# vet, golangci-lint, govulncheck, the tests under the race detector in shuffled order
-# with a coverage floor, and an optional build.
+# vet (for other GOOS values too, when asked), golangci-lint, govulncheck, the tests under
+# the race detector in shuffled order with a coverage floor (test/go/Invoke-GoCoverage.ps1,
+# which `task shared:go:coverage` runs), and an optional build.
 #
 #   go:
 #     needs: web   # when the binary embeds the front end's build
@@ -18,9 +19,17 @@ on:
   workflow_call:
     inputs:
       dir:
-        description: The Go module's folder.
+        description: The Go module's folder, relative to the repo.
         type: string
         default: .
+      shared-path:
+        description: Where shared-tooling is checked out, relative to the repo.
+        type: string
+        default: shared
+      vet-goos:
+        description: Other GOOS values go vet checks the module for, separated by spaces (windows, for a module with a Windows build).
+        type: string
+        default: ''
       golangci-lint-version:
         description: The golangci-lint release, built from source with the module's toolchain.
         type: string
@@ -74,14 +83,15 @@ permissions:
 
 jobs:
   go:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     defaults:
       run:
         working-directory: ${{ inputs.dir }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
-      CI_TOOLS: ${{ github.workspace }}/shared/ci
+      CI_TOOLS: ${{ github.workspace }}/${{ inputs.shared-path }}/ci
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,11 +121,13 @@ jobs:
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Ubuntu packages' -Command 'sudo apt-get update && sudo apt-get install -y --no-install-recommends $PACKAGES'
 
+      # The module's folder as a full path, which the sync tool takes as it is, whether
+      # shared-tooling is a submodule here or the repo itself.
       - name: golangci config is current
-        working-directory: shared/lint/go
+        working-directory: ${{ inputs.shared-path }}/lint/go
         shell: pwsh
         env:
-          MODULE_DIR: ${{ inputs.dir }}
+          MODULE_DIR: ${{ github.workspace }}/${{ inputs.dir }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci config is current' -Command 'go run . -dir "$MODULE_DIR" -check'
 
@@ -123,6 +135,19 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'go vet' -Command 'go vet ./...'
+
+      # A build the steps here otherwise never compile, such as a Windows one.
+      - name: go vet (other GOOS)
+        if: inputs.vet-goos != ''
+        shell: pwsh
+        env:
+          VET_GOOS: ${{ inputs.vet-goos }}
+        run: |
+          foreach ($goos in -split $env:VET_GOOS) {
+            $env:GOOS_VALUE = $goos
+            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "go vet ($goos)" -Command 'GOOS="$GOOS_VALUE" go vet ./...'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
       # Built from source with the module's toolchain: a prebuilt linter binary cannot
       # read export data from a newer Go than it was compiled with. Go's build cache keeps
@@ -141,21 +166,18 @@ jobs:
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'govulncheck' -Command 'go run "golang.org/x/vuln/cmd/govulncheck@$VERSION" ./...'
 
-      - name: Tests
+      # The script `task shared:go:coverage` runs: go test -shuffle=on -covermode=atomic
+      # with the coverpkg given, then the floor, with the exclusions given.
+      - name: Tests and coverage floor
         shell: pwsh
         env:
-          RACE: ${{ inputs.race && '-race' || '' }}
+          RACE: ${{ inputs.race && '-Race' || '' }}
           COVERPKG: ${{ inputs.coverpkg }}
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Tests' -Command 'go test $RACE -shuffle=on -covermode=atomic ${COVERPKG:+"-coverpkg=$COVERPKG"} -coverprofile=coverage.out ./...'
-
-      - name: Coverage floor
-        shell: pwsh
-        env:
           FLOOR: ${{ inputs.coverage-floor }}
           EXCLUDE: ${{ inputs.coverage-exclude }}
+          COVERAGE_SCRIPT: ${{ github.workspace }}/${{ inputs.shared-path }}/test/go/Invoke-GoCoverage.ps1
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Coverage floor' -Command 'pwsh -NoProfile -Command ''& "$env:GITHUB_WORKSPACE/shared/test/go/Test-CoverageFloor.ps1" -ProfilePath coverage.out -Floor ([double] $env:FLOOR) -Exclude @($env:EXCLUDE -split "`n" | ForEach-Object Trim | Where-Object { $_ })'''
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Tests and coverage floor' -Command 'pwsh -NoProfile -File "$COVERAGE_SCRIPT" -Path . -Floor "$FLOOR" -Exclude "$EXCLUDE" -CoverPkg "$COVERPKG" $RACE'
 
       - name: Build
         if: inputs.build != ''
@@ -163,7 +185,7 @@ jobs:
         env:
           BUILD: ${{ inputs.build }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Build' -Command 'bash -c "$BUILD"'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Build' -Command 'bash -euo pipefail -c "$BUILD"'
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report

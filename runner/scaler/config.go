@@ -137,8 +137,9 @@ func (c Config) validateDocker(served map[string]bool) error {
 		return errors.New("a size is below 0")
 	case c.CgroupParent != "" && !strings.HasSuffix(c.CgroupParent, ".slice"):
 		return fmt.Errorf("cgroupParent %q isn't a systemd slice", c.CgroupParent)
-	case len(c.DockerRepos) > 0 && (!path.IsAbs(c.WorkRoot) || path.Clean(c.WorkRoot) == "/"):
-		return errors.New("dockerRepos needs workRoot, an absolute path below /")
+	// Whenever it is set: a start removes every folder in it that no running job uses.
+	case (len(c.DockerRepos) > 0 || c.WorkRoot != "") && (!path.IsAbs(c.WorkRoot) || path.Clean(c.WorkRoot) == "/"):
+		return errors.New("workRoot must be an absolute path below /, and dockerRepos needs it")
 	case c.CacheVolume != "" && !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`).MatchString(c.CacheVolume):
 		return fmt.Errorf("cacheVolume %q isn't a volume name", c.CacheVolume)
 	}

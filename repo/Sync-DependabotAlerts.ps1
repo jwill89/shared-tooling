@@ -9,14 +9,15 @@
 
 .DESCRIPTION
     An osv-scanner.toml beside a lockfile passes over an advisory that reaches only lint,
-    test or build tooling and whose fix no dependent's range takes (standards/packages.md).
+    test or build tooling and whose fix no dependent's range takes.
     OSV-Scanner reads it; Dependabot doesn't, so the advisory's alert stays open, and
     Dependabot's security update job, finding no update it may make, fails on every run.
     This holds the alerts to the files:
 
       - an open alert on a lockfile whose osv-scanner.toml names its advisory (by GHSA or
         CVE id), with an ignoreUntil still ahead or none, is dismissed as a tolerable risk,
-        with the entry's reason as its comment;
+        with the entry's reason as its comment. As in OSV-Scanner, an ignoreUntil runs out
+        at the start of its day, local time;
       - an alert dismissed that way (its comment starts "osv-scanner.toml") whose entry has
         gone, or whose ignoreUntil has passed, is opened again, to be looked at with the
         scan.
@@ -41,6 +42,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot 'Utf8Output.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'OsvScannerConfig.psm1') -Force
 
 # The start of every comment this writes, by which it knows the alerts it dismissed.
 $prefix = 'osv-scanner.toml'
@@ -55,29 +57,14 @@ try {
     }
 
     # Each entry, keyed by the folder of the lockfile its file sits beside ('' for the
-    # repo's root) and the advisory's id.
-    $today = (Get-Date).Date
+    # repo's root) and the advisory's id, the first of an id kept, as OSV-Scanner keeps it.
     $entries = @{}
-    foreach ($file in Invoke-Utf8Output { git -c core.quotePath=false ls-files -- '*osv-scanner.toml' }) {
+    foreach ($file in Get-GitOutput -Argument ls-files, '--', '*osv-scanner.toml') {
         $folder = (Split-Path -Parent $file) -replace '\\', '/'
-        $text = Get-Content -Raw -LiteralPath $file
-        foreach ($block in ($text -split '\[\[IgnoredVulns\]\]' | Select-Object -Skip 1)) {
-            if ($block -notmatch '(?m)^\s*id\s*=\s*"([^"]+)"') {
-                continue
-            }
-            $id = $Matches[1]
-            $until = $null
-            if ($block -match '(?m)^\s*ignoreUntil\s*=\s*(\d{4}-\d{2}-\d{2})') {
-                $until = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-            }
-            $reason = 'Passed over in osv-scanner.toml.'
-            if ($block -match '(?m)^\s*reason\s*=\s*"((?:[^"\\]|\\.)*)"') {
-                $reason = $Matches[1] -replace '\\"', '"'
-            }
-            $entries["$folder|$id"] = [pscustomobject]@{
-                Until  = $until
-                Reason = $reason
-                Active = -not $until -or $until -ge $today
+        foreach ($entry in Read-IgnoredVuln -File $file) {
+            $key = "$folder|$($entry.Id)"
+            if ($entry.Id -and -not $entries.ContainsKey($key)) {
+                $entries[$key] = $entry
             }
         }
     }
@@ -102,7 +89,7 @@ try {
         if ($alert.state -eq 'open' -and $entry.Active) {
             $tail = if ($entry.Until) { " Looked at again by $($entry.Until.ToString('yyyy-MM-dd'))." } else { '' }
             $room = $commentLimit - "${prefix}: ".Length - $tail.Length
-            $reason = if ($entry.Reason.Length -gt $room) { $entry.Reason.Substring(0, $room - 3) + '...' } else { $entry.Reason }
+            $reason = if (-not $entry.Reason) { 'Passed over in osv-scanner.toml.' } elseif ($entry.Reason.Length -gt $room) { $entry.Reason.Substring(0, $room - 3) + '...' } else { $entry.Reason }
             $mismatched++
             if ($PSCmdlet.ShouldProcess($what, 'Dismiss as a tolerable risk, as osv-scanner.toml passes it over')) {
                 $out = gh api -X PATCH "repos/$repo/dependabot/alerts/$($alert.number)" -f state=dismissed -f dismissed_reason=tolerable_risk -f "dismissed_comment=${prefix}: $reason$tail" 2>&1

@@ -12,7 +12,7 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 - **One version, exact tags.** The whole repo carries the version in `VERSION`, and a project points its submodule and every workflow ref at the same tag, so a release is one tag and there is no moving `v1`. The bump follows what a project must do to take it (CHANGELOG.md's header).
 - **The CHANGELOG is written as you go.** Each change a project would notice gets its bullet under `## [Unreleased]` in the same change, written to [What a changelog entry says](standards/docs-and-agents.md#what-a-changelog-entry-says): what changed as the project meets it, naming the task, input, function or file it touches.
 - **Comments describe the code.** No comment names a plan, a standards file, a project or a decision, so each still reads true after those move on.
-- **One script behind each check.** A shared task and the workflow step that do the same check call the same script (`Invoke-ScriptLint.ps1`, `Sync-RepoFiles.ps1`, `Update-ChangelogLinks.ps1`, `Test-SharedVersion.ps1`, `typecheck-specs.mjs`, `coverage_floor.py`, `Get-ChangedArea.ps1`, `Invoke-NpmAudit.ps1`), so a project's `task check` and its CI can't drift apart.
+- **One script behind each check.** A shared task and the workflow step that do the same check call the same script (`Invoke-ScriptLint.ps1`, `Sync-RepoFiles.ps1`, `Update-ChangelogLinks.ps1`, `Test-SharedVersion.ps1`, `typecheck-specs.mjs`, `coverage_floor.py`, `Invoke-GoCoverage.ps1`, `Get-ChangedArea.ps1`, `Invoke-NpmAudit.ps1`, `Invoke-VulnerabilityScan.ps1`), so a project's `task check` and its CI can't drift apart.
 - **Pinned tools.** Each workflow takes its tools' versions as inputs with exact defaults, and the matching task runs the same version, so a release is what moves a tool, on purpose.
 - **A rule lives once.** A rule is one bullet in one file of `standards/`, ending with how it is checked, and other files link to it. A rule a tool can check goes into that tool's shared config in the same change.
 - **The deploy module holds no host details.** Every host, user, path and port comes from a parameter, filled by the project from its git-ignored deploy config.
@@ -40,7 +40,7 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 - **A binary in the repo.** `*.exe` and build output are ignored, since a Windows build once shipped inside `lint/go`; the sync tool runs with `go run`.
 - **systemd's start limit.** Failed restarts can use it up, and systemd then refuses the rollback's restart and leaves the service down, so every restart in a rollback runs `systemctl reset-failed` first.
 - **A packaged app's AppData.** A process started from a packaged Windows app (a terminal inside one, an agent's shell) writes to its own copy of AppData, which a scheduled task never sees, so `runner/` keeps its state in `%USERPROFILE%\.ci-runner`.
-- **A pipe from PowerShell into `wsl.exe`.** Each line arrives with a CR after it, so whatever reads it in the distro drops CRs first (`tr -d '\r'`, or the runner image's `${jitconfig%$'\r'}`).
+- **A pipe from PowerShell into `wsl.exe`.** Each line arrives with a CR after it, so whatever reads it in the distro drops CRs first, as `runner/CiRunner.psm1` does with `tr -d "\r"` before each script or file it pipes in.
 - **A tar on `docker build`'s standard input.** It tells a tar from a Dockerfile by the first 1 KB, which a pax tar, .NET's default, fills with an extended header, so the tar is read as a Dockerfile; `runner/` writes ustar.
 - **`wsl.exe --` goes through a shell.** It hands the rest of the line to the distro's shell, which re-splits and expands it; `--exec` passes each argument as it is, so `runner/` always uses `--exec`.
 - **`task shared:update` hands over.** The script checks out the new tag, then runs that release's own copy for the rest, so a change to what the update does reaches a project when it moves to the release that has the change, run by that release's code.
@@ -82,13 +82,14 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 ### A lint config
 
 1. Put the file under `lint/<target>/`.
-2. For `lint/web`: add it to `package.json`'s `exports` and `files`, with type declarations where a TypeScript config imports it; a new dependency goes under `dependencies` unless the project must hold its own copy (a peer); run `npm install` in `lint/web` so the lockfile follows; add a load check to `scripts/test-presets.mjs` and a row to [lint/web/README.md](lint/web/README.md).
+2. For `lint/web`: add it to `package.json`'s `exports` and `files`, with type declarations where a TypeScript config imports it; a new dependency goes under `dependencies` unless the project must hold its own copy (a peer); run `npm install` in `lint/web` so the lockfile follows; add a load check to `scripts/test-presets.mjs`, a fixture under `lint/web/fixtures/` with the findings the config should report listed there, and a row to [lint/web/README.md](lint/web/README.md).
 3. For another stack: say how a project points at it under "Adding it to a project" in the README, and load it in this repo's `task lint`, as `lint:python` loads `ruff.toml`.
-4. Note it under Unreleased: a new rule is a minor release, since it can raise findings in a project.
+4. A changed rule in `lint/web` changes the findings `scripts/test-presets.mjs` expects from its fixtures, in the same change.
+5. Note it under Unreleased: a new rule is a minor release, since it can raise findings in a project.
 
 ### Testing a change
 
-- A script under `repo/` runs on a scratch copy, never on a real project: a throwaway git repo with a made-up origin and tags for `Update-ChangelogLinks.ps1`, a scratch front end with its own `npm install` for `typecheck-specs.mjs`, a scratch folder for `Sync-RepoFiles.ps1`.
+- A script under `repo/` or `test/web/` runs on a scratch copy, never on a real project: a throwaway git repo with a made-up origin and tags for `Update-ChangelogLinks.ps1`, a scratch front end with its own `npm install` for `test/web/typecheck-specs.mjs`, a scratch folder for `Sync-RepoFiles.ps1`.
 - Changed remote shell is replayed in WSL, as above.
 - Then one full `task check`, logged to a file, and the failures read from it.
 
@@ -99,11 +100,15 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 3. The owner pushes both by name: `git push origin main vX.Y.Z`.
 4. Each project takes it when it's ready, with `task shared:update -- vX.Y.Z`.
 
+## Version holds
+
+- **TypeScript `~6.0.3`**, `lint/web`'s peer range: typescript-eslint supports TypeScript below 6.1, and vue-tsc can't run on 7 yet, though its peer range doesn't say so. The hold ends when both support 7.1; the range then moves with the Dependabot ignore in `repo/dependabot.example.yml` (packages.md, Front end).
+
 ## Departures from the standards
 
 - `ci.yml` calls the shared workflows by their local path, not by a release's tag: it checks the workflows as they are on `main`, before any release carries them to a project (docs-and-agents.md, Working in a repo).
 
 ## Not yet meeting the standards
 
-- Since 2026-11-14: the PowerShell scripts and the deploy module have no automated tests, apart from `repo/Invoke-NpmAudit.ps1`'s (`task test:scripts`); each release replays its changed remote shell in WSL by hand (testing.md, Every stack).
+- Since 2026-11-14: the deploy module and most of the PowerShell scripts have no automated tests; `task test:scripts` covers only `repo/Invoke-NpmAudit.ps1`, `repo/npm-take-updates.mjs`, `ci/Invoke-CiShare.ps1`, `runner/CiRunner.psm1`, `repo/Update-SharedTooling.ps1`, `repo/Test-SharedVersion.ps1` and `scripts/New-Release.ps1`, and each release replays its changed remote shell in WSL by hand (testing.md, Every stack).
 - Since 2026-11-14: the root Taskfile has no `task test` (docs-and-agents.md, Working in a repo).

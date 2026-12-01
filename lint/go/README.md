@@ -34,7 +34,7 @@ linters:
       - web/node_modules
 ```
 
-How it merges: mappings merge key by key, lists append what they don't already hold (exclusion rules always append), and any other value replaces the template's. `linters.disable` takes those linters out of the template's `enable` list, since golangci-lint refuses one that is both.
+How it merges: mappings merge key by key, lists append what they don't already hold (exclusion rules always append), and any other value replaces the template's. `linters.disable` takes those linters out of the template's `enable` list, since golangci-lint refuses one that is both, and a linter it names that the template doesn't enable, one of golangci-lint's standard set such as `errcheck`, stays in `disable`, which turns it off.
 
 ## The tool itself
 

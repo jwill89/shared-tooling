@@ -12,7 +12,8 @@
 //
 // Merging: mappings merge key by key, lists append what they don't already hold, and
 // any other value in the local file replaces the template's. A local `linters.disable`
-// list takes those linters out of the template's `linters.enable` instead.
+// list takes those linters out of the template's `linters.enable` instead, and keeps the
+// ones that list doesn't name (golangci-lint's standard set) disabled.
 package main
 
 import (
@@ -214,25 +215,40 @@ func merge(dst, src *yaml.Node) error {
 }
 
 // applyDisable takes the linters a local file disables out of the template's enable
-// list. golangci-lint refuses a linter that is both enabled and disabled.
+// list, since golangci-lint refuses a linter that is both enabled and disabled. A
+// disabled linter the list doesn't name, one of golangci-lint's standard set such as
+// errcheck, stays in the disable list, which turns it off; a name golangci-lint doesn't
+// know then fails its run rather than being dropped here.
 func applyDisable(root *yaml.Node) {
 	linters := lookup(root, "linters")
 	if linters == nil {
 		return
 	}
 	disable := lookup(linters, "disable")
-	enable := lookup(linters, "enable")
-	if disable == nil || enable == nil {
+	if disable == nil {
 		return
 	}
-	kept := enable.Content[:0]
-	for _, item := range enable.Content {
-		if !holds(disable, item) {
-			kept = append(kept, item)
+	enable := lookup(linters, "enable")
+	var left []*yaml.Node
+	for _, item := range disable.Content {
+		if enable == nil || !holds(enable, item) {
+			left = append(left, item)
 		}
 	}
-	enable.Content = kept
-	removeKey(linters, "disable")
+	if enable != nil {
+		kept := enable.Content[:0]
+		for _, item := range enable.Content {
+			if !holds(disable, item) {
+				kept = append(kept, item)
+			}
+		}
+		enable.Content = kept
+	}
+	if len(left) == 0 {
+		removeKey(linters, "disable")
+		return
+	}
+	disable.Content = left
 }
 
 func lookup(mapping *yaml.Node, key string) *yaml.Node {

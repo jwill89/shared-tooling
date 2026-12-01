@@ -13,9 +13,9 @@
     submodule's own files are left to its CI. A tracked file deleted in the working tree
     and not yet committed is skipped.
 
-    PSScriptAnalyzer 1.25.0, the newest release, races with itself on a large file when
-    it starts cold: it throws a NullReferenceException, or "more than one dynamic module
-    in each dynamic assembly", and then passes once warm. The NullReferenceException is
+    PSScriptAnalyzer 1.25.0 races with itself on a large file when it starts cold: it
+    throws a NullReferenceException, or "more than one dynamic module in each dynamic
+    assembly", and then passes once warm. The NullReferenceException is
     UseCorrectCasing reading a command's parameters while another rule, run beside it,
     builds them (CommandInfo.Parameters): a module the size of SharedDeploy.psm1 crashes
     six tries in six. So UseCorrectCasing runs on each script in a pass of its own and
@@ -38,7 +38,8 @@
     Which try this is; the script passes it to the fresh process it starts after a crash.
 
 .PARAMETER AnalyzerVersion
-    The PSScriptAnalyzer version to import; the script passes the one it ran to the fresh
+    The PSScriptAnalyzer version to import, as pwsh.yml's input and the shared task pass it;
+    without it, the newest one installed. The script passes the one it ran to the fresh
     process, so every try runs the same version.
 
 .EXAMPLE
@@ -55,14 +56,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot '../../repo/Utf8Output.psm1') -Force
 $settings = Join-Path $PSScriptRoot 'PSScriptAnalyzerSettings.psd1'
 
-if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
-    throw 'PSScriptAnalyzer is not installed: Install-PSResource PSScriptAnalyzer -Version 1.25.0 -Scope CurrentUser'
-}
+$installed = @(Get-Module -ListAvailable PSScriptAnalyzer)
 if ($AnalyzerVersion) {
+    if (-not ($installed | Where-Object { "$($_.Version)" -eq $AnalyzerVersion })) {
+        throw "PSScriptAnalyzer $AnalyzerVersion is not installed: Install-PSResource PSScriptAnalyzer -Version $AnalyzerVersion -Scope CurrentUser"
+    }
     Import-Module PSScriptAnalyzer -RequiredVersion $AnalyzerVersion
+} elseif (-not $installed) {
+    throw 'PSScriptAnalyzer is not installed: Install-PSResource PSScriptAnalyzer -Scope CurrentUser'
 }
 
 # Every rule the settings run, for a module's one-at-a-time pass: all of PSScriptAnalyzer's,
@@ -75,7 +80,7 @@ $crash = $null
 Push-Location -LiteralPath $Path
 try {
     # A tracked file deleted but not yet committed is still listed; there is nothing to lint.
-    $files = @(Invoke-Utf8Output { git -c core.quotePath=false ls-files '*.ps1' '*.psm1' '*.psd1' } | Where-Object { Test-Path -LiteralPath $_ })
+    $files = @(Get-GitOutput -Argument ls-files, '*.ps1', '*.psm1', '*.psd1' | Where-Object { Test-Path -LiteralPath $_ })
     $findings = foreach ($file in $files) {
         $pass = 'UseCorrectCasing'
         try {

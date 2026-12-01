@@ -6,7 +6,7 @@ name: Python
 # tools come from the project's own pinned requirements.
 #
 #   python:
-#     uses: jwill89/shared-tooling/.github/workflows/python.yml@v2.10.0
+#     uses: jwill89/shared-tooling/.github/workflows/python.yml@v1.0.0
 #     with:
 #       before: python -m tools.build_data
 #       cache-path: var/data.sqlite
@@ -61,8 +61,9 @@ permissions:
 
 jobs:
   python:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     defaults:
       run:
         working-directory: ${{ inputs.dir }}
@@ -75,10 +76,17 @@ jobs:
           submodules: true
           persist-credentials: false
 
+      # The files' contents key the cache, so with none of them it would never change.
       - name: Inputs
-        if: (inputs.cache-path != '') != (inputs.cache-key-files != '')
+        if: (inputs.cache-path != '') != (inputs.cache-key-files != '') || inputs.cache-path != '' && hashFiles(inputs.cache-key-files) == ''
+        env:
+          PAIRED: ${{ (inputs.cache-path != '') == (inputs.cache-key-files != '') }}
         run: |
-          echo "::error::Pass cache-path and cache-key-files together: the files' contents key the cache."
+          if [ "$PAIRED" != true ]; then
+            echo "::error::Pass cache-path and cache-key-files together: the files' contents key the cache."
+          else
+            echo "::error::cache-key-files matches no file in the repo, so the cache's key would never change."
+          fi
           exit 1
 
       - uses: astral-sh/setup-uv@v10.4.0
@@ -158,7 +166,10 @@ jobs:
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ inputs.artifact-path }}
+          retention-days: 1
           if-no-files-found: error
+          # A run done again replaces its earlier attempt's build.
+          overwrite: true
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report

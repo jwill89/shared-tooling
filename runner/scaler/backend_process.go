@@ -16,10 +16,10 @@ import (
 	"time"
 )
 
-// processBackend runs each runner as a process on this machine, from a fresh copy of an
-// extracted runner release in a folder of its own: the runner writes its registration
-// beside itself, so two can't share one copy. It serves the jobs a container can't take,
-// such as Windows ones, and runs them as the user the scaler runs as.
+// processBackend runs each runner as a process on this machine, from a folder of its own
+// made from an extracted runner release (prepareRunner): the runner writes its
+// registration beside itself, so two can't share one folder. It serves the jobs a container
+// can't take, such as Windows ones, and runs them as the user the scaler runs as.
 type processBackend struct {
 	runnerDir string
 	jobsDir   string
@@ -64,9 +64,9 @@ func (b *processBackend) workFolder(string, string) string { return "_work" }
 
 func (b *processBackend) start(ctx context.Context, s spec) (string, error) {
 	dir := filepath.Join(b.jobsDir, s.name)
-	if err := copyTree(b.runnerDir, dir); err != nil {
+	if err := prepareRunner(b.runnerDir, dir); err != nil {
 		b.removeDir(dir)
-		return "", fmt.Errorf("copy the runner: %w", err)
+		return "", fmt.Errorf("make the runner's folder: %w", err)
 	}
 	output := newTailBuffer(20)
 	// Not bound to ctx: a runner outlives a lost connection to GitHub, and shutdown ends it.
@@ -191,29 +191,38 @@ func (b *processBackend) shutdown(ctx context.Context) {
 	}
 }
 
-// copyTree copies the folder from into to, which must not exist yet.
-func copyTree(from, to string) error {
-	return filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+// prepareRunner makes the runner's folder to, which must not exist yet, from the release
+// in from: the release's top-level files are copied, and each of its folders (bin,
+// externals) is linked (linkDir), since the runner only reads them. The runner takes the
+// folder it is started from as its own, through the links, so what it writes (its
+// registration, _diag, _work) lands in to, and a job's folder costs a few small files
+// rather than a copy of the whole release.
+func prepareRunner(from, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return fmt.Errorf("read the runner: %w", err)
+	}
+	if err := os.Mkdir(to, 0o750); err != nil {
+		return fmt.Errorf("make %s: %w", to, err)
+	}
+	for _, entry := range entries {
+		source := filepath.Join(from, entry.Name())
+		target := filepath.Join(to, entry.Name())
+		if entry.IsDir() {
+			if err := linkDir(source, target); err != nil {
+				return err
+			}
+			continue
 		}
-		rel, err := filepath.Rel(from, path)
-		if err != nil {
-			return fmt.Errorf("place %s: %w", path, err)
-		}
-		target := filepath.Join(to, rel)
 		info, err := entry.Info()
 		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+			return fmt.Errorf("read %s: %w", source, err)
 		}
-		if entry.IsDir() {
-			if err := os.MkdirAll(target, info.Mode().Perm()|0o700); err != nil {
-				return fmt.Errorf("make %s: %w", target, err)
-			}
-			return nil
+		if err := copyFile(source, target, info.Mode().Perm()); err != nil {
+			return err
 		}
-		return copyFile(path, target, info.Mode().Perm())
-	})
+	}
+	return nil
 }
 
 func copyFile(from, to string, mode fs.FileMode) error {

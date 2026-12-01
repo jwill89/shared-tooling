@@ -52,7 +52,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - A passkey assertion's origin is checked against the allowed origins. [test]
 - Adding a passkey to an account that has a password asks for the password. [test]
 - OAuth asks for the narrowest scope (Discord's `identify`). [review]
-- A provider's claims are read strictly: a boolean claim must be a boolean, so the string `"false"` is not verified. [lint: phpstan strict-rules] [test]
+- A provider's claims are read strictly: a boolean claim must be a boolean, so the string `"false"` is not verified. [test]
 - Dev-only tooling sits behind `import.meta.env.DEV` and a dev-only dynamic import, so the production build strips it. [review]
 - A dev sign-in works only when every configured origin is a local one. [test]
 
@@ -84,7 +84,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 
 ## Input and output
 
-- Enforced by gosec in the shared golangci config, for Go: queries built from strings, file paths taken from input, weak random numbers and servers without header timeouts. [lint: gosec]
+- Enforced by gosec in the shared golangci config, for Go: queries built from strings, file paths taken from input, weak random numbers and servers without header timeouts. [lint: golangci-lint gosec]
 - PHP binds every SQL value through prepared statements or the query builder, and never pastes input into a query. [review]
 - Anything random that users rely on (ids, tokens, shuffles) comes from a CSPRNG in every language. [review]
 - The server validates input at every layer: the API schema (with a pattern on required text), the handler's invariants and the database constraints. [test]

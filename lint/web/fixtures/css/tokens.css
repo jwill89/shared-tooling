@@ -1,0 +1,5 @@
+:root {
+  --accent: #36c;
+  --accent-strong: oklch(50% 0.2 260deg);
+  --ink: black;
+}

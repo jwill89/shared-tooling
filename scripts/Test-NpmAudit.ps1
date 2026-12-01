@@ -118,6 +118,22 @@ $cases = @(
         Lacks  = @("  $picomatch (picomatch, high):")
     }
     @{
+        Name   = 'the first entry of an id is the one that counts, as OSV-Scanner keeps it'
+        Report = 'picomatch.json'
+        Toml   = (ConvertTo-IgnoredVuln -Id $picomatch -Until $yesterday -Reason $picomatchReason) + "`n" + (ConvertTo-IgnoredVuln -Id $picomatch -Until $ahead -Reason 'A later entry.')
+        Exit   = 1
+        Has    = @("    Its osv-scanner.toml entry ran out on $yesterday.")
+        Lacks  = @('A later entry.')
+    }
+    @{
+        Name   = 'an ignoreUntil written in quotes stops the audit, since it would never run out'
+        Report = 'picomatch.json'
+        Toml   = "[[IgnoredVulns]]`nid = `"$picomatch`"`nignoreUntil = `"$ahead`"`nreason = `"$picomatchReason`"`n"
+        Exit   = 1
+        Has    = @("the ignoreUntil of $picomatch isn't a TOML date ($ahead); write it as 2027-02-17, unquoted.")
+        Lacks  = @('has been passed over')
+    }
+    @{
         Name   = 'an id is matched exactly, as OSV-Scanner matches it'
         Report = 'picomatch.json'
         Toml   = ConvertTo-IgnoredVuln -Id $picomatch.ToLowerInvariant() -Until $ahead -Reason $picomatchReason

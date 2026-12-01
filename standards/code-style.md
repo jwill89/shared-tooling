@@ -13,9 +13,11 @@ Each rule ends with how it is checked. Names are in [naming.md](naming.md), CSS 
 - What shared-tooling writes is never edited in the project: `shared/`, the generated `.golangci.yml`, and `.editorconfig` and `.gitattributes` above the project marker. [CI]
 - A Go module's own lint rules go in `.golangci.local.yml`, each with its reason. `task shared:golangci:sync` regenerates `.golangci.yml`, and both files are committed. [CI]
 - A project's own `.editorconfig` and `.gitattributes` lines, such as its C# exceptions, go below the project marker. [CI]
-- A lint rule is turned off with its reason: in the project's config, or at the one line it doesn't fit (`// eslint-disable-next-line rule -- why`, `//nolint:linter // why`). Never silently. [review]
+- A lint rule or a type check is turned off with its reason: in the project's config, or at the one line it doesn't fit (`// eslint-disable-next-line rule -- why`, `//nolint:linter // why`, `// @ts-expect-error why`). A tool's skip states its reason where it is written too. Never silently. [review]
+- In Go, a `//nolint` that names no linter or gives no reason fails the build. [lint: golangci-lint nolintlint]
 - A new linter is adopted only after a run over the code. It stays when its findings are worth fixing, and then every finding is fixed. [review]
-- Each language has one formatter: Prettier, gofmt with goimports, PHP CS Fixer, ruff format, `dotnet format`, and PSScriptAnalyzer's layout rules. No linter also polices formatting. [lint: eslint-config-prettier]
+- Each language has one formatter, whose check fails CI on code it would change: Prettier, gofmt with goimports, PHP CS Fixer, ruff format, `dotnet format`, and PSScriptAnalyzer's layout rules. [CI]
+- No linter also polices formatting: `lint/web`'s ESLint configs end with `eslint-config-prettier`, which turns off every rule Prettier's output could break, and run no Prettier plugin, so formatting is reported once, by the formatter's own check. [review]
 - Enforced by the synced `.editorconfig` and `.gitattributes`: UTF-8, LF, a final newline, no trailing whitespace, and no CRLF in a commit. [CI]
 
 ### Design
@@ -49,7 +51,8 @@ Each rule ends with how it is checked. Names are in [naming.md](naming.md), CSS 
 - Enforced by the shared golangci config: the standard set plus bodyclose, errorlint, exhaustive, gocritic, gosec, noctx, revive, rowserrcheck and others, with gofmt and goimports as formatters. CI also runs `go vet` and a pinned govulncheck. [lint: golangci-lint]
 - Packages are split by domain. Handlers stay thin, and the rules live in the domain packages. [review]
 - No package-level variables hold state, config included. Dependencies and config are built in `main` and passed in, in structs. Constants and sentinel errors are not state and stay at package level. [review]
-- Every error is handled, or discarded at its line with the reason beside it. errcheck excuses only response writes. [lint: golangci-lint errcheck]
+- No error is left unchecked: errcheck fails one, excusing only response writes and the calls its own defaults list (writes to an in-memory buffer or a hash, printing to standard output). [lint: golangci-lint errcheck]
+- An error dropped on purpose is discarded at its line with the reason beside it: `_ = f.Close() // opened to read`. errcheck accepts any blank discard, so the reason is the reviewer's to check. [review]
 - A rollback goes through one helper that ignores `sql.ErrTxDone` and logs anything else. [review]
 - A `Close` error is dropped only for something opened to read. A command closes its database last and fails if that close fails. [review]
 - Errors are wrapped with context as they are returned (`fmt.Errorf("load media: %w", err)`) and compared with `errors.Is` and `errors.As`. [lint: golangci-lint errorlint]
@@ -63,19 +66,17 @@ Each rule ends with how it is checked. Names are in [naming.md](naming.md), CSS 
 
 ## Vue and TypeScript
 
-- Enforced by the shared `lint/web` package (the ESLint base with `vueConventions` and `tsStylistic`, Prettier, and the tsconfigs), run in CI by the lint, format-check and type-check scripts: `<script setup lang="ts">` and the Composition API only, typed refs and `useTemplateRef`, a `type` on every button, `curly`, `eqeqeq`, `import type` for type-only imports, `_` for an unused name, no `console.log`, no `any`, `catch` bound as `unknown`, no floating promise (`void` marks an intended fire-and-forget), and `strict` with no unused locals or parameters. Prettier writes no semicolons, single quotes, width 100 and trailing commas. [lint: ESLint, Prettier, vue-tsc]
+- Enforced by the shared `lint/web` package (the ESLint base, which holds `vueConventions`, with `tsStylistic` after it, Prettier, and the tsconfigs), run in CI by the lint, format-check and type-check scripts: `<script setup lang="ts">` and the Composition API only, typed refs and `useTemplateRef`, a `type` on every button, `curly`, `eqeqeq`, `import type` for type-only imports, `_` for an unused name, no `console.log`, no `any`, `catch` bound as `unknown`, no floating promise (`void` marks an intended fire-and-forget), and `strict` with no unused locals or parameters. Prettier writes no semicolons, single quotes, width 100 and trailing commas. [lint: ESLint, Prettier, vue-tsc]
 - A template never uses a static `style=""`. The style goes in the component's CSS. [lint: ESLint vue/no-static-inline-styles]
 - An index into an array or record may find nothing, and its type says so. Guard it. [lint: vue-tsc noUncheckedIndexedAccess]
 - A guard the type asks for is never deleted just to quiet a lint warning. [review]
 - A value checked before a callback is held in a `const`, not re-read with `!`. `!` belongs in tests, where the fixture guarantees the index. [lint: ESLint @typescript-eslint/no-non-null-assertion]
-- The type-check script runs vue-tsc on the real projects (`tsconfig.app.json`, `tsconfig.node.json`), never on a solution-style root with `"files": []`, which checks nothing. [CI]
-- The build script type-checks before Vite builds. [CI]
+- The type-check script runs vue-tsc on the real projects (`tsconfig.app.json`, `tsconfig.node.json`), never on a solution-style root with `"files": []`, which checks nothing. [review]
+- The build script type-checks before Vite builds. [review]
 - A module augmentation (`declare module 'vue' { … }`) lives in a file that is itself a module, with a top-level import or export. In a script file such as `vite-env.d.ts` it replaces the module instead. [review]
 - No `as` cast where a typed interface works, and no `Number()` or `String()` on a value already of that type. [review]
 - Copy keyed by a backend enum is a `Record<Enum, …>`, so a new value fails the type-check until it has copy. [review]
-- Front-end API types are generated from the OpenAPI spec with openapi-typescript, into a committed file that is never edited by hand. [CI]
-- The generated types are the only API types. Code imports them through the aliases in `types/index.ts`, and only client-only shapes are written by hand. [review]
-- All HTTP goes through one API client composable, and every backend path is a typed function in one endpoints module. Nothing else calls `fetch`, a service worker excepted. [review]
+- Code imports the generated API types through the aliases in `types/index.ts`. [review]
 - The API client raises one structured error: status, code, the server's message and field errors. The UI shows the server's message rather than re-wording it at each call site. [test]
 - A composable never swallows a failure: it returns a result or toasts what failed. It stays quiet only on a 401, which signs the user out. [test]
 - A fire-and-forget call toasts on failure and never rejects, and `app.config.errorHandler` toasts anything uncaught. [test]
@@ -84,24 +85,26 @@ Each rule ends with how it is checked. Names are in [naming.md](naming.md), CSS 
 - A page's title, and what the shared chrome shows for it, are typed route `meta`. They are never set in each view or worked out in the navbar. [review]
 - Shared logic goes in composables, and shared values in one constants module, imported rather than hard-coded. [review]
 - Code imports from `src/` through the `@/` alias. [review]
-- Targets are evergreen browsers: no `browserslist`, no polyfills, TypeScript's `lib` and `target` matching the bundler's (ES2022), and newer APIs feature-detected. [review]
+- Targets are evergreen browsers: no `browserslist`, no polyfills, and newer APIs feature-detected. [review]
+- TypeScript's `lib` is ES2022 with the DOM, in line with Vite's default build target, as `lint/web`'s `tsconfig.app.json` sets it (from `@vue/tsconfig`), so a built-in newer than that fails the type-check. Its `target` stays ESNext, since Vite, not TypeScript, compiles for the browser. [lint: vue-tsc lib]
 
-Components come from shared-components-vue first ([components.md](components.md)), and templates meet [accessibility.md](accessibility.md). The API's own conventions are in [api-and-realtime.md](api-and-realtime.md).
+Components come from shared-components-vue first ([components.md](components.md)), and templates meet [accessibility.md](accessibility.md). The API's own conventions are in [api-and-realtime.md](api-and-realtime.md), the front end's side of it among them: the generated types, and the one client module every request goes through ([Front-end client](api-and-realtime.md#front-end-client)).
 
 ## PHP
 
-- Enforced by the shared `lint/php` configs, run in CI: PHP CS Fixer on PER-CS 3.0 with no unused imports and a trailing comma on multi-line arrays and parameter lists (not on call arguments); PHPStan level 8 with the strict and deprecation rules over the app and its tests (no `empty()`, no short ternary, boolean conditions only, typed array generics); and Rector's dead-code set. There is no line-length limit. [lint: PHP CS Fixer, PHPStan, Rector]
-- A project may raise PHPStan's level toward `max`, but never lowers it. [lint: PHPStan]
+- Enforced by the shared `lint/php` configs, run in CI: PHP CS Fixer on PER-CS 3.0 with no unused imports and a trailing comma on multi-line arrays and parameter lists (not on call arguments); PHPStan at level 8 over the app and its tests; and Rector's dead-code set. There is no line-length limit. [lint: PHP CS Fixer, PHPStan, Rector]
+- A project installs `phpstan/phpstan-strict-rules` and `phpstan/phpstan-deprecation-rules` with `phpstan/extension-installer`, which loads them, so PHPStan also refuses `empty()`, a short ternary and a non-boolean condition, and reports deprecated calls. The shared config can't install them. [review]
+- A project may raise PHPStan's level toward `max`, but never lowers it. [review]
 - Only findings that predate PHPStan's adoption sit in a baseline. New ones are fixed. [review]
-- Every PHP tool targets the PHP version the server runs (the fixer's migration set, Rector's PHP set, PHPStan's PHP version), so none writes syntax production can't run. [lint: PHP CS Fixer, Rector, PHPStan]
+- Every PHP tool targets the PHP version the server runs (the fixer's migration set, Rector's PHP set, PHPStan's PHP version), so none writes syntax production can't run. [review]
 - Time is UTC and comes from one clock helper, never `date()`. The entry point sets UTC as well. [review]
 - The suite runs under a far-off zone (`-d date.timezone=Pacific/Kiritimati`, UTC+14) to prove nothing depends on the server's zone. [test]
 
 ## Python
 
-- Enforced by the shared `lint/python/ruff.toml`, which the project's `pyproject.toml` extends (`[tool.ruff] extend = "shared/lint/python/ruff.toml"`): pycodestyle, pyflakes, import order, bugbear, pyupgrade, bandit's security checks, comprehensions, simplifications, return statements, pathlib over `os.path` and ruff's own rules, at a line length of 110, with `assert` allowed in `test_*.py` and `conftest.py`. ruff format is the formatter, with its defaults, and the target version comes from the project's `requires-python`. `python.yml` and `task shared:python:lint` run `ruff check`, `ruff format --check` and `mypy --strict`. [lint: ruff, mypy]
+- Enforced by the shared `lint/python/ruff.toml`, which the project's `pyproject.toml` extends (`[tool.ruff] extend = "shared/lint/python/ruff.toml"`): pycodestyle, pyflakes, import order, bugbear, pyupgrade, bandit's security checks, comprehensions, simplifications, return statements, pathlib over `os.path` and ruff's own rules, at a line length of 110, with `assert` allowed in `test_*.py`, `*_test.py` and `conftest.py`. ruff format is the formatter, with its defaults, and the target version comes from the project's `requires-python`. `python.yml` and `task shared:python:lint` run `ruff check`, `ruff format --check` and `mypy --strict`. [lint: ruff, mypy]
 - The project's own ruff rules follow the `extend`, each with its reason. Its per-file ignores go under `extend-per-file-ignores`, since a `per-file-ignores` table of its own replaces the shared one. [review]
-- Every type check is `mypy --strict`, passed on the command line, so the project's `[tool.mypy]` chooses what is checked (its packages, the tests among them) but can't turn strictness off. An override for a library without types names the library and states its reason. [lint: mypy]
+- The project's `[tool.mypy]` chooses what is checked (its packages, the tests among them) and loosens nothing `--strict` turns on, except in an override for a library without types, which names the library and states its reason. mypy reads such an override without complaint, so the reason is the reviewer's to check. [review]
 - Logs go through `logging` to standard output, which journald keeps. [review]
 - Values that cross a module's boundary are dataclasses, typed dicts or pydantic models, never bare dicts (`dict[str, Any]`). [review]
 - A web service runs under gunicorn in production, never under the framework's development server (see [deploy-and-ops.md](deploy-and-ops.md#services-and-systemd)). [review]
@@ -110,8 +113,8 @@ Components come from shared-components-vue first ([components.md](components.md)
 
 - Enforced by the shared `lint/dotnet` files, with `dotnet format --verify-no-changes` in CI: `analyzers.props` runs the .NET analyzers at `latest-recommended` and checks code style in the build, and `.globalconfig` sets `this.` on members, `var`, file-scoped namespaces with usings outside them, braces on multi-line bodies, readonly fields, the naming rules, and doc comments only where the name doesn't say it. [lint: .NET analyzers, dotnet format]
 - A project's exceptions go below the marker in its `.editorconfig`, each with its reason. [review]
-- C# builds have 0 warnings, in Debug and in Release. [CI]
-- Every build, local, deploy and CI, treats warnings as errors. The shared `dotnet.yml` input `warnings-as-errors` defaults to off, so each project turns it on. [CI]
+- CI's Release build has 0 warnings: `dotnet.yml`'s `warnings-as-errors` input is on by default, and a project leaves it on. [CI]
+- Every other build, local and deploy, Debug and Release, treats warnings as errors too, through `TreatWarningsAsErrors` in the project's `Directory.Build.props`, so a warning stops a build before CI's would. [review]
 
 ## PowerShell
 

@@ -43,12 +43,12 @@ One line of each, as `AGENTS.md` writes them:
 ```markdown
 ## Departures from the standards
 
-- No end-to-end suite: the app has no UI of its own, and its one page is a redirect the smoke check already fetches (testing.md, End-to-end).
+- No end-to-end suite: the app has no UI of its own, and its one page is a redirect the smoke check already fetches (testing.md, End-to-end (Playwright)).
 
 ## Not yet meeting the standards
 
-- Since 2026-11-13: no tsconfig.vitest.json for the specs (testing.md, Vitest).
-- Since 2026-11-14: the archive's muted text is below AA contrast; waiting on the owner's choice of color (accessibility.md, Contrast).
+- Since 2026-11-13: no tsconfig.vitest.json for the specs (testing.md, Vitest (Vue, React and TypeScript)).
+- Since 2026-11-14: the archive's muted text is below AA contrast; waiting on the owner's choice of color (accessibility.md, Color and contrast).
 ```
 
 The first is a departure: its reason holds today. The second is a gap the project can close. The third waits on the owner, so it is a gap too, and names what it waits for.

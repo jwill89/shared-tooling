@@ -23,6 +23,8 @@ export declare function vitestDefaults(options?: VitestDefaultsOptions): {
   environment: 'jsdom' | 'node'
   include: string[]
   setupFiles: string[]
+  /** TZ is UTC in every test worker. */
+  env: { TZ: 'UTC' }
   testTimeout: number
   /** Set from CI_CPUS, when it is: one worker for each CPU but one. */
   maxWorkers?: number

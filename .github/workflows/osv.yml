@@ -7,10 +7,14 @@ name: Vulnerabilities
 #
 # An advisory in lint, test or build tooling whose fix no dependent's range takes is
 # passed over by an osv-scanner.toml beside that lockfile, from
-# repo/osv-scanner.example.toml (standards/packages.md); the scanner reads it there.
+# repo/osv-scanner.example.toml; the scanner reads it there.
 #
 #   osv:
 #     uses: jwill89/shared-tooling/.github/workflows/osv.yml@v1.0.0
+#
+# A new advisory against a lockfile nobody changes shows only at the next run, so the same
+# call also goes in a weekly workflow of its own, on `schedule` (README.md, Adding it to a
+# project).
 
 on:
   workflow_call:
@@ -29,8 +33,9 @@ permissions:
 
 jobs:
   osv:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
       CI_TOOLS: ${{ github.workspace }}/${{ inputs.shared-path }}/ci
@@ -40,8 +45,10 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      # The scanner builds with `go run`, at the Go shared-tooling's own module names; its
-      # build comes back from the cache until the script pins another release.
+      # The script builds the scanner once with `go install`, with the Go that
+      # shared-tooling's own module names, and runs it as itself; on a fresh runner the
+      # install relinks from Go's build cache, which comes back from GitHub's cache until
+      # the script pins another release.
       - uses: actions/setup-go@v7
         with:
           go-version-file: ${{ inputs.shared-path }}/lint/go/go.mod

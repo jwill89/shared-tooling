@@ -68,7 +68,18 @@ foreach ($line in Get-Content -LiteralPath $ProfilePath | Select-Object -Skip 1)
 
 $total = ($blocks.Values | Measure-Object -Property Statements -Sum).Sum
 $reached = ($blocks.Values | Where-Object Covered | Measure-Object -Property Statements -Sum).Sum
-$percent = if ($total) { 100 * $reached / $total } else { 100 }
+
+# A profile that counts nothing (no package with statements, or every file excluded)
+# reaches no floor above 0: it says nothing about the tests.
+if (-not $total) {
+    if ($Floor -gt 0) {
+        Write-Host ('statements: none counted (floor {0,4:N1}%)  BELOW THE FLOOR' -f $Floor)
+        exit 1
+    }
+    Write-Host 'statements: none counted (no floor)'
+    exit 0
+}
+$percent = 100 * $reached / $total
 
 $verdict = if ($percent -ge $Floor) { '' } else { '  BELOW THE FLOOR' }
 Write-Host ('statements {0,5:N1}% (floor {1,4:N1}%){2}' -f $percent, $Floor, $verdict)

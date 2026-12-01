@@ -51,22 +51,22 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 
 ## Vitest (Vue, React and TypeScript)
 
-- Specs live in `src/__tests__/`, named `*.spec.ts`. [review]
+- Specs live in `src/__tests__/`, named `*.spec.ts` (`*.spec.tsx` for a React component), never beside the code. [review]
 - The Vitest config lives inside `vite.config.ts`, as `test: vitestDefaults({ ... })` from the shared `test/web` preset, and adds only the include, the floor and a setup file. [review]
-- The preset sets jsdom, puts mocks and stubbed globals back after each test, measures v8 coverage over all of `src`, runs a worker for each CPU but one of a CI job's share when `CI_CPUS` gives it, and makes `waitTimeout` `expect.poll`'s default, so a project doesn't restate any of that. [CI]
-- A spec waits for what the app does in its own time (a list opening, a request answered, a route followed) with `soon()` from `test/web/wait.js` or with `expect.poll`, both at `waitTimeout`; a `vi.waitFor` or `vi.waitUntil` names its own timeout. [lint: no-restricted-syntax]
+- The preset sets jsdom, runs every spec with `TZ=UTC`, puts mocks and stubbed globals back after each test, measures v8 coverage over all of `src`, runs a worker for each CPU but one of a CI job's share when `CI_CPUS` gives it, and makes `waitTimeout` `expect.poll`'s default, so a project doesn't restate any of that. [CI]
+- A spec waits for what the app does in its own time (a list opening, a request answered, a route followed) with `soon()` from `test/web/wait.js` or with `expect.poll`, both at `waitTimeout`; a `vi.waitFor` or `vi.waitUntil` names its own timeout. [lint: ESLint no-restricted-syntax]
 - Tests that need a DOM run on jsdom, the preset's default; a suite with no DOM test passes `environment: 'node'`. [review]
 - The setup file stands in only for browser APIs jsdom lacks. [review]
 - A React app's specs use the same preset and the same rules; only the mounting library differs. [review]
 - Specs import `describe`, `it`, `expect` and `vi` from `vitest` (`globals: false`) and type-check under their own `tsconfig.vitest.json`, so app code stays free of Node types. [CI]
 - That file lists the app's own config first and `lint/web`'s base after it, which adds Node's types and takes in the specs the app config leaves out: `"extends": ["./tsconfig.app.json", "@jwill89/lint-web/tsconfig.vitest.json"]`. `web.yml` fails an app with Vitest specs that has no such file, or one that leaves a spec out, then type-checks the specs with it (vue-tsc where the app has it, else tsc); `task shared:web:specs` runs the same locally. [CI]
-- An app with one `tsconfig.json` and its specs beside the code (`*.test.ts`) does the same with that file: its `tsconfig.json` leaves the specs out (`"exclude": ["src/**/*.test.ts"]`), so the app's own check never sees Node's types, and its `tsconfig.vitest.json` is `"extends": ["./tsconfig.json", "@jwill89/lint-web/tsconfig.vitest.json"]` with `"include": ["src/**/*.ts"]`. [CI]
+- An app with one `tsconfig.json` does the same with that file: its `tsconfig.json` leaves the specs out (`"exclude": ["src/__tests__"]`), so the app's own check never sees Node's types, and its `tsconfig.vitest.json` is `"extends": ["./tsconfig.json", "@jwill89/lint-web/tsconfig.vitest.json"]` with `"include": ["src/**/*.ts"]`. [CI]
 - `task shared:update` writes `tsconfig.vitest.json` where it is missing, extending `tsconfig.app.json` (or the lone `tsconfig.json`) and then the base, or adds the base to an `extends` that lacks it, and names what it can't put right; `task shared:web:specs -- --fix` does the same at any time. [review]
 - Component and view specs mount with `@vue/test-utils` and fake the server at one seam: a stubbed `fetch`, a mocked `useApi`, or a `stubApi` that fails the test on any call it didn't declare. [review]
 - Module-level state is reset in `beforeEach`. [review]
 - Every new composable, component and view gets a spec that covers the states and error paths a user can reach, not only the happy path. [review]
 - An interactive component is driven the way a user drives it. [review]
-- A component spec runs axe on what the component renders (see [accessibility.md](accessibility.md)). [axe]
+- A component spec runs axe on what the component renders (see [accessibility.md](accessibility.md)); `test/a11y` runs only in Playwright, so the spec brings its own. [review]
 - Where jsdom can't compute a CSS behavior, such as container-query units, the spec asserts the stylesheet source instead. [test]
 
 ## Go
@@ -95,10 +95,10 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 ## End-to-end (Playwright)
 
 - Each site's basic suite opens every main page by its address and checks that it shows its data. [test]
-- Every main page passes axe at WCAG 2.2 AA, the floor under the AAA target (`axeViolations` from `test/a11y`), with no page error and no CSP refusal; [accessibility.md](accessibility.md) says how AAA is checked. [axe]
+- Every main page loads with no page error and no CSP refusal, and passes axe as [accessibility.md](accessibility.md#target-and-checks) sets the bar. [test]
 - One more spec runs the key user flow. [review]
 - CI runs the suite through `e2e.yml`, after the backend and front-end jobs pass (the caller's `needs:`). [CI]
-- Specs find elements by role and label (`getByRole`, `getByLabel`), never by a Bulma, PrimeVue or Tailwind class, so they still pass when an app swaps in the component kit. [review]
+- Specs find elements by role and label (`getByRole`, `getByLabel`), never by a Bulma, PrimeVue or Tailwind class, so they test what assistive technology sees and still pass when an app swaps in the component kit. [review]
 - The suite runs the real built app (the real binary, or PHP served through the production routing so pages get the real CSP) on a throwaway database in the OS temp folder, built by the migrations and seeded. A Python app may run under its framework's own server for the suite, since gunicorn has no Windows build and the framework serves the same app, headers and CSP; `e2e.yml` sets up its Python and `.venv` (`python-version-file`). [CI]
 - The prepare script refuses any database path inside the checkout. [test]
 - Anything that leaves the app, such as mail or an outside API, is dry-run. [review]

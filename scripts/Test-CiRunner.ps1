@@ -14,7 +14,8 @@
                      config and a distro's processors and memory: the defaults, and each
                      setting given, too large or too small for the distro
       Read-CiConfig  the settings it refuses: Cpus, MaxJobs and JobCpus must each be a
-                     whole number of 1 or more, and IdleMinutes one of 0 or more
+                     whole number of 1 or more, IdleMinutes one of 0 or more, and Name
+                     at most 32 long with WindowsRepos
       Remove-CiGitHubRunner
                      with gh swapped for a function in the module's scope: it deregisters
                      only this machine's runners, lists the ones GitHub keeps as running a
@@ -30,6 +31,19 @@
                      again, a wait ends by its -TimeoutSeconds when every call hangs, and
                      neither the status nor a stop asks Docker in a distro that doesn't
                      answer
+      Test-CiDistro, Test-CiJobRunning, Limit-CiCache, Stop-CiStack, Get-CiUnsafeRepo,
+      Step-CiWindowsUpdate, Get-CiSourceDigest
+                     with WSL, Docker, gh and the Windows scaler's stop swapped the same
+                     way: WSL's list is read and its hang fails; a job counts from a
+                     Windows job's folder or a Linux job's container, none in a distro
+                     that isn't running and one when WSL doesn't answer; a stopped job's
+                     container goes before the cache volume, and a volume Docker keeps is
+                     noted; a stop shuts the distro down when GitHub can't be reached; a
+                     public repo that doesn't hold outside contributors' runs for
+                     approval is named, a private one isn't asked about; the Windows
+                     scaler restarts on a new runner only once no Windows job runs, and
+                     the older runner and build go after it; and a build's digest is
+                     its files' in name order, CRs taken out, then its build arguments
 
     Prints ok or FAIL for each case, and exits 1 when any fails. Nothing here starts WSL,
     Docker or gh.
@@ -119,6 +133,9 @@ try {
         @{ Name = 'a fraction of a minute idle is refused'; Lines = 'IdleMinutes = 1.5'; Error = "IdleMinutes '1.5' isn't a whole number of 0 or more" }
         @{ Name = 'an idle stop below 0 is refused'; Lines = 'IdleMinutes = -5'; Error = "IdleMinutes '-5' isn't a whole number of 0 or more" }
         @{ Name = 'an idle stop in words is refused'; Lines = "IdleMinutes = 'an hour'"; Error = "IdleMinutes 'an hour' isn't a whole number of 0 or more" }
+        @{ Name = 'a name of 33 is taken without Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz0123456'"; Error = '' }
+        @{ Name = 'a name of 33 is refused with Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz0123456'`n    WindowsRepos = @('app')"; Error = 'at most 32 long with WindowsRepos' }
+        @{ Name = 'a name of 32 is taken with Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz012345'`n    WindowsRepos = @('app')"; Error = '' }
     )
     $path = Join-Path $scratch 'runners.psd1'
     foreach ($case in $configCases) {
@@ -359,6 +376,157 @@ try {
         $results
     } $configPath
     foreach ($case in $distroCases) {
+        if ($case.Pass) {
+            Write-Host "ok    $($case.Area): $($case.Name)"
+        } else {
+            $failed++
+            Write-Host "FAIL  $($case.Area): $($case.Name): $($case.Detail)"
+        }
+    }
+
+    # WSL, Docker, gh and the Windows scaler's stop, played by functions in the module's
+    # scope: Invoke-CiProcess answers each call with the first of the scene's rules whose
+    # pattern matches its arguments (exit 0 and no output when none does), and gh with
+    # the scene's answers by the start of its arguments.
+    $fixCases = & $module {
+        param($configPath)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        $scene = @{ Rules = @(); Gh = @() }
+        $results = [System.Collections.Generic.List[object]]::new()
+        $log = Join-Path $script:LogDir 'supervisor.log'
+        function Invoke-CiProcess {
+            param([string] $FilePath, [string[]] $ArgumentList, [int] $TimeoutSeconds, [string] $InputText)
+            $line = $ArgumentList -join ' '
+            $calls.Add("$FilePath $line [$TimeoutSeconds s]$(if ($InputText) { ' with input' })")
+            foreach ($rule in $scene.Rules) {
+                if ($line -match $rule[0]) {
+                    Set-Variable -Name LASTEXITCODE -Value $rule[1] -Scope Global
+                    return $rule[2]
+                }
+            }
+            Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global
+        }
+        function gh {
+            $line = $args -join ' '
+            $calls.Add("gh $line")
+            foreach ($answer in $scene.Gh) {
+                if ($line.StartsWith($answer[0])) {
+                    Set-Variable -Name LASTEXITCODE -Value $answer[1] -Scope Global
+                    return $answer[2]
+                }
+            }
+            Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global
+        }
+        function Stop-CiWindowsScaler {
+            [CmdletBinding(SupportsShouldProcess)]
+            param()
+            if ($PSCmdlet.ShouldProcess('the Windows scaler', 'Stop')) {
+                $calls.Add('stop the windows scaler')
+            }
+        }
+        function Use-Scene {
+            param([object[]] $Rules = @(), [object[]] $Gh = @())
+            $calls.Clear()
+            $scene.Rules = $Rules
+            $scene.Gh = $Gh
+            Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+        }
+        function Add-Case {
+            param([string] $Name, [bool] $Pass, [string] $Said = '')
+            $results.Add([pscustomobject]@{ Area = $area; Name = $Name; Pass = $Pass; Detail = "called $($calls -join '; '); said $Said" })
+        }
+        function Get-Thrown {
+            param([scriptblock] $Run)
+            try {
+                & $Run 6>$null | Out-Null
+                ''
+            } catch {
+                "$_"
+            }
+        }
+        $listed = , @('--list --running --quiet', 0, @('Ubuntu', 'ci-runner', ''))
+        $config = Read-CiConfig -Path $configPath
+        $jobs = Join-Path $script:WindowsDir 'jobs'
+
+        $area = 'Test-CiDistro'
+        Use-Scene -Rules (, @('--list --quiet', 0, @('Ubuntu', 'ci-runner', '')))
+        Add-Case -Name 'finds a distro in the list WSL gives' -Pass ((Test-CiDistro -Distro 'ci-runner') -and -not (Test-CiDistro -Distro 'other'))
+        Use-Scene -Rules (, @('--list', 255, 'Windows Subsystem for Linux has no installed distributions.'))
+        Add-Case -Name 'finds none when WSL has no distros' -Pass (-not (Test-CiDistro -Distro 'ci-runner'))
+        Use-Scene -Rules (, @('--list', 124, @()))
+        $said = Get-Thrown { Test-CiDistro -Distro 'ci-runner' -Running }
+        Add-Case -Name "fails when WSL doesn't list its distros in time" -Said $said -Pass ($said -match "WSL didn't list its distros within 30 s")
+
+        $area = 'Test-CiJobRunning'
+        New-Item -ItemType Directory -Force -Path (Join-Path $jobs 'wsl-windows-1') | Out-Null
+        Use-Scene
+        Add-Case -Name "counts a Windows job's folder, asking WSL nothing" -Pass ((Test-CiJobRunning -Config $config -Kind Windows) -and (Test-CiJobRunning -Config $config) -and -not $calls.Count)
+        Remove-Item -LiteralPath (Join-Path $jobs 'wsl-windows-1') -Recurse -Force
+        Use-Scene -Rules (, @('--list --running --quiet', 0, @('Ubuntu')))
+        Add-Case -Name "counts none in a distro that isn't running, without starting it" -Pass (-not (Test-CiJobRunning -Config $config) -and -not ($calls -match 'docker|--exec'))
+        Use-Scene -Rules ($listed + , @('docker ps', 0, 'f00d'))
+        Add-Case -Name "counts a Linux job's container" -Pass ((Test-CiJobRunning -Config $config -Kind Linux) -and -not (Test-CiJobRunning -Config $config -Kind Windows))
+        Use-Scene -Rules (, @('--list', 124, @()))
+        Add-Case -Name "counts one when WSL doesn't answer" -Pass (Test-CiJobRunning -Config $config)
+
+        $area = 'Limit-CiCache'
+        Use-Scene -Rules ($listed + @(
+                , @('du -sb', 0, '40000000000')
+                , @('status=exited', 0, 'dead1')
+                , @('docker ps --quiet --filter label=ci-runner\.job$', 0, @())
+                , @('docker volume rm', 1, 'Error response from daemon: remove ci-cache: volume is in use')
+            ))
+        $said = Get-Thrown { Limit-CiCache -Config $config }
+        $removed = [array]::IndexOf($calls.ToArray(), @($calls | Where-Object { $_ -match 'docker rm --force dead1 ' })[0])
+        $volume = [array]::IndexOf($calls.ToArray(), @($calls | Where-Object { $_ -match 'docker volume rm' })[0])
+        Add-Case -Name "removes a stopped job's container before the volume" -Said $said -Pass ($removed -ge 0 -and $volume -gt $removed)
+        Add-Case -Name 'notes a volume Docker keeps, and goes on' -Said $said -Pass (-not $said -and @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -match "Couldn't empty the Linux jobs' cache.*volume is in use" }).Count -eq 1)
+
+        $area = 'Stop-CiStack'
+        Use-Scene -Rules $listed -Gh (, @('api repos/owner/app/actions/runners', 1, 'error connecting to api.github.com'))
+        $said = Get-Thrown { Stop-CiStack -Config $config }
+        Add-Case -Name "shuts the distro down when GitHub can't be reached" -Said $said -Pass (-not $said -and @($calls)[-1] -match '--terminate ci-runner')
+        Add-Case -Name 'notes the registrations left in supervisor.log' -Said $said -Pass (@(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -match "Couldn't deregister this machine's runners.*error connecting" }).Count -eq 1)
+
+        $area = 'Get-CiUnsafeRepo'
+        $owned = @{ Owner = 'owner'; Repos = @('open', 'weak', 'closed'); Name = 'wsl' }
+        Use-Scene -Gh @(
+            , @('api repos/owner/open/actions', 0, 'all_external_contributors')
+            , @('api repos/owner/open', 0, 'public')
+            , @('api repos/owner/weak/actions', 0, 'first_time_contributors')
+            , @('api repos/owner/weak', 0, 'public')
+            , @('api repos/owner/closed', 0, 'private')
+        )
+        $unsafe = @(Get-CiUnsafeRepo -Config $owned)
+        Add-Case -Name "lists a public repo that doesn't hold every outside contributor's runs" -Said ($unsafe -join ', ') -Pass (($unsafe -join ',') -eq 'weak (first_time_contributors)')
+        Add-Case -Name "asks nothing more of a private repo" -Pass (-not ($calls -match 'closed/actions'))
+        Add-Case -Name 'names the setting that fixes it' -Pass ((Get-CiRefusal -Config $owned -Unsafe $unsafe) -match 'approval_policy=all_external_contributors.*step 5')
+        Use-Scene -Gh (, @('api repos/owner/open', 1, 'HTTP 502'))
+        $said = Get-Thrown { Get-CiUnsafeRepo -Config $owned }
+        Add-Case -Name "fails when GitHub can't say" -Said $said -Pass ($said -match "Couldn't read whether open is public: HTTP 502")
+
+        $area = 'Step-CiWindowsUpdate'
+        $bin = Join-Path $script:WindowsDir 'bin'
+        $old = Join-Path $script:WindowsDir 'runner-1.0.0'
+        $new = Join-Path $script:WindowsDir 'runner-2.0.0'
+        New-Item -ItemType Directory -Force -Path $old, $new, $bin, (Join-Path $jobs 'wsl-windows-2') | Out-Null
+        Set-Content -LiteralPath (Join-Path $bin 'scaler-aaa.exe'), (Join-Path $bin 'scaler-bbb.exe') -Value 'exe'
+        $next = [pscustomobject]@{ RunnerDir = $new; Scaler = Join-Path $bin 'scaler-bbb.exe' }
+        Use-Scene
+        $moved = Step-CiWindowsUpdate -Config $config -Next $next
+        Add-Case -Name 'waits while a Windows job runs' -Pass (-not $moved -and -not $calls.Count -and (Test-Path -LiteralPath $old))
+        Remove-Item -LiteralPath (Join-Path $jobs 'wsl-windows-2') -Recurse -Force
+        Use-Scene
+        $moved = Step-CiWindowsUpdate -Config $config -Next $next 6>$null
+        $left = @(Get-ChildItem -LiteralPath $script:WindowsDir -Directory -Filter 'runner-*') + @(Get-ChildItem -LiteralPath $bin -File) | ForEach-Object Name
+        Add-Case -Name 'restarts the scaler once none runs, then removes the older runner and build' -Said ($left -join ', ') -Pass ($moved -and ($calls -join ';') -eq 'stop the windows scaler' -and ($left -join ',') -eq 'runner-2.0.0,scaler-bbb.exe')
+
+        $area = 'Get-CiSourceDigest'
+        $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("a.go`ny`0b.go`nx`n`0ARG=1"))).Substring(0, 12).ToLowerInvariant()
+        Add-Case -Name 'digests the files in name order, CRs out, then the extras' -Pass ((Get-CiSourceDigest -Files @{ 'b.go' = "x`r`n"; 'a.go' = 'y' } -Extra 'ARG=1') -eq $expected)
+        $results
+    } $configPath
+    foreach ($case in $fixCases) {
         if ($case.Pass) {
             Write-Host "ok    $($case.Area): $($case.Name)"
         } else {

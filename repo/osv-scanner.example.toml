@@ -2,17 +2,28 @@
 # needs them as osv-scanner.toml (web/osv-scanner.toml, frontend/osv-scanner.toml): the
 # scanner reads the file next to the lockfile it scans, and so does web.yml's npm audit,
 # which matches an entry by the advisory's GHSA id. Keep only the entries a lockfile
-# has. standards/packages.md has the rule: an advisory is passed over only when it reaches
-# nothing that ships (lint, test and build tooling) and no fix fits its dependents' ranges,
-# each with its reason and a date, three months out, when it is looked at again.
+# has. An advisory is passed over only when it reaches nothing that ships (lint, test and
+# build tooling) and no fix fits its dependents' ranges, each with its reason and a date,
+# three months out, when it is looked at again. The entry runs out at the start of that
+# day, local time, as OSV-Scanner reads it.
 
 # minimatch 7.0.0 to 11.0.0: denial of service from a crafted glob pattern. It comes with
-# ESLint 10, @eslint/config-array, typescript-eslint and eslint-plugin-jsx-a11y-x (lint/web),
-# which all require ^10.2, and the fix is 11.0.1. Our own lint config writes every pattern.
+# eslint-plugin-jsx-a11y-x 0.2.0, the React lint config's accessibility rules (lint/web),
+# which requires ^10.2.5, and the fix is 11.0.1. The shared lint configs write every pattern
+# it matches.
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2027-02-07
-reason = "Dev tooling only (ESLint through lint/web); the fix, minimatch 11.0.1, is outside ESLint's ^10.2 range."
+reason = "Dev tooling only (eslint-plugin-jsx-a11y-x 0.2.0 through lint/web); the fix, minimatch 11.0.1, is outside its ^10.2.5 range."
+
+# minimatch 7.4.0 to 11.0.7: minimatch.escape() returns a pattern that matches more or less
+# than the text it was given. The same copy as above, through lint/web: the plugin's newest
+# release still requires ^10.2.5, no 10.x carries the fix, 11.0.8, and the plugin never
+# calls escape().
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-03-01
+reason = "Dev tooling only (eslint-plugin-jsx-a11y-x 0.2.0 through lint/web), which never calls minimatch.escape(); the fix, minimatch 11.0.8, is outside its ^10.2.5 range."
 
 # glob 11 and 13: an aborted search can go on reading the file system. It comes with
 # @vue/test-utils (js-beautify) and Workbox's build (vite-plugin-pwa), which require glob 11

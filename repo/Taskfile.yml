@@ -6,20 +6,20 @@
 # They run in the including repo's folder, named shared:<task> (`task shared:lint:scripts`),
 # and its own tasks call them (`- task: shared:lint:scripts`). The project keeps its own
 # `deploy`, `lint`, `test`, `check` and the rest; `shared:deploy` is the plain form most
-# of them wrap. The names follow what the projects' Taskfiles already use.
+# of them wrap.
 #
 # A project's `task deploy` deploys everything it has, in order: the backend, then the
 # front end, then the plugin (only when its version is new, the script's -IfNewer). A
 # project whose parts ship separately adds `deploy:backend`, `deploy:frontend` and
-# `deploy:plugin` for one part each, and has no `deploy:both` or `deploy:all`
-# (standards/deploy-and-ops.md). One whose parts ship in one archive keeps `deploy` alone.
+# `deploy:plugin` for one part each, and has no `deploy:both` or `deploy:all`, since
+# `deploy` already does them all. One whose parts ship in one archive keeps `deploy` alone.
 # Each ships the newest release CI tagged on main, built in its own checkout, and does
 # nothing when the host already runs it; `task deploy -- -Force` deploys it again.
 #
 # A project's `task push` wraps `shared:push`: it takes the in-range updates Dependabot
 # would open (`shared:deps`), starts this machine's runners when the repo's CI uses them
-# (`shared:runner:start`), pushes, and follows the CI run, which does the checking
-# (standards/packages.md, Updates).
+# (`shared:runner:start`), pushes, and follows the CI run, which checks the updates with
+# everything else, so nothing is checked twice before the push.
 #
 # A project's `task check` calls `shared:docs:check` for everything docs.yml checks, so a
 # check docs.yml gains arrives with the release, and adds the checks whose numbers and
@@ -31,17 +31,20 @@ vars:
   SHARED: '{{.TASKFILE_DIR}}/..'
   # The Python of a project's .venv, which python:setup makes.
   PY: '{{if eq OS "windows"}}.venv/Scripts/python.exe{{else}}.venv/bin/python{{end}}'
+  # The tools' versions, as the shared workflows' inputs default them (pwsh.yml, docs.yml).
+  PSSCRIPTANALYZER_VERSION: 1.25.0
+  MARKDOWNLINT_CLI2_VERSION: 0.24.0
 
 tasks:
   lint:scripts:
     desc: PSScriptAnalyzer, with the shared settings, on every tracked PowerShell file
     cmds:
-      - pwsh -NoProfile -File "{{.SHARED}}/lint/pwsh/Invoke-ScriptLint.ps1"
+      - pwsh -NoProfile -File "{{.SHARED}}/lint/pwsh/Invoke-ScriptLint.ps1" -AnalyzerVersion {{.PSSCRIPTANALYZER_VERSION}}
 
   lint:md:
     desc: markdownlint on the repo's Markdown, through its .markdownlint-cli2.jsonc
     cmds:
-      - npx --yes markdownlint-cli2@0.24.0
+      - npx --yes markdownlint-cli2@{{.MARKDOWNLINT_CLI2_VERSION}}
 
   repo:sync:
     desc: Copy the shared .editorconfig and .gitattributes in, keeping the repo's own lines

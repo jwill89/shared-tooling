@@ -93,10 +93,10 @@ Each project sets its own cache headers, starting from this baseline. A project 
 
 ## Front-end client
 
-- Front-end API types are generated from the committed spec with openapi-typescript (`npm run gen:types`), committed, and never edited by hand. [CI]
-- The types are regenerated after each spec change, and CI checks they are current. [CI]
-- Each entity the API sends is re-exported from the generated file. Only client-side shapes are written by hand. [review]
-- API calls go through one framework-free client module, called from composables. No other file calls `fetch(`, which a project's own lint rule can hold by refusing `fetch(` anywhere else. [review]
+- Front-end API types are generated from the committed spec with openapi-typescript (`npm run gen:types`), committed, and never edited by hand. [review]
+- The types are regenerated after each spec change, and the project's own CI job and `task check` fail when they are stale. [review]
+- The generated types are the only API types: each entity the API sends is re-exported from the generated file, and only client-side shapes are written by hand. [review]
+- API calls go through one framework-free client module, with every backend path a typed function there, and composables call it. No other file calls `fetch(`, a service worker excepted; a project's own lint rule can hold that by refusing `fetch(` anywhere else. [review]
 - A caller that must tell failures apart gets a discriminated result (`ok`, `status`, `error`, `data`, `networkError`). [review]
 
 ## Writes and retries
@@ -119,7 +119,8 @@ Each project sets its own cache headers, starting from this baseline. A project 
 
 Checks on URLs that users or admins set are in [security.md](security.md).
 
-- In Go, outbound HTTP calls share one client with a timeout (15 seconds) and are built with `http.NewRequestWithContext`, so a shutdown or a client disconnect cancels them. [lint: golangci noctx]
+- In Go, outbound HTTP calls share one client with a timeout (15 seconds). [review]
+- Each is built with `http.NewRequestWithContext`, so a shutdown or a client disconnect cancels it. [lint: golangci-lint noctx]
 - A keyed or CORS-restricted third-party API is called through a server-side proxy, so the key stays a server setting and the field mapping lives in one place. [review]
 - A third-party list that rarely changes is cached, with a fallback. [review]
 

@@ -20,8 +20,8 @@ function ciCpus() {
 }
 
 /**
- * The shared Vitest settings: jsdom for tests that need a DOM, mocks and stubbed
- * globals put back after each test, v8 coverage over all of src with a floor that only
+ * The shared Vitest settings: jsdom for tests that need a DOM, the clock in UTC, mocks
+ * and stubbed globals put back after each test, v8 coverage over all of src with a floor that only
  * rises, workers for the CPUs a CI job has, and waitTimeout for expect.poll.
  *
  *   // vite.config.ts
@@ -41,7 +41,7 @@ function ciCpus() {
  */
 export function vitestDefaults({
   environment = 'jsdom',
-  include = ['src/**/*.{test,spec}.ts'],
+  include = ['src/**/*.{test,spec}.{ts,tsx}'],
   setupFiles = [],
   floor,
   coverageExclude = [],
@@ -51,6 +51,9 @@ export function vitestDefaults({
     environment,
     include,
     setupFiles,
+    // Every spec reads the clock in UTC, so a date's day and hour come out the same on any
+    // desk and in CI. A spec whose window crosses a DST change pins a zone of its own.
+    env: { TZ: 'UTC' },
     // 15 s, not Vitest's 5: `task check` runs the tests beside lint and the scans, and a
     // file's first test imports the app cold, which under that load can take longer than
     // 5 s. A test that hangs still fails, later.

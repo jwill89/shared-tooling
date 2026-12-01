@@ -5,6 +5,14 @@ version: '3'
 includes:
   shared: ./repo/Taskfile.yml
 
+vars:
+  # The tools' versions, as ci.yml and the workflows it calls run them.
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOVULNCHECK_VERSION: v1.9.0
+  ACTIONLINT_VERSION: v1.7.12
+  RUFF_VERSION: 0.17.5
+  MYPY_VERSION: 2.4.0
+
 tasks:
   default:
     silent: true
@@ -31,9 +39,9 @@ tasks:
   lint:python:
     desc: The shared ruff config loads, linting and formatting test/python's script, which mypy --strict checks too, at the versions CI runs
     cmds:
-      - uvx ruff@0.17.5 check --config lint/python/ruff.toml --no-cache test/python
-      - uvx ruff@0.17.5 format --check --config lint/python/ruff.toml --no-cache test/python
-      - uvx mypy@2.4.0 --strict test/python
+      - uvx ruff@{{.RUFF_VERSION}} check --config lint/python/ruff.toml --no-cache test/python
+      - uvx ruff@{{.RUFF_VERSION}} format --check --config lint/python/ruff.toml --no-cache test/python
+      - uvx mypy@{{.MYPY_VERSION}} --strict test/python
 
   lint:go:
     desc: The golangci sync tool, linted by the template it ships, and its advisories
@@ -41,9 +49,8 @@ tasks:
     cmds:
       - go run . -dir . -check
       - go vet ./...
-      - golangci-lint run ./...
-      # The version go.yml defaults to, as CI runs it.
-      - go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run ./...
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
 
   scaler:
     desc: The runners' scaler, as ci.yml's scaler job checks it - its golangci config is current, vet, golangci-lint, govulncheck and its tests
@@ -53,28 +60,30 @@ tasks:
       # Both builds: the Linux one in its container, the Windows one for Windows jobs.
       - GOOS=linux go vet ./...
       - GOOS=windows go vet ./...
-      - golangci-lint run ./...
-      - go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-      - go test -shuffle=on ./...
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run ./...
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
+      # The race detector needs cgo, and so a C compiler, as CI's runners have.
+      - go test -race -shuffle=on ./...
 
   lint:workflows:
     desc: actionlint over every workflow, at the version CI runs
     cmds:
-      - go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - go run github.com/rhysd/actionlint/cmd/actionlint@{{.ACTIONLINT_VERSION}}
 
   presets:
-    desc: Every lint/web config and test preset loads from its own install
+    desc: Every lint/web config and test preset loads from its own install, each config lints lint/web/fixtures with the findings expected, the ESLint exports' declarations type-check, and each package ships what it exports or imports
     cmds:
       - node scripts/test-presets.mjs
 
   test:scripts:
-    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, runner/CiRunner.psm1's limits and its calls into WSL, and repo/Update-SharedTooling.ps1 in a project whose path isn't ASCII
+    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, runner/CiRunner.psm1's limits and its calls into WSL, repo/Update-SharedTooling.ps1 and repo/Test-SharedVersion.ps1 in a project whose path isn't ASCII, and scripts/New-Release.ps1 on a scratch repo whose hook refuses the commit
     cmds:
       - pwsh -NoProfile -File scripts/Test-NpmAudit.ps1
       - node scripts/test-npm-take-updates.mjs
       - pwsh -NoProfile -File scripts/Test-CiShare.ps1
       - pwsh -NoProfile -File scripts/Test-CiRunner.ps1
       - pwsh -NoProfile -File scripts/Test-SharedUpdate.ps1
+      - pwsh -NoProfile -File scripts/Test-NewRelease.ps1
 
   release:
     desc: Make a release (-- 1.1.0) - the version everywhere, the CHANGELOG entry and its links, a commit and a tag

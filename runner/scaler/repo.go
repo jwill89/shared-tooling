@@ -18,7 +18,24 @@ const (
 	runnerGroupID = 1
 	// idleGrace is how long a new runner may wait for a job before it can be retired.
 	idleGrace = 2 * time.Minute
+	// completionGrace is how long a runner that exited after its job is left out of a
+	// plan while its JobCompleted message hasn't come: that message's statistics are the
+	// first to stop counting the job.
+	completionGrace = time.Minute
 )
+
+// gitHub is what a repoScaler asks of GitHub's scale set service, beside the session it
+// polls: scaleset.Client, or a test's stand-in.
+type gitHub interface {
+	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	RemoveRunner(ctx context.Context, runnerID int64) error
+}
+
+// jobAcquirer acquires the jobs a message offers: scaleset.MessageSessionClient, or a
+// test's stand-in.
+type jobAcquirer interface {
+	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
+}
 
 // runner is one runner the backend runs, and the registration GitHub knows it by.
 type runner struct {
@@ -27,6 +44,8 @@ type runner struct {
 	started  time.Time
 	busy     bool
 	retiring bool
+	// completed is set once its job's JobCompleted message has come.
+	completed bool
 }
 
 // repoScaler keeps one repo's scale set supplied with a runner for each job GitHub
@@ -39,17 +58,20 @@ type repoScaler struct {
 	log     *slog.Logger
 
 	mu        sync.Mutex
-	github    *scaleset.Client
+	github    gitHub
 	scaleSet  int
 	runners   map[string]*runner
 	assigned  int
 	waiting   int
 	failures  int
 	holdUntil time.Time
+	// ended holds the runners that exited after a job before its JobCompleted message
+	// came, by when they exited: the last statistics still count their jobs.
+	ended map[string]time.Time
 }
 
 func newRepoScaler(repo string, config *Config, p *pool, b backend, log *slog.Logger) *repoScaler {
-	return &repoScaler{repo: repo, config: config, pool: p, backend: b, log: log, runners: map[string]*runner{}}
+	return &repoScaler{repo: repo, config: config, pool: p, backend: b, log: log, runners: map[string]*runner{}, ended: map[string]time.Time{}}
 }
 
 // run serves the repo until ctx ends, starting over after a failure: a lost connection,
@@ -111,7 +133,14 @@ func (s *repoScaler) serve(ctx context.Context) error {
 	lastID := 0
 	for {
 		pollCtx, cancel := context.WithCancel(ctx)
-		offered := s.pool.beginPoll(s.repo, cancel)
+		offered, poll := s.pool.beginPoll(s.repo, cancel)
+		if !poll {
+			// Woken between two polls, when the room changed or a runner exited: plan
+			// again before asking GitHub for more.
+			cancel()
+			s.converge(ctx, nil)
+			continue
+		}
 		msg, err := session.GetMessage(pollCtx, lastID, offered)
 		cut := pollCtx.Err() != nil
 		s.pool.endPoll(s.repo)
@@ -162,9 +191,9 @@ func (s *repoScaler) ensureScaleSet(ctx context.Context, github *scaleset.Client
 	return set, nil
 }
 
-// handle acquires the jobs on offer, notes which runners have started one, and scales
-// to the message's statistics.
-func (s *repoScaler) handle(ctx context.Context, session *scaleset.MessageSessionClient, msg *scaleset.RunnerScaleSetMessage) error {
+// handle acquires the jobs on offer, notes which runners have started or finished one,
+// and scales to the message's statistics.
+func (s *repoScaler) handle(ctx context.Context, session jobAcquirer, msg *scaleset.RunnerScaleSetMessage) error {
 	if len(msg.JobAvailableMessages) > 0 {
 		ids := make([]int64, 0, len(msg.JobAvailableMessages))
 		for _, job := range msg.JobAvailableMessages {
@@ -183,6 +212,14 @@ func (s *repoScaler) handle(ctx context.Context, session *scaleset.MessageSessio
 		s.log.Info("job started", "job", job.JobDisplayName, "run", job.WorkflowRunID, "runner", job.RunnerName)
 	}
 	for _, job := range msg.JobCompletedMessages {
+		// This message's statistics no longer count the job, so its runner, gone or not,
+		// needs no allowance.
+		s.mu.Lock()
+		if r, ok := s.runners[job.RunnerName]; ok {
+			r.completed = true
+		}
+		delete(s.ended, job.RunnerName)
+		s.mu.Unlock()
 		s.log.Info("job finished", "job", job.JobDisplayName, "run", job.WorkflowRunID, "result", job.Result, "runner", job.RunnerName)
 	}
 	s.converge(ctx, msg.Statistics)
@@ -191,31 +228,39 @@ func (s *repoScaler) handle(ctx context.Context, session *scaleset.MessageSessio
 
 // converge starts or retires runners so the repo has one for each job GitHub has
 // assigned it, as far as the machine has room: a job without a place waits until a
-// runner exits, whose exit cuts the waiting repos' polls short so they plan again. stats
-// is nil after a poll that ended empty, and the last ones stand.
+// runner exits, whose exit wakes the waiting repos so they plan again. stats is nil when
+// no new statistics came, and the last ones stand. A runner that exited after its job
+// before the statistics stopped counting it is left out of them meanwhile, so its job
+// gets no second runner.
 func (s *repoScaler) converge(ctx context.Context, stats *scaleset.RunnerScaleSetStatistic) {
+	now := time.Now()
 	s.mu.Lock()
 	if stats != nil {
 		s.assigned = stats.TotalAssignedJobs
 	}
+	for name, at := range s.ended {
+		if now.Sub(at) > completionGrace {
+			delete(s.ended, name)
+		}
+	}
+	assigned := max(0, s.assigned-len(s.ended))
 	views := make([]runnerView, 0, len(s.runners))
 	for name, r := range s.runners {
 		if !r.retiring {
 			views = append(views, runnerView{name: name, started: r.started, busy: r.busy})
 		}
 	}
-	start, retire := plan(s.assigned, views, time.Now(), idleGrace)
-	held := start > 0 && time.Now().Before(s.holdUntil)
+	start, retire := plan(assigned, views, now, idleGrace)
+	held := start > 0 && now.Before(s.holdUntil)
 	s.mu.Unlock()
 
 	if held {
 		start = 0
 	}
-	waiting := 0
-	if want := start; want > 0 {
-		start = s.pool.reserve(s.repo, want)
-		waiting = want - start
-	}
+	// Called for none too, which tells the pool the repo no longer waits for room.
+	want := start
+	start = s.pool.reserve(s.repo, want)
+	waiting := want - start
 	s.mu.Lock()
 	changed := waiting != s.waiting
 	s.waiting = waiting
@@ -248,6 +293,9 @@ func (s *repoScaler) startRunner(ctx context.Context) error {
 	s.mu.Lock()
 	github, setID := s.github, s.scaleSet
 	s.mu.Unlock()
+	if github == nil {
+		return errors.New("no connection to GitHub yet")
+	}
 	suffix, err := randomSuffix()
 	if err != nil {
 		return err
@@ -273,10 +321,12 @@ func (s *repoScaler) startRunner(ctx context.Context) error {
 }
 
 // adopt takes on a runner an earlier run of the scaler left running, and counts its place.
-// Its state is unknown, so it counts as busy: it exits after its job, or takes the next one.
+// Whether it has a job is unknown, so it counts as idle since it started: a plan with a
+// runner to spare may retire it, which GitHub refuses while it runs a job, and that
+// refusal marks it busy.
 func (s *repoScaler) adopt(ctx context.Context, f found) {
 	s.pool.add(s.repo)
-	s.track(ctx, f.name, &runner{id: f.runnerID, handle: f.handle, started: f.started, busy: true})
+	s.track(ctx, f.name, &runner{id: f.runnerID, handle: f.handle, started: f.started})
 	s.log.Info("took on a running runner", "runner", f.name)
 }
 
@@ -291,16 +341,22 @@ func (s *repoScaler) track(ctx context.Context, name string, r *runner) {
 // watch waits for a runner to exit, which it does after its one job, then removes what
 // it left and its registration and frees its place. When ctx ends it stops waiting, and
 // the backend's shutdown decides what becomes of the runner.
+//
+// A runner took a job if GitHub said it started one, or if it exited cleanly, as a
+// single-use runner does after its job: a quick job can end before its JobStarted message
+// is handled. One that took none and failed within idleGrace counts toward the repo's
+// backoff.
 func (s *repoScaler) watch(ctx context.Context, name string, r *runner) {
 	code, err := s.backend.wait(ctx, r.handle)
 	if err != nil {
 		return
 	}
-	ran := time.Since(r.started)
 
 	s.mu.Lock()
-	busy, retiring := r.busy, r.retiring
+	busy, retiring, completed := r.busy, r.retiring, r.completed
 	s.mu.Unlock()
+	ran := time.Since(r.started)
+	tookJob := busy || code == 0
 	if code != 0 && !retiring {
 		s.log.Warn("runner exited with an error", "runner", name, "exit", code, "output", s.backend.tail(ctx, r.handle))
 	}
@@ -310,9 +366,13 @@ func (s *repoScaler) watch(ctx context.Context, name string, r *runner) {
 	github := s.github
 	delete(s.runners, name)
 	switch {
-	case busy:
+	case retiring:
+	case tookJob:
 		s.failures = 0
-	case !retiring && ran < idleGrace:
+		if !completed {
+			s.ended[name] = time.Now()
+		}
+	case ran < idleGrace:
 		s.failures++
 		s.holdUntil = time.Now().Add(backoff(s.failures))
 	}
@@ -328,8 +388,8 @@ func (s *repoScaler) watch(ctx context.Context, name string, r *runner) {
 	s.log.Info("runner finished", "runner", name, "exit", code, "ran", ran.Round(time.Second))
 }
 
-// retire removes an idle runner. GitHub refuses to remove one that has just taken a job,
-// and that one stays.
+// retire removes an idle runner. GitHub refuses to remove one that has taken a job: that
+// one stays, marked busy when GitHub says it runs a job, so no plan tries it again.
 func (s *repoScaler) retire(ctx context.Context, name string) {
 	s.mu.Lock()
 	r, ok := s.runners[name]
@@ -342,10 +402,14 @@ func (s *repoScaler) retire(ctx context.Context, name string) {
 		return
 	}
 	if err := github.RemoveRunner(ctx, r.id); err != nil && !isNotFound(err) {
+		running := errors.Is(err, scaleset.JobStillRunningError)
 		s.mu.Lock()
 		r.retiring = false
+		if running {
+			r.busy = true
+		}
 		s.mu.Unlock()
-		s.log.Info("kept an idle runner GitHub wouldn't remove", "runner", name, "error", err)
+		s.log.Info("kept an idle runner GitHub wouldn't remove", "runner", name, "runningJob", running, "error", err)
 		return
 	}
 	// watch then sees the runner exit and frees its place.
@@ -353,7 +417,7 @@ func (s *repoScaler) retire(ctx context.Context, name string) {
 	s.log.Info("retired an idle runner", "runner", name)
 }
 
-func (s *repoScaler) unregister(ctx context.Context, github *scaleset.Client, id int64) {
+func (s *repoScaler) unregister(ctx context.Context, github gitHub, id int64) {
 	if github == nil {
 		return
 	}

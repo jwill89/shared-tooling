@@ -4,15 +4,24 @@
  * cannot (an unknown property or value, a rule shadowed by one before it, an
  * @import that browsers would ignore).
  *
+ * Every front end adds the palette rule too, with a message that names its token file,
+ * and turns it off for that file alone:
+ *
  *   // stylelint.config.js
- *   export default { extends: ['@jwill89/lint-web/stylelint'] }
- *
- * A project that keeps its colors as tokens adds the palette rule:
- *
  *   import { paletteRules } from '@jwill89/lint-web/stylelint'
  *   export default {
  *     extends: ['@jwill89/lint-web/stylelint'],
  *     rules: paletteRules('Use a token from tokens.css: var(--x)'),
+ *     overrides: [
+ *       {
+ *         files: ['src/assets/tokens.css'],
+ *         rules: {
+ *           'color-no-hex': null,
+ *           'color-named': null,
+ *           'declaration-property-value-disallowed-list': null,
+ *         },
+ *       },
+ *     ],
  *   }
  */
 export default {
@@ -42,7 +51,8 @@ export default {
  * color-mix(in srgb, var(--x) N%, transparent); the rule still lets the older channel
  * form, rgb(var(--x-rgb) / a), through for a project that hasn't moved off it yet.
  *
- * Turn it off for the file that defines the tokens with an `overrides` entry.
+ * Turn all three rules off for the file that defines the tokens with an `overrides`
+ * entry.
  *
  * @param {string} message What to write instead, naming the project's token file.
  */
@@ -52,10 +62,11 @@ export function paletteRules(message) {
     'color-named': ['never', { message }],
     'declaration-property-value-disallowed-list': [
       {
-        // rgb()/rgba()/hsl()/hsla() with literal channels, unless they are a token
-        // or pure black or white.
+        // A color function (rgb(), hsl(), hwb(), lab(), lch(), oklab(), oklch(),
+        // color()) with literal channels, unless they are a token or pure black or
+        // white. color-mix() is not one of them: it mixes what it is given.
         '/.*/': [
-          '/\\b(?:rgba?|hsla?)\\((?!\\s*(?:var\\(|(?:255[\\s,]+255[\\s,]+255|0[\\s,]+0[\\s,]+0)[\\s,/)]))/',
+          '/\\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\((?!\\s*(?:var\\(|(?:255[\\s,]+255[\\s,]+255|0[\\s,]+0[\\s,]+0)[\\s,/)]))/',
         ],
       },
       { message },

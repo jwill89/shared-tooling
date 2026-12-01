@@ -32,7 +32,7 @@ Which components to reach for is in [components.md](components.md).
 - goimports' local prefix is the module's name, so the module's own imports form a group of their own. [lint: golangci-lint goimports]
 - Packages are split by domain and named for it, in one short lowercase word (`media`, `tags`). [review]
 - A sentinel error is `ErrX` and an error type is `XError`. [lint: golangci-lint errname]
-- Enforced by revive's default rules in the shared golangci config: initialisms in one case (`userID`, `URL`), short and consistent receiver names, and error strings in lower case with no final full stop. [lint: golangci-lint revive]
+- Enforced by revive's default rules in the shared golangci config: initialisms in one case (`userID`, `URL`), short and consistent receiver names, and error strings in lower case with no final period. [lint: golangci-lint revive]
 
 ## Code identifiers
 

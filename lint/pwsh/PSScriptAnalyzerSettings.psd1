@@ -1,8 +1,9 @@
 # PSScriptAnalyzer for every repo's PowerShell: its default rules, and the one-true-brace
-# formatting the scripts are written in (its CodeFormattingOTBS preset). Point -Settings
-# here:
+# formatting the scripts are written in (its CodeFormattingOTBS preset). Lint with the
+# shared task, which runs Invoke-ScriptLint.ps1 at the pinned PSScriptAnalyzer version
+# with these settings, its rules apart where a bare Invoke-ScriptAnalyzer crashes cold:
 #
-#   Invoke-ScriptAnalyzer -Path scripts/deploy.ps1 -Settings shared/lint/pwsh/PSScriptAnalyzerSettings.psd1
+#   task shared:lint:scripts
 @{
     ExcludeRules = @(
         # The scripts tell whoever runs them what they are doing. Since PowerShell 5,

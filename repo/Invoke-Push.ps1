@@ -18,7 +18,8 @@
          commit that names them; CI checks them with the rest. One that something else
          holds back is named as not taken. A change to any file but the manifests and
          lockfiles (for Python, each .in file and the .txt compiled beside it) stops the
-         push and leaves everything uncommitted to look at.
+         push and leaves everything uncommitted to look at. The scan runs once: taking the
+         updates checks again only the folders they touched.
       3. Holds Dependabot's alerts to the osv-scanner.toml files
          (Sync-DependabotAlerts.ps1): an alert one passes over is dismissed with its
          reason, so Dependabot's security update job stops failing on it. A failure here
@@ -29,7 +30,8 @@
       5. git push.
       6. Follows each workflow run the pushed commit started, printing each job as it
          ends, and fails if a run fails, with the failed steps' log. A run still going
-         after -WaitMinutes is left to finish on its own.
+         after -WaitMinutes is left to finish on its own, and runs gh can't list are said
+         to be unknown, never passed.
 
     Majors are only listed at the end: Dependabot opens each alone, to be read first.
 
@@ -76,11 +78,16 @@ function Start-CiRunnerIfUsed {
     # jobs to them and they are stopped.
     [CmdletBinding(SupportsShouldProcess)]
     param()
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        return
+    }
     $label = gh variable get CI_RUNNER 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $label) {
         return
     }
-    if (-not (Get-ScheduledTask -TaskName 'CI runners' -ErrorAction SilentlyContinue)) {
+    # The runners are a Windows scheduled task, which no other system has.
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) -or
+        -not (Get-ScheduledTask -TaskName 'CI runners' -ErrorAction SilentlyContinue)) {
         Write-Warning "CI_RUNNER sends this repo's jobs to the '$label' runners, which this machine doesn't have; they queue until those runners are started."
         return
     }
@@ -92,8 +99,8 @@ function Start-CiRunnerIfUsed {
 
 function Wait-CiRun {
     # Follows the workflow runs commit $Sha started, printing each job as it ends to the
-    # host; returns only whether every run passed, or $null when CI started none or was
-    # still going at the end.
+    # host; returns only whether every run passed, or $null when CI started none, gh
+    # couldn't list them, or a run was still going at the end.
     param(
         [Parameter(Mandatory)] [string] $Sha,
         [Parameter(Mandatory)] [int] $Minutes
@@ -102,17 +109,35 @@ function Wait-CiRun {
     $runs = @()
     # A push's runs appear within seconds; a branch whose pushes start none shows none.
     $appear = (Get-Date).AddSeconds(90)
+    $listError = $null
     while (-not $runs -and (Get-Date) -lt $appear) {
         Start-Sleep -Seconds 5
-        $runs = @(gh run list --commit $Sha --json 'databaseId,workflowName,url' 2>$null | ConvertFrom-Json)
+        $listed = @(Invoke-Utf8Output { gh run list --commit $Sha --json 'databaseId,workflowName,url' 2>&1 })
+        if ($LASTEXITCODE -eq 0) {
+            $listError = $null
+            $runs = @($listed | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | Out-String | ConvertFrom-Json)
+        } else {
+            $listError = "$($listed -join ' ')".Trim()
+        }
     }
     if (-not $runs) {
-        Write-Host "No workflow run started for $($Sha.Substring(0, 7)); nothing to follow."
+        if ($listError) {
+            Write-Host "gh couldn't list the workflow runs for $($Sha.Substring(0, 7)) ($listError); CI's verdict is unknown."
+        } else {
+            Write-Host "No workflow run started for $($Sha.Substring(0, 7)); nothing to follow."
+        }
         return $null
     }
-    # Another workflow of the same push can show up a moment after the first.
+    # Another workflow of the same push can show up a moment after the first; when gh can't
+    # list them again, the runs already seen are followed.
     Start-Sleep -Seconds 5
-    $runs = @(gh run list --commit $Sha --json 'databaseId,workflowName,url' | ConvertFrom-Json)
+    $listed = @(Invoke-Utf8Output { gh run list --commit $Sha --json 'databaseId,workflowName,url' 2>$null })
+    if ($LASTEXITCODE -eq 0) {
+        $again = @($listed | Out-String | ConvertFrom-Json)
+        if ($again) {
+            $runs = $again
+        }
+    }
     $runs | ForEach-Object { Write-Host "  $($_.workflowName): $($_.url)" }
 
     $reported = @{}
@@ -151,7 +176,7 @@ function Wait-CiRun {
 Push-Location -LiteralPath $Path
 try {
     # 1. Something to push, and nothing in the way.
-    if (git status --porcelain) {
+    if (Get-GitOutput -Argument 'status', '--porcelain') {
         Exit-Push 'The tree has uncommitted changes. task push pushes commits: commit or stash them first.'
     }
     $upstream = git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
@@ -159,9 +184,10 @@ try {
         Exit-Push "$(git branch --show-current) tracks no remote branch. Push it once with git push -u."
     }
     git fetch --quiet
-    $behind = [int](git rev-list --count 'HEAD..@{u}')
+    if ($LASTEXITCODE -ne 0) { Exit-Push "git fetch failed, so whether $upstream has moved is unknown." }
+    $behind = [int](Get-GitOutput -Argument 'rev-list', '--count', 'HEAD..@{u}')
     if ($behind) { Exit-Push "The branch is $behind commit(s) behind $upstream. Pull first." }
-    $ahead = [int](git rev-list --count '@{u}..HEAD')
+    $ahead = [int](Get-GitOutput -Argument 'rev-list', '--count', '@{u}..HEAD')
     if (-not $ahead) {
         Write-Output "Nothing to push: $upstream already has every commit."
         return
@@ -170,7 +196,8 @@ try {
 
     # 2. What Dependabot would open.
     Write-Step 'Checking the dependency updates Dependabot would open...'
-    $updates = @(& (Join-Path $PSScriptRoot 'Invoke-DependencyCheck.ps1') -Path . -PassThru)
+    $check = Join-Path $PSScriptRoot 'Invoke-DependencyCheck.ps1'
+    $updates = @(& $check -Path . -PassThru)
     $inRange = @($updates | Where-Object InRange)
     $majors = @($updates | Where-Object { -not $_.InRange })
     $committedUpdates = $false
@@ -181,22 +208,14 @@ try {
             (Read-Host 'Take these before pushing? [Y/n]') -notmatch '^\s*n'
         }
         if ($take) {
-            & (Join-Path $PSScriptRoot 'Invoke-DependencyCheck.ps1') -Path . -Update
-            # What was really taken: an update a dependent holds back is still on offer afterwards.
-            $after = @(& (Join-Path $PSScriptRoot 'Invoke-DependencyCheck.ps1') -Path . -PassThru | Where-Object InRange)
-            $taken = @($inRange | Where-Object {
-                    $entry = $_
-                    -not ($after | Where-Object { $_.Ecosystem -eq $entry.Ecosystem -and $_.Directory -eq $entry.Directory -and $_.Name -eq $entry.Name })
-                })
-            $left = @($inRange | Where-Object { $taken -notcontains $_ })
-            if ($left) {
-                Write-Warning ('Not taken, since something they depend on or that depends on them holds them back: ' + (($left | ForEach-Object { '{0} {1}' -f $_.Name, $_.Target }) -join ', '))
-            }
+            # The scan above is what is taken; the update checks only the folders it touched
+            # again, and returns what it really took, naming what something held back.
+            $taken = @(& $check -Path . -Update -Entry $inRange -PassThru)
             # Only the manifests and lockfiles the updates change are committed, Python's .in
             # files and the .txt compiled beside each among them; anything else changed stops
             # here to be looked at.
-            $changed = @(Invoke-Utf8Output { git -c core.quotePath=false status --porcelain } | ForEach-Object { $_.Substring(3).Trim('"') })
-            $dependencyFile = '(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|go\.(mod|sum)|composer\.(json|lock)|packages\.lock\.json|[^/]+\.csproj)$'
+            $changed = @(Get-GitOutput -Argument 'status', '--porcelain' | ForEach-Object { $_.Substring(3).Trim('"') })
+            $dependencyFile = '(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|go\.(mod|sum)|composer\.(json|lock)|packages\.lock\.json|Directory\.Packages\.props|[^/]+\.csproj)$'
             $other = @($changed | Where-Object {
                     $_ -notmatch $dependencyFile -and
                     -not ($_ -match '\.in$' -and (Test-Path -LiteralPath ($_ -replace '\.in$', '.txt'))) -and
@@ -209,6 +228,7 @@ try {
                 Write-Output 'Nothing changed: no update could be taken.'
             } else {
                 git add -- @changed
+                if ($LASTEXITCODE -ne 0) { Exit-Push 'Staging the updated files failed; nothing was committed.' }
                 git commit --quiet -m 'chore(deps): take the in-range updates before pushing' -m ($taken | ForEach-Object { '- {0}: {1} {2} -> {3}' -f $_.Ecosystem, $_.Name, $_.Current, $_.Target } | Out-String).Trim()
                 if ($LASTEXITCODE -ne 0) { Exit-Push 'Committing the updates failed.' }
                 $committedUpdates = $true

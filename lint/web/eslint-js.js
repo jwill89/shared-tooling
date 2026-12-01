@@ -1,6 +1,7 @@
 import js from '@eslint/js'
-import configPrettier from 'eslint-config-prettier'
 import globals from 'globals'
+
+import { jsRules, prettierLast } from './eslint-rules.js'
 
 /**
  * Shared ESLint flat config for plain JavaScript: a static site's own scripts, with no
@@ -37,28 +38,8 @@ export default [
   {
     name: 'jwill-js/rules',
     files: ['**/*.{js,mjs,cjs}'],
-    rules: {
-      'prefer-const': 'error',
-      'no-param-reassign': ['error', { props: false }],
-      eqeqeq: ['error', 'smart'],
-      curly: ['error', 'all'],
-      'object-shorthand': 'error',
-      'no-console': ['warn', { allow: ['warn', 'error'] }],
-      'no-unused-vars': [
-        'error',
-        {
-          argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-        },
-      ],
-    },
+    rules: jsRules,
   },
 
-  // Turns off the rules that would fight Prettier.
-  configPrettier,
-
-  // After it: eslint-config-prettier turns `curly` off, though `all` is safe beside
-  // Prettier (only its multi-line options conflict).
-  { name: 'jwill-js/after-prettier', rules: { curly: ['error', 'all'] } },
+  ...prettierLast('jwill-js'),
 ]

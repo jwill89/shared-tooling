@@ -4,10 +4,12 @@ name: Changes
 # areas need (ci/Get-ChangedArea.ps1, which `task shared:ci:changes` runs locally). An area
 # is a name and the globs of its files. A push is compared with the newest commit of the
 # branch whose CI passed, so the changes of a failed or canceled run are checked by the
-# next. Every area runs when CI's own files, the shared submodule or the Taskfile change,
-# when a changed file matches no area (Markdown and editor settings aside), and when
-# there is nothing to compare with. scripts (PowerShell files) and lockfiles come with
-# every repo. The docs job needs no area: it always runs.
+# next. Every area runs when a file -always names changes (CI's own files, the shared
+# submodule, the Taskfile and the editor settings), when a changed file matches no area and
+# isn't one -ignore passes over (Markdown, the license), and when there is nothing to
+# compare with. scripts (PowerShell files) and lockfiles come with every repo. The docs
+# job needs no area: it always runs. A job that asks for an area the list doesn't have
+# fails this one, rather than never running.
 #
 #   changes:
 #     uses: jwill89/shared-tooling/.github/workflows/changes.yml@v1.0.0
@@ -56,24 +58,32 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   changes:
-    # A pull request from a fork runs on GitHub's runners, never on a self-hosted one.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # The runs list says which commit last passed.
+    permissions:
+      contents: read
+      actions: read
+    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
+    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
+    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     outputs:
       areas: ${{ steps.areas.outputs.areas }}
       all: ${{ steps.areas.outputs.all }}
     steps:
       # Every commit, for the comparison with the last passing one, but no file's contents
-      # beyond the checked-out tree's.
+      # beyond the checked-out tree's; and shared-tooling, for the script, at its one
+      # commit, not its whole history.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none
-          submodules: true
+          submodules: false
           persist-credentials: false
+
+      - name: Submodules
+        run: git submodule update --init --depth 1
 
       - name: Changed areas
         id: areas

@@ -12,10 +12,11 @@ The accessibility rules every site with a UI meets, and how each is checked.
 - AAA is checked where it can be: a project's own test computes every color pair's contrast and level (see Color and contrast), and the rest is review, since axe can't check every AAA criterion. [test]
 - A project whose pages meet AAA throughout adds axe's AAA rules to its run (`[...WCAG_22_AA, 'wcag2aaa']`), so a regression fails CI. [axe]
 - An element left out of an axe run (`exclude`) carries its reason at the call. [review]
-- `lint/web` runs the recommended rules of `eslint-plugin-vuejs-accessibility` on Vue templates and of `eslint-plugin-jsx-a11y-x` on JSX, plus `vue/html-button-has-type`: alt text, labels, interactive roles, key events beside mouse events, an action as a `<button>` and never an `<a>` without `href`, a `type` on every button, and no `autofocus` without an exception. [lint: eslint vuejs-accessibility, jsx-a11y-x]
+- `lint/web`'s ESLint configs run the recommended rules of `eslint-plugin-vuejs-accessibility` on Vue templates and of `eslint-plugin-jsx-a11y-x` on JSX, and the Vue config adds `vue/html-button-has-type`: alt text, labels, interactive roles, key events beside mouse events, an action as a `<button>` and never an `<a>` without `href`, a `type` on every button, and no `autofocus` without an exception. [lint: ESLint vuejs-accessibility, jsx-a11y-x]
 - In React, an `<input>` with no label is caught by axe, since the `jsx-a11y-x` recommended set doesn't report it. [axe]
 - A fix is also checked in the browser (every rendered control has a name, no `for` points at nothing, clicking a label focuses its field), because the linter can't see a bug that spans components. [axe]
-- End-to-end tests find elements by role and label (`getByRole`, `getByLabel`), never by a library's class, so they test what assistive technology sees and still pass when an app swaps in the kit (see [testing.md](testing.md)). [test]
+
+End-to-end specs find elements by role and label, as assistive technology does ([testing.md](testing.md#end-to-end-playwright)).
 
 ## Structure and headings
 
