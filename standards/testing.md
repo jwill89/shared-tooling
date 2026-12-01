@@ -12,6 +12,7 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 | Python | `tests/`, named `test_*.py` | pytest with pytest-cov, from the project's dev requirements | `python.yml` |
 | End-to-end | `e2e/` | Playwright, with `test/e2e`'s `playwrightDefaults` and axe from `test/a11y` | `e2e.yml` |
 | C# (Dalamud plugins) | A test project beside the plugin | xUnit v3 | `dotnet.yml` |
+| PowerShell | `tests/`, in the folder of what they test, named `<Name>.Tests.ps1` | Pester 5, pinned, run by `test/pwsh/Invoke-PesterSuite.ps1` (`task shared:test:pwsh`) | `pwsh.yml` |
 
 - `task test` runs every suite in the repo, and `task check` runs them with the rest of what CI runs (see [docs-and-agents.md](docs-and-agents.md)). [CI]
 - `task check` starts the steps that don't depend on each other at once, with `task --parallel --output prefixed` (lint, the vulnerability checks and the unit tests, typically), so each line names its step; the steps that need them (the build, the end-to-end suite, a generated-code diff) follow in order. CI runs the same steps as separate jobs already. [review]
@@ -22,8 +23,8 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 
 - Every change ships with its tests, small features included. [review]
 - Every bug fix lands with a test that fails without it: write the test first and watch it fail. [review]
-- Each project's coverage floor sits a little under its current numbers, and CI fails below it: `test/web` sets Vitest's thresholds, `test/php/coverage-check.php` reads PHPUnit's report (pcov in CI), `go.yml` runs `test/go/Test-CoverageFloor.ps1`, and `python.yml` holds pytest-cov to the floor in `pyproject.toml`. [CI]
-- `task check` holds the same floors locally, with the same numbers CI passes: Vitest's run with coverage, PHPUnit with coverage and `coverage-check.php`, `task shared:go:coverage` for each Go module (`DIR=backend FLOOR=62.5 EXCLUDE=... COVERPKG=...`, as its `go.yml` call has them), and `task shared:python:test`. [review]
+- Each project's coverage floor sits a little under its current numbers, and CI fails below it: `test/web` sets Vitest's thresholds, `test/php/coverage-check.php` reads PHPUnit's report (pcov in CI), `go.yml` runs `test/go/Test-CoverageFloor.ps1`, `python.yml` holds pytest-cov to the floor in `pyproject.toml`, and `pwsh.yml` holds the Pester suites to its `coverage-floor`. [CI]
+- `task check` holds the same floors locally, with the same numbers CI passes: Vitest's run with coverage, PHPUnit with coverage and `coverage-check.php`, `task shared:go:coverage` for each Go module (`DIR=backend FLOOR=62.5 EXCLUDE=... COVERPKG=...`, as its `go.yml` call has them), `task shared:python:test`, and `task shared:test:pwsh FLOOR=...`. [review]
 - A floor only rises: when a change drops coverage under it, add tests, never lower the floor. [review]
 - Sign-in and passkeys, permissions, migrations, imports, and deploy and rollback hold a higher bar than the floor, since mistakes there cost most. [review]
 - Generated code (sqlc, OpenAPI types) and startup wiring stay out of the coverage count. [review]
@@ -105,6 +106,15 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 - The Playwright config spreads `test/e2e`'s `playwrightDefaults`: tests in `e2e/`, one worker in order, one retry in CI, a trace kept on failure, and the browser already installed (Edge locally on Windows, the runner's Chrome in CI). The one worker is because a suite's steps share one server and one database, so it holds locally too. [CI]
 - A suite is checked for flakiness with `--repeat-each=5`, and every step tolerates the extra data a retry leaves behind. [review]
 - A change to the key user flow updates its end-to-end spec in the same change. [review]
+
+## PowerShell (Pester)
+
+- Suites live in `tests/`, in the folder of what they test, named after it: `tests/repo/Invoke-NpmAudit.Tests.ps1` for `repo/Invoke-NpmAudit.ps1`. A helper they share is a module beside them, which the floor leaves out. [review]
+- Pester is pinned to one exact version, and `task shared:test:pwsh` and `pwsh.yml` both run the suites through `test/pwsh/Invoke-PesterSuite.ps1`, which fails with the install command when that version is missing. [CI]
+- The floor counts the commands the suites run in Pester's own process, across every PowerShell file the repo has but the suites and their helpers; `pwsh.yml`'s `coverage-floor` and the `FLOOR` the project's `task check` passes hold the same number. [CI]
+- A suite runs the script in its own process (`& $script ...`), so its lines count, and starts a pwsh of its own only where a case needs one: an exit that must not reach the suite, an environment the script reads as it loads, a process's CPUs. [review]
+- A module's calls to the outside world are faked at its seams with `Mock -ModuleName`, never through a switch the code keeps for tests: the deploy module's two transport functions, `Invoke-SshOnce` and `Invoke-SshStream`. [review]
+- Shell bound for a host is replayed as root on a real Linux with systemd, never a container: WSL Ubuntu locally, GitHub's `ubuntu-24.04` in CI. Those suites carry the `RemoteShell` tag, cut a run off with a kill-once line (`kill -9 0`, the run in a process group of its own) at each point its record marks, and run it again. [review]
 
 ## C# (Dalamud plugins)
 

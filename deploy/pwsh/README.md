@@ -639,10 +639,12 @@ try {
 
 ## Checking the module
 
+Its suites live in `tests/deploy`. The untagged ones run the PowerShell side with the two transport functions mocked, and need no host. Those tagged `RemoteShell` run each flow function's shell as root on a real Linux host through `tests/deploy/LinuxHost.psm1`: a plain run, each failure it rolls back, and each point its record marks cut off with `kill -9` and run again; the transfers and the dev-machine copies run end to end, their transport routed to the host. On Windows the host is WSL Ubuntu (`wsl.exe -u root`), with systemd, sqlite3 and Apache, whose `/etc/apache2` a vhost suite copies first and puts back; on Linux it is the machine itself, as root or through `sudo -n`. `ci.yml` runs them on GitHub's `ubuntu-24.04`, since the self-hosted runners' containers have neither systemd nor root.
+
 ```powershell
-Import-Module .\deploy\pwsh\SharedDeploy.psd1 -Force; Get-Command -Module SharedDeploy
+task test
+task shared:test:pwsh TAG=RemoteShell
 Test-ModuleManifest .\deploy\pwsh\SharedDeploy.psd1
-Invoke-ScriptAnalyzer -Path .\deploy\pwsh\SharedDeploy.psm1 -Settings .\lint\pwsh\PSScriptAnalyzerSettings.psd1
 ```
 
 PSScriptAnalyzer 1.25.0 sometimes stops with a NullReferenceException inside its own `UseCorrectCasing` rule when run cold on this file. That is a race in the analyzer, not a finding; the next run passes, and every rule passes run on its own.

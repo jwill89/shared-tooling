@@ -91,10 +91,13 @@ try {
                     Invoke-ScriptAnalyzer -Path $file -Settings $settings -IncludeRule $rule -ErrorAction Stop
                 }
             } else {
-                # UseCorrectCasing alone, then the rest: run together they race (see above).
+                # UseCorrectCasing alone, then the rest: run together they race (see above). A
+                # Pester suite sets a variable in BeforeAll for its It blocks to read, which
+                # UseDeclaredVarsMoreThanAssignments, reading each block alone, takes for unused.
+                $skip = @('PSUseCorrectCasing') + @(if ($file -like '*.Tests.ps1') { 'PSUseDeclaredVarsMoreThanAssignments' })
                 Invoke-ScriptAnalyzer -Path $file -Settings $settings -IncludeRule PSUseCorrectCasing -ErrorAction Stop
                 $pass = 'the other rules'
-                Invoke-ScriptAnalyzer -Path $file -Settings $settings -ExcludeRule PSUseCorrectCasing -ErrorAction Stop
+                Invoke-ScriptAnalyzer -Path $file -Settings $settings -ExcludeRule $skip -ErrorAction Stop
             }
         } catch {
             $crash = "PSScriptAnalyzer crashed on ${file}, in $pass (attempt $Attempt of 6): $($_.Exception.Message)"

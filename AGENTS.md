@@ -12,7 +12,7 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 - **One version, exact tags.** The whole repo carries the version in `VERSION`, and a project points its submodule and every workflow ref at the same tag, so a release is one tag and there is no moving `v1`. The bump follows what a project must do to take it (CHANGELOG.md's header).
 - **The CHANGELOG is written as you go.** Each change a project would notice gets its bullet under `## [Unreleased]` in the same change, written to [What a changelog entry says](standards/docs-and-agents.md#what-a-changelog-entry-says): what changed as the project meets it, naming the task, input, function or file it touches.
 - **Comments describe the code.** No comment names a plan, a standards file, a project or a decision, so each still reads true after those move on.
-- **One script behind each check.** A shared task and the workflow step that do the same check call the same script (`Invoke-ScriptLint.ps1`, `Sync-RepoFiles.ps1`, `Update-ChangelogLinks.ps1`, `Test-SharedVersion.ps1`, `typecheck-specs.mjs`, `coverage_floor.py`, `Invoke-GoCoverage.ps1`, `Get-ChangedArea.ps1`, `Invoke-NpmAudit.ps1`, `Invoke-VulnerabilityScan.ps1`), so a project's `task check` and its CI can't drift apart.
+- **One script behind each check.** A shared task and the workflow step that do the same check call the same script (`Invoke-ScriptLint.ps1`, `Sync-RepoFiles.ps1`, `Update-ChangelogLinks.ps1`, `Test-SharedVersion.ps1`, `typecheck-specs.mjs`, `coverage_floor.py`, `Invoke-GoCoverage.ps1`, `Invoke-PesterSuite.ps1`, `Get-ChangedArea.ps1`, `Invoke-NpmAudit.ps1`, `Invoke-VulnerabilityScan.ps1`), so a project's `task check` and its CI can't drift apart.
 - **Pinned tools.** Each workflow takes its tools' versions as inputs with exact defaults, and the matching task runs the same version, so a release is what moves a tool, on purpose.
 - **A rule lives once.** A rule is one bullet in one file of `standards/`, ending with how it is checked, and other files link to it. A rule a tool can check goes into that tool's shared config in the same change.
 - **The deploy module holds no host details.** Every host, user, path and port comes from a parameter, filled by the project from its git-ignored deploy config.
@@ -45,6 +45,7 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 - **An action with no major tag.** An action that publishes no `vN` tag (uv's setup action) resolves to nothing at `@vN` and stops every run, so it is pinned to an exact release.
 - **A package version that doesn't move.** npm refreshes a project's copy of `lint/web` or `test/a11y` only when its `version` changes, so the release task sets both to the release's number; nothing else edits them.
 - **A binary in the repo.** `*.exe` and build output are ignored, since a Windows build once shipped inside `lint/go`; the sync tool runs with `go run`.
+- **Pester's `-ForEach` data.** A case table is built at discovery, before `BeforeAll` runs, so a variable `BeforeAll` sets is empty in it: the data holds a placeholder (`{root}`) that the `It` block fills in.
 - **systemd's start limit.** Failed restarts can use it up, and systemd then refuses the rollback's restart and leaves the service down, so every restart in a rollback runs `systemctl reset-failed` first.
 - **A packaged app's AppData.** *(Windows)* A process started from a packaged Windows app (a terminal inside one, an agent's shell) writes to its own copy of AppData, which a scheduled task never sees, so `runner/` keeps its state in `%USERPROFILE%\.ci-runner`.
 - **A pipe from PowerShell into `wsl.exe`.** *(Windows)* Each line arrives with a CR after it, so whatever reads it in the distro drops CRs first, as `runner/CiRunner.psm1` does with `tr -d "\r"` before each script or file it pipes in.
@@ -83,7 +84,7 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 4. A remote step offers `-AsScript` (and `-AsStep` for a step of `Invoke-DeployBundle` or a swap's hook), `-Connection` and `-NoRetry`, prints its host output indented, and throws saying what was left.
 5. Export it twice: `FunctionsToExport` in `SharedDeploy.psd1` and `Export-ModuleMember` at the foot of the `.psm1`.
 6. Add its line under Functions in [deploy/pwsh/README.md](deploy/pwsh/README.md), and an example under More shapes for a new shape; a rule it carries out goes in `standards/deploy-and-ops.md`, marked `[module]`.
-7. Test it: write its `-AsScript` output to files and replay them as root in WSL, failure and retry paths included; drive the PowerShell side with the module's remote calls swapped, inside the module's scope, for ones that run the same shell in WSL; then PSScriptAnalyzer.
+7. Test it in `tests/deploy`: a suite tagged `RemoteShell` runs its `-AsScript` output as root on the host through `LinuxHost.psm1`, a plain run, each failure it rolls back, and each point its record marks cut off (`-KillBefore`, `Get-KillOnceLine`) and run again; an untagged suite covers its PowerShell side with `Invoke-SshOnce` and `Invoke-SshStream` mocked (`Mock -ModuleName SharedDeploy`); then `task test` and PSScriptAnalyzer.
 8. Note it under Unreleased.
 
 ### A lint config
@@ -97,12 +98,12 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 ### Testing a change
 
 - A script under `repo/` or `test/web/` runs on a scratch copy, never on a real project: a throwaway git repo with a made-up origin and tags for `Update-ChangelogLinks.ps1`, a scratch front end with its own `npm install` for `test/web/typecheck-specs.mjs`, a scratch folder for `Sync-RepoFiles.ps1`.
-- Changed remote shell is replayed in WSL, as above.
+- Changed remote shell is replayed by the `RemoteShell` suites, which `task test` runs as root in WSL Ubuntu and `ci.yml`'s deploy job on GitHub's `ubuntu-24.04`.
 - Then one full `task check`, logged to a file, and the failures read from it.
 
 ### A release
 
-1. Everything the release changes is noted under Unreleased, `task check` passes, and changed remote shell has been replayed in WSL.
+1. Everything the release changes is noted under Unreleased, and `task check` passes, which replays the deploy module's remote shell in WSL.
 2. The owner commits on a clean `main`, then runs `task release -- X.Y.Z`. It refuses a dirty tree, another branch, a tag that exists, a version not above the current one, or an empty Unreleased; otherwise it sets the version in `VERSION`, in `lint/web`'s and `test/a11y`'s `package.json` and lockfiles and in the module's manifest, turns Unreleased into the release's dated section with its compare links, commits, and tags.
 3. The owner pushes both by name: `git push origin main vX.Y.Z`.
 4. Each project takes it when it's ready, with `task shared:update -- vX.Y.Z`.
@@ -117,5 +118,4 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 
 ## Not yet meeting the standards
 
-- Since 2026-11-14: the deploy module and most of the PowerShell scripts have no automated tests; `task test:scripts` covers only `repo/Invoke-NpmAudit.ps1`, `repo/npm-take-updates.mjs`, `ci/Invoke-CiShare.ps1`, `runner/CiRunner.psm1`, `repo/Update-SharedTooling.ps1`, `repo/Test-SharedVersion.ps1` and `scripts/New-Release.ps1`, and each release replays its changed remote shell in WSL by hand (testing.md, Every stack).
-- Since 2026-11-14: the root Taskfile has no `task test` (docs-and-agents.md, Working in a repo).
+- Since 2026-11-14: these scripts have no Pester suite yet (testing.md, Every stack): in `ci/`, `CiReport.psm1`, `Complete-CiReport.ps1`, `Get-ChangedArea.ps1`, `Get-CiReport.ps1`, `Invoke-CiCheck.ps1`, `Invoke-NpmInstallScript.ps1` and `Merge-CiReport.ps1`; in `repo/`, `Invoke-DependencyCheck.ps1`, `Invoke-Push.ps1`, `Invoke-VulnerabilityScan.ps1`, `Sync-DependabotAlerts.ps1`, `Sync-RepoFiles.ps1` and `Update-ChangelogLinks.ps1`, and `OsvScannerConfig.psm1`, `Utf8Output.psm1` and `Version.psm1`, which other suites run but none tests on its own; and `runner/Invoke-CiRunner.ps1`, `lint/pwsh/Invoke-ScriptLint.ps1` and `test/go`'s two scripts.

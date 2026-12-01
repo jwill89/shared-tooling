@@ -56,11 +56,14 @@ function Get-GitOutput {
     when git fails.
 
     .DESCRIPTION
-    Runs git with core.quotePath off inside Invoke-Utf8Output, so a path with a character
-    outside ASCII comes back as it is, neither garbled nor quoted. What git writes to stderr
-    is kept out of the lines returned. When git exits non-zero, it throws with git's
-    arguments, its exit code and its stderr, so a git that can't read the repo (a dubious
-    ownership, no repo at the path) never reads as an empty listing.
+    Runs git with core.quotePath off and reads what it writes as UTF-8, so a path with a
+    character outside ASCII comes back as it is, neither garbled nor quoted. git starts as a
+    process of its own, in PowerShell's current folder, with each argument as it is: as a
+    native command off Windows, PowerShell would first expand a pattern such as '*.ps1'
+    against that folder's files, and git would list only those. What git writes to stderr is
+    kept out of the lines returned. When git exits non-zero, it throws with git's arguments,
+    its exit code and its stderr, so a git that can't read the repo (a dubious ownership, no
+    repo at the path) never reads as an empty listing.
 
     .PARAMETER Argument
     git's arguments after its global options, such as ls-files, '*.ps1'.
@@ -80,14 +83,35 @@ function Get-GitOutput {
         [string]$Path
     )
     $gitArguments = @(if ($Path) { '-C', $Path }) + @('-c', 'core.quotePath=false') + $Argument
-    $lines = @(Invoke-Utf8Output -ArgumentList (, $gitArguments) -ScriptBlock { param($List) git @List 2>&1 })
-    $code = $LASTEXITCODE
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $start = [System.Diagnostics.ProcessStartInfo]::new('git')
+    foreach ($item in $gitArguments) { $start.ArgumentList.Add($item) }
+    $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $code = $process.ExitCode
+        $out = $stdout.GetAwaiter().GetResult()
+        $err = $stderr.GetAwaiter().GetResult()
+    } finally {
+        $process.Dispose()
+    }
     if ($code -ne 0) {
-        $stderr = @($lines | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_".Trim() })
-        $detail = if ($stderr) { ": $($stderr -join ' ')" } else { '' }
+        $detail = if ($err.Trim()) { ': ' + (($err.Trim() -split '\r?\n' | ForEach-Object { $_.Trim() }) -join ' ') } else { '' }
         throw "git $($gitArguments -join ' ') failed (exit $code)$detail"
     }
-    $lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }
+    # Each line as PowerShell gives a native command's, with no empty line after the last.
+    if (-not $out) { return }
+    $lines = $out -split '\r?\n'
+    if ($lines[-1] -eq '') { $lines = $lines[0..($lines.Count - 2)] }
+    $lines
 }
 
 Export-ModuleMember -Function Invoke-Utf8Output, Get-GitOutput

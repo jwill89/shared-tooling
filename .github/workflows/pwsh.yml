@@ -3,10 +3,15 @@ name: PowerShell
 # Every tracked PowerShell file, with PSScriptAnalyzer as shared/lint/pwsh sets it,
 # pinned so local runs and CI agree. It runs shared/lint/pwsh/Invoke-ScriptLint.ps1,
 # the same script `task shared:lint:scripts` runs locally. It lints every tracked
-# script rather than a list, so a new script is never left out.
+# script rather than a list, so a new script is never left out. Then the repo's Pester
+# suites, every *.Tests.ps1, on a pinned Pester, held to the coverage floor given, through
+# shared/test/pwsh/Invoke-PesterSuite.ps1, as `task shared:test:pwsh` runs them; a repo
+# with no suites passes.
 #
 #   scripts:
 #     uses: jwill89/shared-tooling/.github/workflows/pwsh.yml@v1.0.0
+#     with:
+#       coverage-floor: 40
 
 on:
   workflow_call:
@@ -15,6 +20,22 @@ on:
         description: The PSScriptAnalyzer release.
         type: string
         default: 1.25.0
+      pester-version:
+        description: The Pester release the suites run on.
+        type: string
+        default: 5.9.1
+      coverage-floor:
+        description: The share of the repo's PowerShell commands the Pester suites must run, in percent; empty holds no floor.
+        type: string
+        default: ''
+      exclude-tag:
+        description: Leave out the Pester suites with this tag, such as those another job runs.
+        type: string
+        default: ''
+      tests:
+        description: Run the Pester suites; off for a repo whose suites need what this job doesn't set up, and run in a job of its own.
+        type: boolean
+        default: true
       shared-path:
         description: Where shared-tooling is checked out, relative to the repo.
         type: string
@@ -60,6 +81,33 @@ jobs:
           SHARED: ${{ inputs.shared-path }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'PSScriptAnalyzer' -Command 'pwsh -NoProfile -File "$SHARED/lint/pwsh/Invoke-ScriptLint.ps1" -AnalyzerVersion "$ANALYZER_VERSION"'
+
+      - name: Restore Pester
+        id: pester
+        if: inputs.tests
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/powershell/Modules/Pester
+          key: pester-${{ runner.os }}-${{ inputs.pester-version }}
+
+      - name: Install Pester
+        if: inputs.tests && steps.pester.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          PESTER_VERSION: ${{ inputs.pester-version }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Install Pester' -Command 'pwsh -NoProfile -Command "Install-PSResource Pester -Version $PESTER_VERSION -Scope CurrentUser -TrustRepository -Quiet"'
+
+      - name: Pester
+        if: inputs.tests
+        shell: pwsh
+        env:
+          PESTER_VERSION: ${{ inputs.pester-version }}
+          COVERAGE_FLOOR: ${{ inputs.coverage-floor }}
+          EXCLUDE_TAG: ${{ inputs.exclude-tag }}
+          SHARED: ${{ inputs.shared-path }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Pester' -Command 'pwsh -NoProfile -File "$SHARED/test/pwsh/Invoke-PesterSuite.ps1" -PesterVersion "$PESTER_VERSION" ${COVERAGE_FLOOR:+-CoverageFloor "$COVERAGE_FLOOR"} ${EXCLUDE_TAG:+-ExcludeTag "$EXCLUDE_TAG"}'
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report

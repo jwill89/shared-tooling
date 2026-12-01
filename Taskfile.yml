@@ -12,6 +12,8 @@ vars:
   ACTIONLINT_VERSION: v1.7.12
   RUFF_VERSION: 0.17.5
   MYPY_VERSION: 2.4.0
+  # The Pester suites' coverage floor, as ci.yml's tests job holds it.
+  PESTER_FLOOR: '43'
 
 tasks:
   default:
@@ -53,7 +55,7 @@ tasks:
       - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
 
   scaler:
-    desc: The runners' scaler, as ci.yml's scaler job checks it - its golangci config is current, vet, golangci-lint, govulncheck and its tests
+    desc: The runners' scaler, as ci.yml's scaler job checks it - its golangci config is current, vet, golangci-lint and govulncheck; task test runs its tests
     dir: runner/scaler
     cmds:
       - go run -C ../../lint/go . -dir ../../runner/scaler -check
@@ -62,8 +64,6 @@ tasks:
       - GOOS=windows go vet ./...
       - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run ./...
       - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
-      # The race detector needs cgo, and so a C compiler, as CI's runners have.
-      - go test -race -shuffle=on ./...
 
   lint:workflows:
     desc: actionlint over every workflow, at the version CI runs
@@ -75,15 +75,19 @@ tasks:
     cmds:
       - node scripts/test-presets.mjs
 
-  test:scripts:
-    desc: The scripts' own tests - repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, repo/npm-take-updates.mjs on made-up lockfiles, ci/Invoke-CiShare.ps1's share of the CPUs, runner/CiRunner.psm1's limits and its calls into WSL, repo/Update-SharedTooling.ps1 and repo/Test-SharedVersion.ps1 in a project whose path isn't ASCII, and scripts/New-Release.ps1 on a scratch repo whose hook refuses the commit
+  test:
+    desc: Every suite in the repo - the Go modules' tests with their coverage, as go.yml runs them; the presets; repo/npm-take-updates.mjs on made-up lockfiles; the Pester suites in tests/, held to their coverage floor; then the deploy module's remote shell replayed as root (in WSL Ubuntu on Windows, through sudo on Linux)
     cmds:
-      - pwsh -NoProfile -File scripts/Test-NpmAudit.ps1
+      - task: shared:go:coverage
+        vars: { DIR: lint/go, FLOOR: '0' }
+      - task: shared:go:coverage
+        vars: { DIR: runner/scaler, FLOOR: '0' }
+      - task: presets
       - node scripts/test-npm-take-updates.mjs
-      - pwsh -NoProfile -File scripts/Test-CiShare.ps1
-      - pwsh -NoProfile -File scripts/Test-CiRunner.ps1
-      - pwsh -NoProfile -File scripts/Test-SharedUpdate.ps1
-      - pwsh -NoProfile -File scripts/Test-NewRelease.ps1
+      - task: shared:test:pwsh
+        vars: { EXCLUDE_TAG: RemoteShell, FLOOR: '{{.PESTER_FLOOR}}' }
+      - task: shared:test:pwsh
+        vars: { TAG: RemoteShell }
 
   release:
     desc: Make a release (-- 1.1.0) - the version everywhere, the CHANGELOG entry and its links, a commit and a tag
@@ -101,8 +105,7 @@ tasks:
     cmds:
       - task: lint
       - task: scaler
-      - task: presets
-      - task: test:scripts
+      - task: test
       - task: shared:vuln
 
   # This machine's self-hosted runners (runner/README.md), set up from this repo, which

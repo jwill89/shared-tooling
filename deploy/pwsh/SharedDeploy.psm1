@@ -323,7 +323,8 @@ function Assert-SafeRemoteName {
     param([string]$Value, [string]$What, [switch]$AllowSlash)
     $pattern = if ($AllowSlash) { '^[A-Za-z0-9._/@-]+\z' } else { '^[A-Za-z0-9._@-]+\z' }
     $parts = $Value -split '/'
-    if (-not $Value -or $Value -notmatch $pattern -or $Value.StartsWith('/') -or ($parts | Where-Object { $_ -in '', '.', '..' })) {
+    # Counted, since a filter that finds only an empty part returns '', which reads as false.
+    if (-not $Value -or $Value -notmatch $pattern -or $Value.StartsWith('/') -or @($parts | Where-Object { $_ -in '', '.', '..' }).Count) {
         throw "$What '$Value' must be a plain relative name (letters, digits, . _ - @$(if ($AllowSlash) { ' and /' })), not empty, '.' or '..'."
     }
 }
@@ -2285,9 +2286,12 @@ function Resolve-PuttyTool {
     )
     $command = Get-Command -Name $Name -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
-    $candidate = Join-Path -Path 'C:\Program Files\PuTTY' -ChildPath "$Name.exe"
-    if (Test-Path -LiteralPath $candidate) { return $candidate }
-    throw "$Name not found. Install PuTTY (winget install PuTTY.PuTTY) or add it to PATH."
+    if ($IsWindows) {
+        $candidate = Join-Path -Path 'C:\Program Files\PuTTY' -ChildPath "$Name.exe"
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        throw "$Name not found. Install PuTTY (winget install PuTTY.PuTTY) or add it to PATH."
+    }
+    throw "$Name not found. Install PuTTY (apt install putty-tools, or brew install putty) or add it to PATH."
 }
 
 function Resolve-TarTool {
@@ -3861,10 +3865,12 @@ fi
         $body.Add(('printf ''%s'' "$token" > "$base/$key.step{0}"' -f $i))
         $body.Add('fi')
     }
+    # The run is recorded as deployed before its staging goes, so a retry cut off in between
+    # still finds one or the other.
     $body.Add(@'
+printf '%s' "$token" > "$base/$key.deployed"
 rm -rf "$bundle"
 rm -f "$base/$key".step* "$base/$key.verified"
-printf '%s' "$token" > "$base/$key.deployed"
 echo 'Deploy finished on the host.'
 '@)
     $script = Join-ShellScript -Variable $variable -Body $body -Outer
@@ -6229,13 +6235,25 @@ for u in $cfg_units; do
   tr -d '\r' < "$bundle/$u" > "$cfg_work/$(basename "$u")"
 done
 trap 'rm -rf "$cfg_work"' EXIT
+# The workers running before this deploy, which a failure starts again, are noted beside
+# the record under the run's token: a retry finds them as its cut-off attempt left them, so
+# it reads the note its first attempt wrote.
+cfg_active="$cfg_state/active"
+cfg_was_active=
+cfg_noted=
+if [ -f "$cfg_active" ] && [ "$(head -n 1 "$cfg_active")" = "run ${token:-none}" ]; then
+  cfg_noted=1
+  cfg_was_active=$(sed -n 2p "$cfg_active")
+fi
 # A retry of this run first undoes what its cut-off attempt changed. A record an earlier
 # deploy left, kept for Restore-HostConfig, goes with its copies: this run keeps its own.
 cfg_begin
-cfg_was_active=
-for s in $cfg_services; do
-  if systemctl is-active --quiet "$s" 2>/dev/null; then cfg_was_active="$cfg_was_active $s"; fi
-done
+if [ -z "$cfg_noted" ]; then
+  for s in $cfg_services; do
+    if systemctl is-active --quiet "$s" 2>/dev/null; then cfg_was_active="$cfg_was_active $s"; fi
+  done
+  printf 'run %s\n%s\n' "${token:-none}" "$cfg_was_active" > "$cfg_active"
+fi
 cfg_abort() {
   cfg_rc=$?
   if [ "$cfg_rc" -ne 0 ]; then
@@ -6249,6 +6267,7 @@ cfg_abort() {
     done
   fi
   rm -rf "$cfg_work"
+  rm -f "$cfg_active"
   exit "$cfg_rc"
 }
 trap cfg_abort EXIT
@@ -6294,6 +6313,7 @@ if ! svc_check "$health" "$health_wait" "$cfg_settle" $cfg_services; then
 fi
 trap - EXIT
 rm -rf "$cfg_work"
+rm -f "$cfg_active"
 if [ -n "$cfg_no_backup" ]; then cfg_drop; fi
 if [ -n "$cfg_services" ]; then echo "Active: $cfg_services"; fi
 '@
@@ -6994,7 +7014,8 @@ if [ -n "$changed" ]; then
     journalctl -u "$unit.service" -n 20 --no-pager >&2 || true
     exit 1
   fi
-  journalctl -u "$unit.service" -n 1 -o cat --no-pager || true
+  # The job's own last line, under the service's SyslogIdentifier, not systemd's "Finished".
+  journalctl -t "$unit" -n 1 -o cat --no-pager || true
   if [ -n "$had" ]; then state=updated; else state=installed; fi
   systemctl enable --quiet "$unit.timer"
   systemctl restart "$unit.timer"

@@ -33,6 +33,7 @@ vars:
   PY: '{{if eq OS "windows"}}.venv/Scripts/python.exe{{else}}.venv/bin/python{{end}}'
   # The tools' versions, as the shared workflows' inputs default them (pwsh.yml, docs.yml).
   PSSCRIPTANALYZER_VERSION: 1.25.0
+  PESTER_VERSION: 5.9.1
   MARKDOWNLINT_CLI2_VERSION: 0.24.0
 
 tasks:
@@ -40,6 +41,11 @@ tasks:
     desc: PSScriptAnalyzer, with the shared settings, on every tracked PowerShell file
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/lint/pwsh/Invoke-ScriptLint.ps1" -AnalyzerVersion {{.PSSCRIPTANALYZER_VERSION}}
+
+  test:pwsh:
+    desc: The Pester suites, every *.Tests.ps1 the repo has, on the Pester pwsh.yml pins, held to the coverage floor pwsh.yml's coverage-floor holds (FLOOR=40; TAG= or EXCLUDE_TAG= to pick suites by tag)
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/test/pwsh/Invoke-PesterSuite.ps1" -PesterVersion {{.PESTER_VERSION}}{{if .FLOOR}} -CoverageFloor {{.FLOOR}}{{end}}{{if .TAG}} -Tag {{.TAG}}{{end}}{{if .EXCLUDE_TAG}} -ExcludeTag {{.EXCLUDE_TAG}}{{end}}
 
   lint:md:
     desc: markdownlint on the repo's Markdown, through its .markdownlint-cli2.jsonc

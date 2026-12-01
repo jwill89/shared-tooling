@@ -5,8 +5,9 @@ name: CI
 # golangci sync tool and the runners' scaler through go.yml as a project's module goes, the
 # shared ruff config loading on the Python script it ships, every workflow with
 # actionlint, every lint/web config and test preset loading from its own install and
-# linting its fixtures, the scripts' own tests, and OSV-Scanner over the lockfiles. Each job runs when its area
-# changed (changes.yml), and a run that fails ends with one report of what failed
+# linting its fixtures, the Pester suites held to their coverage floor, the deploy module's
+# remote shell replayed as root, and OSV-Scanner over the lockfiles. Each job runs when its
+# area changed (changes.yml), and a run that fails ends with one report of what failed
 # (report.yml).
 
 on:
@@ -34,15 +35,19 @@ jobs:
         python: test/python/** lint/python/**
         workflows: .github/**
         web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs
-        tests: repo/Invoke-NpmAudit.ps1 repo/OsvScannerConfig.psm1 scripts/Test-NpmAudit.ps1 scripts/fixtures/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs scripts/Test-CiShare.ps1 runner/CiRunner.psm1 scripts/Test-CiRunner.ps1 repo/Update-SharedTooling.ps1 repo/Sync-RepoFiles.ps1 repo/Utf8Output.psm1 repo/Test-SharedVersion.ps1 repo/Version.psm1 scripts/Test-SharedUpdate.ps1 scripts/New-Release.ps1 repo/Update-ChangelogLinks.ps1 scripts/Test-NewRelease.ps1
+        # The coverage floor counts every PowerShell file, so a change to any of them runs it.
+        tests: '**/*.ps1' '**/*.psm1' '**/*.psd1' tests/** test/pwsh/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs
+        deploy: deploy/pwsh/** tests/deploy/** test/pwsh/**
         osv: repo/Invoke-VulnerabilityScan.ps1 repo/Utf8Output.psm1
 
+  # The Pester suites run in the tests and deploy jobs, which set up what they need.
   scripts:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).scripts
     uses: ./.github/workflows/pwsh.yml
     with:
       shared-path: .
+      tests: false
 
   docs:
     uses: ./.github/workflows/docs.yml
@@ -214,7 +219,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The scripts' own tests, as `task test:scripts` runs them.
+  # The Pester suites but the deploy module's remote shell, held to their coverage floor, and
+  # the npm update script's test, as `task test` runs them.
   tests:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).tests
@@ -223,14 +229,14 @@ jobs:
     runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
+      # As repo/Taskfile.yml's PESTER_VERSION and the Taskfile's PESTER_FLOOR.
+      PESTER_VERSION: 5.9.1
+      PESTER_FLOOR: 43
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: npm audit script
-        shell: pwsh
-        run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm audit script' -Command 'pwsh -NoProfile -File scripts/Test-NpmAudit.ps1'
+      # New-Release's suite runs npm version.
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -238,23 +244,72 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm update script' -Command 'node scripts/test-npm-take-updates.mjs'
-      - name: CI share script
+      # The module, kept by its version, so it is fetched once.
+      - name: Restore Pester
+        id: pester
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/powershell/Modules/Pester
+          key: pester-${{ runner.os }}-${{ env.PESTER_VERSION }}
+      - name: Install Pester
+        if: steps.pester.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'CI share script' -Command 'pwsh -NoProfile -File scripts/Test-CiShare.ps1'
-      - name: Runner module
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Install Pester' -Command 'pwsh -NoProfile -Command "Install-PSResource Pester -Version $PESTER_VERSION -Scope CurrentUser -TrustRepository -Quiet"'
+      - name: Pester suites
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Runner module' -Command 'pwsh -NoProfile -File scripts/Test-CiRunner.ps1'
-      - name: Update script
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Pester suites' -Command 'pwsh -NoProfile -File test/pwsh/Invoke-PesterSuite.ps1 -PesterVersion "$PESTER_VERSION" -ExcludeTag RemoteShell -CoverageFloor "$PESTER_FLOOR"'
+      - name: CI report
+        id: ci-report
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        run: '& "$env:CI_TOOLS/Complete-CiReport.ps1"'
+      - name: Upload the CI report
+        if: failure() && steps.ci-report.outputs.name != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.ci-report.outputs.name }}
+          path: ${{ runner.temp }}/ci-report
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The deploy module's remote shell, replayed as root on a real host: every flow function,
+  # its failures, and its runs cut off and retried, as `task test` replays it in WSL.
+  deploy:
+    needs: changes
+    if: fromJSON(needs.changes.outputs.areas).deploy
+    # Always GitHub's: the self-hosted runners' containers have neither systemd nor root.
+    runs-on: ubuntu-24.04
+    env:
+      CI_TOOLS: ${{ github.workspace }}/ci
+      PESTER_VERSION: 5.9.1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore Pester
+        id: pester
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/powershell/Modules/Pester
+          key: pester-${{ runner.os }}-${{ env.PESTER_VERSION }}
+      - name: Install Pester
+        if: steps.pester.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Update script' -Command 'pwsh -NoProfile -File scripts/Test-SharedUpdate.ps1'
-      # After setup-node: the release script runs npm version.
-      - name: Release script
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Install Pester' -Command 'pwsh -NoProfile -Command "Install-PSResource Pester -Version $PESTER_VERSION -Scope CurrentUser -TrustRepository -Quiet"'
+      # The host's tools the module's shell needs, installed where the runner's image lacks
+      # one; Apache stays stopped, as the vhost steps find it on a host they only check.
+      - name: Host tools
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Release script' -Command 'pwsh -NoProfile -File scripts/Test-NewRelease.ps1'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Host tools' -Command 'for t in apache2ctl sqlite3 flock runuser python3 curl; do command -v "$t" >/dev/null || missing=1; done; if [ -n "$missing" ]; then sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends apache2 sqlite3 util-linux python3 curl; fi'
+      - name: Remote shell
+        shell: pwsh
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Remote shell' -Command 'pwsh -NoProfile -File test/pwsh/Invoke-PesterSuite.ps1 -PesterVersion "$PESTER_VERSION" -Tag RemoteShell'
       - name: CI report
         id: ci-report
         if: failure()
@@ -278,7 +333,7 @@ jobs:
       shared-path: .
 
   report:
-    needs: [changes, scripts, docs, go, scaler, python, workflows, web, tests, osv]
+    needs: [changes, scripts, docs, go, scaler, python, workflows, web, tests, deploy, osv]
     if: failure()
     uses: ./.github/workflows/report.yml
     permissions:
