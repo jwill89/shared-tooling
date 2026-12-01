@@ -6,12 +6,14 @@ deploy.config.ps1.
 
 The shape of every deploy: everything it needs packed into ONE archive, one upload, then
 one remote run that unpacks it to a staging folder, checks its SHA-256 and file count, and
-only then runs the steps. The remote steps ride ONE SSH connection, held open by a
-background plink with PuTTY's connection sharing (-share), and reopened if it drops. A
-transfer of 1 MB or more runs on a connection of its own, since a channel of a shared
-connection moves one small window a round trip. The module opens at most four connections
-in any 30 seconds, so a host that runs `ufw limit ssh` (six in 30 seconds) never refuses
-one. pscp is not used: uploads and downloads stream through plink.
+only then runs the steps. The remote steps ride ONE SSH connection, held open and reopened
+if it drops, through one of two SSH clients: on Windows a background plink with PuTTY's
+connection sharing (-share), elsewhere an OpenSSH master (ControlMaster), which Windows'
+own ssh cannot run. On plink a transfer of 1 MB or more runs on a connection of its own,
+since a channel of PuTTY's shared connection moves one small window a round trip; an
+OpenSSH channel has no such limit. The module opens at most four connections in any 30
+seconds, so a host that runs `ufw limit ssh` (six in 30 seconds) never refuses one. pscp
+and scp are not used: uploads and downloads stream through the SSH client.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -25,29 +27,38 @@ Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalCh
 # `ufw limit ssh` refuses an address after six connections in 30 seconds. A retry waits
 # this long first, so the window has passed.
 $script:RetryDelaySeconds = 35
-# What plink prints on its own error output when the connection failed. It is matched
-# against plink's error output alone, never a remote script's, which runs with its errors
-# merged into its standard output.
-$script:ConnectionFailurePattern = 'Network error|Connection (timed out|refused|reset|abandoned)|Unable to (open connection|authenticate)|Server unexpectedly closed'
-# What plink prints when it refuses the host's key: not cached, changed, or not the pinned
-# one ("Host key not in manually configured list"). Waiting does not change that answer.
+# What plink or ssh prints on its own error output when the connection failed. It is
+# matched against the client's error output alone, never a remote script's, which runs
+# with its errors merged into its standard output.
+$script:ConnectionFailurePattern = 'Network error|Connection (timed out|refused|reset|abandoned)|Unable to (open connection|authenticate)|Server unexpectedly closed|ssh: connect to host|ssh: Could not resolve hostname|kex_exchange_identification|Connection closed by|Connection to \S+ closed by remote host|client_loop:|mux_client_|Control socket connect|Timeout, server \S+ not responding|the held SSH connection is gone'
+# What plink or ssh prints when it refuses the host's key: not cached or known, changed,
+# or not the pinned one ("Host key not in manually configured list", "Host key
+# verification failed."). Waiting does not change that answer.
 $script:HostKeyFailurePattern = '(?i)\bhost key\b|POTENTIAL SECURITY BREACH'
 # A systemd service's name, as the functions that take one accept it: no leading - or .,
 # so it can never read as an option or a hidden name.
 $script:ServiceNamePattern = '^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\z'
 # plink -share hands its command to the shared connection in one message, and a command
 # over about 16 KB ends that pipe ("Error 109: The pipe has been ended") before the host
-# sees any of it, while the shared connection stays up. So a remote script travels on
-# plink's standard input, and the command itself stays well under that.
+# sees any of it, while the shared connection stays up. So a remote script travels on the
+# client's standard input, and plink's command itself stays well under that.
 $script:MaxCommandBytes = 8KB
 # The host runs a script as `$SHELL -c <script>`, and Linux takes at most 128 KB, less its
 # closing NUL, in one argument.
 $script:MaxScriptBytes = 128KB - 1
-# A transfer this large or larger runs on an SSH connection of its own. A channel of a
-# shared connection keeps PuTTY's small fixed window, so it moves one window a round trip,
-# well under 1 MB/s to a distant host; plink alone on its connection (-noshare, with no
-# forwarding) runs in PuTTY's simple mode, whose window has no limit.
+# On plink, a transfer this large or larger runs on an SSH connection of its own. A channel
+# of a shared connection keeps PuTTY's small fixed window, so it moves one window a round
+# trip, well under 1 MB/s to a distant host; plink alone on its connection (-noshare, with
+# no forwarding) runs in PuTTY's simple mode, whose window has no limit. A channel of an
+# OpenSSH master opens a 2 MB window, faster than a connection of its own even 30 ms away,
+# so on OpenSSH every transfer rides the held connection.
 $script:OwnConnectionBytes = 1MB
+# How long an OpenSSH master stays up with no command riding it. Close-DeployConnection
+# ends it at once; this bounds one left behind by a script that ended without it.
+$script:ControlPersistSeconds = 600
+# What a command on an OpenSSH master's channel runs when the master is gone, in place of
+# a connection of its own that the module has not counted: it fails at once, saying so.
+$script:SshGuardCommand = 'sh -c "echo shared-deploy: the held SSH connection is gone, so nothing was sent >&2; exit 1"'
 # The most new SSH connections this module opens in any 30 seconds: under the six `ufw
 # limit ssh` allows, with room left for a connection from elsewhere.
 $script:ConnectionBudget = 4
@@ -56,11 +67,11 @@ $script:ConnectionWindowSeconds = 30
 $script:ConnectionTimes = [System.Collections.Generic.List[datetime]]::new()
 # The line the host prints once a script has arrived whole, just before it runs.
 $script:StartedLine = 'shared-deploy: script started'
-# The command plink runs for each remote script. It reads the script from standard input
-# and runs it only if its SHA-256 matches, so a script cut short in transit never runs
-# part of itself. It runs it as sshd would have, with `$SHELL -c`, with standard input
-# empty, so nothing in it can read the rest of the script, and its errors merged into its
-# output in the order they were written.
+# The command the SSH client runs for each remote script. It reads the script from
+# standard input and runs it only if its SHA-256 matches, so a script cut short in transit
+# never runs part of itself. It runs it as sshd would have, with `$SHELL -c`, with standard
+# input empty, so nothing in it can read the rest of the script, and its errors merged into
+# its output in the order they were written.
 $script:RunScriptCommand = 's=$(cat); if [ "$(printf %s "$s" | sha256sum)" = ''<hash>  -'' ]; then echo ''<started>''; exec "${SHELL:-/bin/sh}" -c "$s" </dev/null 2>&1; fi; echo ''The script reached the host incomplete, so none of it ran.'' >&2; exit 125'
 # The connection the remote functions use when they are not handed one.
 $script:DefaultConnection = $null
@@ -68,6 +79,11 @@ $script:DefaultConnection = $null
 $script:SnapshotKeep = 3
 # Every plink holding a shared connection open, so none outlives the session.
 $script:Holders = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+# Every OpenSSH connection with a folder of its own (its master's socket, its known_hosts),
+# so each master is ended and each folder removed with the session.
+$script:SshConnections = [System.Collections.Generic.List[object]]::new()
+# Which tar on this machine is GNU tar, by its path.
+$script:GnuTar = @{}
 # The folder under the temp folder that Expand-DeployTemplate writes its copies into, one
 # for each PowerShell process, removed when the module is removed or PowerShell exits.
 $script:TemplateFolder = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('shared-deploy-{0}' -f $PID)
@@ -191,7 +207,7 @@ namespace SharedDeploy
 function Stop-AllHolder {
     <#
     .SYNOPSIS
-    Ends every connection holder this module started (the fallback when a script did not close its connection).
+    Ends every connection holder and OpenSSH master this module started, and removes the OpenSSH connections' folders (the fallback when a script did not close its connection).
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param()
@@ -203,6 +219,9 @@ function Stop-AllHolder {
         }
     }
     $script:Holders.Clear()
+    foreach ($connection in @($script:SshConnections)) {
+        if ($PSCmdlet.ShouldProcess($connection.Target, 'Stop the OpenSSH master and remove its folder')) { Remove-SshFolder -Connection $connection -Confirm:$false }
+    }
 }
 
 function Remove-TemplateFolder {
@@ -225,7 +244,10 @@ function Remove-TemplateFolder {
     }
 }
 
-# If a script ends without Close-DeployConnection, PowerShell's exit still ends the holder.
+# If an interactive PowerShell exits without Close-DeployConnection, its exit still ends the
+# holder or master. PowerShell raises no exit event for a script run with -File or
+# -Command: there a plink holder's job object ends it on Windows, and the next connection
+# opened ends an OpenSSH master left behind (Remove-StaleSshFolder).
 $script:ExitingJob = Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -Action {
     Stop-AllHolder -Confirm:$false
     Remove-TemplateFolder -Confirm:$false
@@ -359,17 +381,45 @@ function Get-AssemblyVersion {
 function Test-FileInUse {
     <#
     .SYNOPSIS
-    True when a local file exists and another process holds it open (a running dev server).
+    True when a local file exists and another process holds it open (a running dev server): on Windows by opening it for this process alone, on Linux from /proc, elsewhere through lsof when it is installed.
+
+    .DESCRIPTION
+    Off Windows an open for this process alone takes only an advisory lock, which a process
+    that has the file open without one (SQLite) never notices, so the open files are read
+    instead: each process's /proc/<pid>/fd links on Linux, which show this user's processes,
+    and lsof on macOS. Without lsof there it answers false.
     #>
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
-    try {
-        $stream = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
-        $stream.Dispose()
-        $false
-    } catch {
-        $true
+    if ($IsWindows) {
+        try {
+            $stream = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+            $stream.Dispose()
+            return $false
+        } catch {
+            return $true
+        }
     }
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($IsLinux) {
+        foreach ($folder in [System.IO.Directory]::EnumerateDirectories('/proc')) {
+            $id = [System.IO.Path]::GetFileName($folder)
+            if ($id -notmatch '^\d+\z' -or [int]$id -eq $PID) { continue }
+            try {
+                foreach ($fd in [System.IO.Directory]::EnumerateFileSystemEntries("$folder/fd")) {
+                    if ([System.IO.FileInfo]::new($fd).LinkTarget -ceq $full) { return $true }
+                }
+            } catch [System.UnauthorizedAccessException], [System.IO.IOException] {
+                # Another user's process, or one that has ended.
+                continue
+            }
+        }
+        return $false
+    }
+    $lsof = Get-Command -Name 'lsof' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $lsof) { return $false }
+    $null = & $lsof.Source -t -- $full 2>$null
+    $LASTEXITCODE -eq 0
 }
 
 function Test-WindowsName {
@@ -458,22 +508,283 @@ function Wait-ConnectionSlot {
     $script:ConnectionTimes.Add([datetime]::UtcNow)
 }
 
-function Get-PlinkArgument {
+function Resolve-SshTransport {
     <#
     .SYNOPSIS
-    plink's arguments for one command on the held connection, or with -Own on a connection of its own; throws, sending nothing, when a command is too long for the shared connection to carry.
+    The SSH client a connection uses: the one named, else $env:DEPLOY_TRANSPORT, else plink on Windows and OpenSSH elsewhere.
+    #>
+    param([string]$Transport)
+    $value = if ($Transport) { $Transport } elseif ($env:DEPLOY_TRANSPORT) { $env:DEPLOY_TRANSPORT } elseif ($IsWindows) { 'Plink' } else { 'OpenSSH' }
+    switch ($value) {
+        'Plink' { return 'Plink' }
+        'OpenSSH' { return 'OpenSSH' }
+    }
+    throw "Transport '$value' is not one this module has: Plink or OpenSSH."
+}
+
+function Resolve-OpenSshClient {
+    <#
+    .SYNOPSIS
+    The OpenSSH client on PATH. Refuses Windows' own, which cannot hold a shared connection, and with -KnownHostsCommand one older than 8.5, which cannot check a fingerprint pin.
+    #>
+    param([switch]$KnownHostsCommand)
+    if ($IsWindows) {
+        throw "The OpenSSH transport needs connection sharing (ControlMaster), which Windows' own ssh lacks (""getsockname failed: Not a socket""): every step would open a connection of its own, and ``ufw limit ssh`` refuses a seventh in 30 seconds. On Windows use plink, the default, or run the deploy in WSL."
+    }
+    $command = Get-Command -Name 'ssh' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { throw 'ssh not found on PATH. Install the OpenSSH client (apt install openssh-client).' }
+    if ($KnownHostsCommand) {
+        $said = "$(& $command.Source -V 2>&1)"
+        if ($said -match 'OpenSSH_(\d+)\.(\d+)' -and [version]"$($Matches[1]).$($Matches[2])" -lt [version]'8.5') {
+            throw "$said can't check a HostKey given as a fingerprint (KnownHostsCommand came in OpenSSH 8.5). Pin the key itself, the line of the host's /etc/ssh/ssh_host_ed25519_key.pub, or update OpenSSH."
+        }
+    }
+    $command.Source
+}
+
+function Assert-OpenSshKey {
+    <#
+    .SYNOPSIS
+    Throws unless a key file is one ssh will use: not a PuTTY .ppk, and open to its owner alone.
+    #>
+    param([string]$Path)
+    if ("$(Get-Content -LiteralPath $Path -TotalCount 1)" -like 'PuTTY-User-Key-File-*') {
+        throw "$Path is a PuTTY key, which ssh can't read. Write it once in OpenSSH's form with puttygen (putty-tools): puttygen `"$Path`" -O private-openssh -o ~/.ssh/<name>; chmod 600 ~/.ssh/<name>; then point KeyPath there."
+    }
+    $mode = (Get-Item -LiteralPath $Path).UnixFileMode
+    if ($mode -band [System.IO.UnixFileMode]'GroupRead, GroupWrite, GroupExecute, OtherRead, OtherWrite, OtherExecute') {
+        throw "ssh won't use a private key others can read, and $Path is open to them ($mode). Make it the owner's alone: chmod 600 `"$Path`". Under /mnt/c in WSL a file can't be; copy the key into the Linux home first."
+    }
+}
+
+function Test-GnuTar {
+    <#
+    .SYNOPSIS
+    True when the tar at a path is GNU tar rather than bsdtar; asked once for each path.
+    #>
+    param([string]$Path)
+    if (-not $script:GnuTar.ContainsKey($Path)) {
+        $script:GnuTar[$Path] = "$(& $Path --version 2>&1 | Select-Object -First 1)" -match 'GNU tar'
+    }
+    $script:GnuTar[$Path]
+}
+
+function Test-OwnConnection {
+    <#
+    .SYNOPSIS
+    True when a transfer of this many bytes runs on an SSH connection of its own: on plink from 1 MB, never on OpenSSH.
+    #>
+    param([object]$Connection, [long]$Bytes)
+    $Connection.Transport -eq 'Plink' -and $Bytes -ge $script:OwnConnectionBytes
+}
+
+function Get-SshFolder {
+    <#
+    .SYNOPSIS
+    An OpenSSH connection's folder, for its master's socket and its known_hosts: made on first use, open to this user alone, under the runtime folder ($XDG_RUNTIME_DIR) or else the temp folder.
+    #>
+    param([object]$Connection)
+    if ($Connection.SshFolder -and (Test-Path -LiteralPath $Connection.SshFolder -PathType Container)) { return $Connection.SshFolder }
+    $base = if ($env:XDG_RUNTIME_DIR -and (Test-Path -LiteralPath $env:XDG_RUNTIME_DIR -PathType Container)) { $env:XDG_RUNTIME_DIR } else { [System.IO.Path]::GetTempPath() }
+    Remove-StaleSshFolder -Ssh $Connection.Ssh -Base $base -Confirm:$false
+    $folder = Join-Path -Path $base -ChildPath ('shared-deploy-ssh-{0}-{1}' -f $PID, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    # A socket's path holds at most 104 bytes on macOS, and ssh reads a path with a space in
+    # it as two.
+    if ($folder -match '\s' -or $folder.Length -gt 90) {
+        throw "The folder for the SSH connection's socket, $folder, must be under 90 characters, with no spaces. Point XDG_RUNTIME_DIR or TMPDIR at a shorter folder."
+    }
+    $null = [System.IO.Directory]::CreateDirectory($folder, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+    $Connection.SshFolder = $folder
+    if (-not $script:SshConnections.Contains($Connection)) { $script:SshConnections.Add($Connection) }
+    $folder
+}
+
+function Remove-StaleSshFolder {
+    <#
+    .SYNOPSIS
+    Ends the master and removes the folder of every OpenSSH connection left by a PowerShell process that has ended without closing it.
+
+    .DESCRIPTION
+    PowerShell's exit event does not run for a script started with -File or -Command, so a
+    script that ends without Close-DeployConnection leaves its connection's folder, and its
+    master until ControlPersist ends it. The folder's name holds its process's ID.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Ssh, [string]$Base)
+    foreach ($folder in Get-ChildItem -LiteralPath $Base -Directory -Filter 'shared-deploy-ssh-*' -ErrorAction SilentlyContinue) {
+        if ($folder.Name -notmatch '^shared-deploy-ssh-(\d+)-[0-9a-f]{8}\z') { continue }
+        $owner = [int]$Matches[1]
+        if ($owner -eq $PID -or (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
+        if (-not $PSCmdlet.ShouldProcess($folder.FullName, 'End the OpenSSH master left there and remove the folder')) { continue }
+        $socket = Join-Path -Path $folder.FullName -ChildPath 'master'
+        if ($Ssh -and (Test-Path -LiteralPath $socket)) {
+            # A master's socket answers for it whatever destination is named.
+            $null = & $Ssh -O exit -o BatchMode=yes -o LogLevel=QUIET -o "ControlPath=$socket" -- left-behind 2>&1
+        }
+        Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-SshFolder {
+    <#
+    .SYNOPSIS
+    Ends an OpenSSH connection's master, if it is up, and removes the connection's folder.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([object]$Connection)
+    if (-not $PSCmdlet.ShouldProcess($Connection.Target, 'End the OpenSSH master and remove its folder')) { return }
+    Disconnect-SharedUpstream -Connection $Connection
+    if ($Connection.SshFolder) { Remove-Item -LiteralPath $Connection.SshFolder -Recurse -Force -ErrorAction SilentlyContinue }
+    $Connection.SshFolder = ''
+    $Connection.ControlPath = ''
+    $null = $script:SshConnections.Remove($Connection)
+}
+
+function Get-HostKeyAlgorithm {
+    <#
+    .SYNOPSIS
+    The host key algorithms OpenSSH negotiates for a key type, or empty for a type it does not name here.
+    #>
+    param([string]$Type)
+    switch -CaseSensitive ($Type) {
+        'ssh-ed25519' { return 'ssh-ed25519' }
+        'ssh-rsa' { return 'rsa-sha2-512,rsa-sha2-256' }
+        'ecdsa-sha2-nistp256' { return $Type }
+        'ecdsa-sha2-nistp384' { return $Type }
+        'ecdsa-sha2-nistp521' { return $Type }
+    }
+    ''
+}
+
+function ConvertFrom-HostKeyPin {
+    <#
+    .SYNOPSIS
+    Reads a host key pin: its SHA256 fingerprint, the key itself when the pin holds it, and the host key algorithms of its type when the pin names one; $null for a form this module does not read.
+
+    .DESCRIPTION
+    It reads the key itself, as a line of the host's .pub file ("ssh-ed25519 AAAA... comment")
+    or its base64 blob alone, and computes its fingerprint; or a SHA256 fingerprint: alone
+    ("SHA256:..."), as PuTTY prints it ("ssh-ed25519 255 SHA256:..."), or as ssh-keygen -l
+    prints it ("256 SHA256:... comment (ED25519)"), the last two naming the key's type.
+    #>
+    param([string]$Pin)
+    $tokens = @("$Pin".Trim() -split '\s+' | Where-Object { $_ })
+    if (-not $tokens) { return $null }
+    $blob = $tokens | Where-Object { $_ -cmatch '^AAAA[A-Za-z0-9+/]+={0,2}\z' } | Select-Object -First 1
+    if ($blob) {
+        try { $bytes = [System.Convert]::FromBase64String($blob) } catch [System.FormatException] { return $null }
+        if ($bytes.Length -lt 5) { return $null }
+        # The blob starts with the key's type, as a length and its letters.
+        $length = ([int]$bytes[0] -shl 24) -bor ([int]$bytes[1] -shl 16) -bor ([int]$bytes[2] -shl 8) -bor [int]$bytes[3]
+        if ($length -lt 1 -or $length -gt 64 -or 4 + $length -gt $bytes.Length) { return $null }
+        $type = [System.Text.Encoding]::ASCII.GetString($bytes, 4, $length)
+        $stated = $tokens | Where-Object { $_ -cmatch '^(ssh|ecdsa-sha2|sk)-' } | Select-Object -First 1
+        if ($type -cnotmatch '^[a-z0-9@.-]+\z' -or ($stated -and $stated -cne $type)) { return $null }
+        $hash = [System.Convert]::ToBase64String([System.Security.Cryptography.SHA256]::HashData($bytes)).TrimEnd('=')
+        return [pscustomobject]@{ Fingerprint = "SHA256:$hash"; Key = "$type $blob"; Algorithms = Get-HostKeyAlgorithm -Type $type }
+    }
+    $fingerprint = $tokens | Where-Object { $_ -cmatch '^SHA256:[A-Za-z0-9+/]{43}=?\z' } | Select-Object -First 1
+    if (-not $fingerprint) { return $null }
+    $type = ''
+    if ($tokens[0] -cmatch '^(ssh|ecdsa-sha2)-') {
+        $type = $tokens[0]
+    } elseif ($tokens[-1] -cmatch '^\((ED25519|RSA|ECDSA)\)\z') {
+        $type = switch ($Matches[1]) {
+            'ED25519' { 'ssh-ed25519' }
+            'RSA' { 'ssh-rsa' }
+            'ECDSA' { if ($tokens[0] -match '^(256|384|521)\z') { "ecdsa-sha2-nistp$($tokens[0])" } }
+        }
+    }
+    [pscustomobject]@{ Fingerprint = $fingerprint.TrimEnd('='); Key = ''; Algorithms = Get-HostKeyAlgorithm -Type $type }
+}
+
+function Get-OpenSshOption {
+    <#
+    .SYNOPSIS
+    The options every ssh call of an OpenSSH connection takes: batch mode, its key alone, strict host key checking against the pin (else the user's known_hosts), no forwarding, and keepalives that end a master on a dead link within a minute.
+    #>
+    param([object]$Connection)
+    $pairs = [System.Collections.Generic.List[string]]::new()
+    foreach ($setting in @(
+            'BatchMode=yes'
+            'IdentitiesOnly=yes'
+            'StrictHostKeyChecking=yes'
+            'CheckHostIP=no'
+            'UpdateHostKeys=no'
+            'LogLevel=ERROR'
+            "ConnectTimeout=$($Connection.OpenTimeoutSeconds)"
+            'ServerAliveInterval=15'
+            'ServerAliveCountMax=4'
+            'ForwardAgent=no'
+            'ForwardX11=no'
+            'ClearAllForwardings=yes'
+            'PermitLocalCommand=no'
+        )) { $pairs.Add($setting) }
+    $pin = $Connection.HostKeyPin
+    if ($pin) {
+        $pairs.Add('GlobalKnownHostsFile=/dev/null')
+        if ($pin.Key) {
+            # The pinned key, for whatever name or port the host is reached by.
+            $file = Join-Path -Path (Get-SshFolder -Connection $Connection) -ChildPath 'known_hosts'
+            if (-not (Test-Path -LiteralPath $file)) { [System.IO.File]::WriteAllText($file, "* $($pin.Key)`n", [System.Text.UTF8Encoding]::new($false)) }
+            $pairs.Add("UserKnownHostsFile=$file")
+        } else {
+            # ssh hands the command the key the host offered and its fingerprint, and takes
+            # the key as known only if the command prints it back, which it does for the pin
+            # alone. The fingerprint holds only letters, digits, + and /.
+            $pairs.Add('UserKnownHostsFile=/dev/null')
+            $pairs.Add("KnownHostsCommand=/bin/sh -c 'test ""`$1"" = $($pin.Fingerprint) && echo ""`$2 `$3 `$4""; exit 0' shared-deploy %f %H %t %K")
+        }
+        if ($pin.Algorithms) { $pairs.Add("HostKeyAlgorithms=$($pin.Algorithms)") }
+    }
+    $options = [System.Collections.Generic.List[string]]::new()
+    foreach ($pair in $pairs) {
+        $options.Add('-o')
+        $options.Add($pair)
+    }
+    $options.Add('-i')
+    $options.Add($Connection.KeyPath)
+    [string[]]$options
+}
+
+function Get-SshArgument {
+    <#
+    .SYNOPSIS
+    The SSH client's arguments for one command, and whether it opens a connection: on the held connection, or with -Own (or before the connection is held) on one of its own; throws, sending nothing, when a command is too long for plink's shared connection to carry.
     #>
     param([object]$Connection, [string]$Command, [switch]$Own)
+    if ($Connection.Transport -eq 'OpenSSH') {
+        $options = Get-OpenSshOption -Connection $Connection
+        if ($Own -or -not $Connection.Opened) {
+            return [pscustomobject]@{
+                Arguments     = @('-T') + $options + @('-o', 'ControlMaster=no', '-o', 'ControlPath=none', '--', $Connection.Target, $Command)
+                NewConnection = $true
+            }
+        }
+        # A channel of the master. If the master is gone, ssh would otherwise open a
+        # connection of its own; the guard in its place fails at once instead.
+        return [pscustomobject]@{
+            Arguments     = @('-T') + $options + @('-o', 'ControlMaster=no', '-o', "ControlPath=$($Connection.ControlPath)", '-o', "ProxyCommand=$($script:SshGuardCommand)", '--', $Connection.Target, $Command)
+            NewConnection = $false
+        }
+    }
     if ($Own) {
         # -a and -x turn forwarding off whatever PuTTY's default settings say, so plink runs
         # in its simple mode.
-        return @('-batch', '-noshare', '-a', '-x') + $Connection.HostKeyArgs + @('-i', $Connection.KeyPath, $Connection.Target, $Command)
+        return [pscustomobject]@{
+            Arguments     = @('-batch', '-noshare', '-a', '-x') + $Connection.HostKeyArgs + @('-i', $Connection.KeyPath, $Connection.Target, $Command)
+            NewConnection = $true
+        }
     }
     $size = [System.Text.Encoding]::UTF8.GetByteCount($Command)
     if ($size -gt $script:MaxCommandBytes) {
         throw "The remote command is $size bytes, over the $($script:MaxCommandBytes) a shared connection carries safely (plink -share ends its pipe at about 16 KB, and the host runs none of it). Nothing was sent."
     }
-    @('-batch', '-share') + $Connection.HostKeyArgs + @('-i', $Connection.KeyPath, $Connection.Target, $Command)
+    # With no shared connection up, plink -share makes one of its own.
+    [pscustomobject]@{
+        Arguments     = @('-batch', '-share') + $Connection.HostKeyArgs + @('-i', $Connection.KeyPath, $Connection.Target, $Command)
+        NewConnection = -not $Connection.Opened
+    }
 }
 
 function Split-OutputLine {
@@ -488,22 +799,22 @@ function Split-OutputLine {
     $lines
 }
 
-function Invoke-PlinkOnce {
+function Invoke-SshOnce {
     <#
     .SYNOPSIS
-    Runs one remote script through plink -share, riding the held connection, and returns its exit code, its output lines, plink's own error lines, and whether the host started it.
+    Runs one remote script through the SSH client, riding the held connection, and returns its exit code, its output lines, the client's own error lines, and whether the host started it.
 
     .DESCRIPTION
-    The script goes to the host on plink's standard input, under a short fixed command
+    The script goes to the host on the client's standard input, under a short fixed command
     ($script:RunScriptCommand), never as the command itself. The host checks it arrived
     whole and prints $script:StartedLine before running it; that line is taken out of the
     output and becomes Started. A run that failed without it never reached the script, so
-    none of it ran: plink could not connect, the shared connection refused the command, or
-    the script arrived incomplete.
+    none of it ran: the client could not connect, the shared connection refused the
+    command, or the script arrived incomplete.
 
-    Lines holds everything, for printing. PlinkError holds plink's standard error alone:
-    the script's errors are merged into its standard output on the host, so what is there
-    is plink's own (a lost connection) or the fixed command's.
+    Lines holds everything, for printing. ClientError holds the client's standard error
+    alone: the script's errors are merged into its standard output on the host, so what is
+    there is the client's own (a lost connection) or the fixed command's.
     #>
     param([object]$Connection, [string]$Script)
     $text = ($Script -replace "`r", '').TrimEnd("`n")
@@ -514,14 +825,16 @@ function Invoke-PlinkOnce {
     }
     $hash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
     $command = $script:RunScriptCommand.Replace('<hash>', $hash).Replace('<started>', $script:StartedLine)
-    $start = [System.Diagnostics.ProcessStartInfo]::new($Connection.Plink)
-    foreach ($argument in (Get-PlinkArgument -Connection $Connection -Command $command)) { $start.ArgumentList.Add($argument) }
+    $call = Get-SshArgument -Connection $Connection -Command $command
+    $start = [System.Diagnostics.ProcessStartInfo]::new($Connection.Client)
+    foreach ($argument in $call.Arguments) { $start.ArgumentList.Add($argument) }
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = $utf8
     $start.StandardErrorEncoding = $utf8
+    if ($call.NewConnection) { Wait-ConnectionSlot }
     $process = [System.Diagnostics.Process]::Start($start)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -530,7 +843,7 @@ function Invoke-PlinkOnce {
             $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
             $process.StandardInput.Close()
         } catch [System.IO.IOException] {
-            Write-Verbose 'plink stopped reading the script; its own output says why, and the host runs no part of a script it did not get whole.'
+            Write-Verbose 'The SSH client stopped reading the script; its own output says why, and the host runs no part of a script it did not get whole.'
         }
         $process.WaitForExit()
         $out = @(Split-OutputLine -Text $stdout.GetAwaiter().GetResult())
@@ -538,10 +851,10 @@ function Invoke-PlinkOnce {
         $started = $out.Count -gt 0 -and $out[0] -ceq $script:StartedLine
         if ($started) { $out = @($out | Select-Object -Skip 1) }
         [pscustomobject]@{
-            ExitCode   = $process.ExitCode
-            Lines      = [string[]]($out + $err)
-            PlinkError = [string[]]$err
-            Started    = $started
+            ExitCode    = $process.ExitCode
+            Lines       = [string[]]($out + $err)
+            ClientError = [string[]]$err
+            Started     = $started
         }
     } finally {
         $process.Dispose()
@@ -551,7 +864,7 @@ function Invoke-PlinkOnce {
 function Get-NotStartedMessage {
     <#
     .SYNOPSIS
-    What a failed remote run says when the host never started its script, with plink's reason.
+    What a failed remote run says when the host never started its script, with the SSH client's reason.
     #>
     param([object]$Result)
     $why = @($Result.Lines | Where-Object { "$_".Trim() }) -join ' '
@@ -561,9 +874,18 @@ function Get-NotStartedMessage {
 function Get-HostKeyMessage {
     <#
     .SYNOPSIS
-    What a failure says when plink refused the host's key, with plink's own words; such a failure is never retried, since waiting does not change the key.
+    What a failure says when the SSH client refused the host's key, with the client's own words; such a failure is never retried, since waiting does not change the key.
     #>
     param([object]$Connection, [string]$Reason)
+    if ($Connection.Transport -eq 'OpenSSH') {
+        $pin = if ($Connection.HostKey) { "the pinned key ($($Connection.HostKey))" } else { 'a key in ~/.ssh/known_hosts' }
+        return @"
+ssh refused the host key of $($Connection.Target), which is not $pin, so nothing was sent: $Reason
+  - With a pin, check HostKey (`$DeployHostKey or `$env:DEPLOY_HOST_KEY) against the host's own key, read on the host: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. A fingerprint alone must be the key the host offers first, its ed25519 key; pin another with its type in front (ssh-rsa SHA256:...), or pin the line of its .pub file.
+  - Without one, ssh needs the key in ~/.ssh/known_hosts once: ssh -i "$($Connection.KeyPath)" $($Connection.Target) true, checking the fingerprint it shows against the host's.
+  - A key that changed when nothing on the host did is a reason to stop and find out why.
+"@
+    }
     $pin = if ($Connection.HostKeyArgs) { "the pinned key ($($Connection.HostKeyArgs[1]))" } else { "PuTTY's cached key" }
     @"
 plink refused the host key of $($Connection.Target), which is not $pin, so nothing was sent: $Reason
@@ -576,28 +898,50 @@ plink refused the host key of $($Connection.Target), which is not $pin, so nothi
 function Test-UpstreamExist {
     <#
     .SYNOPSIS
-    True when a shared connection to the target is up (plink -shareexists, which opens no connection of its own).
+    True when plink's shared connection to the target is up (plink -shareexists, which opens no connection of its own).
     #>
     param([object]$Connection)
     $null = & $Connection.Plink -batch -share -shareexists $Connection.Target 2>&1
     $LASTEXITCODE -eq 0
 }
 
+function Invoke-SshControl {
+    <#
+    .SYNOPSIS
+    Asks an OpenSSH master, through its socket, whether it is up (check) or to end (exit); opens no connection. Returns Ok and what ssh said.
+    #>
+    param([object]$Connection, [string]$Operation)
+    if (-not $Connection.ControlPath -or -not (Test-Path -LiteralPath $Connection.ControlPath)) {
+        return [pscustomobject]@{ Ok = $false; Text = 'No master socket.' }
+    }
+    $said = & $Connection.Ssh -O $Operation -o BatchMode=yes -o LogLevel=ERROR -o "ControlPath=$($Connection.ControlPath)" -- $Connection.Target 2>&1
+    [pscustomobject]@{ Ok = $LASTEXITCODE -eq 0; Text = "$(@($said) -join ' ')".Trim() }
+}
+
 function Test-SharedUpstream {
     <#
     .SYNOPSIS
-    True while this connection's holder process is still running.
+    True while this connection's plink holder is still running, or its OpenSSH master answers on its socket.
     #>
     param([object]$Connection)
+    if ($Connection.Transport -eq 'OpenSSH') { return (Invoke-SshControl -Connection $Connection -Operation 'check').Ok }
     [bool]($Connection.Holder -and -not $Connection.Holder.HasExited)
 }
 
 function Disconnect-SharedUpstream {
     <#
     .SYNOPSIS
-    Ends this connection's holder, if any, and removes its log files.
+    Ends this connection's plink holder and removes its log files, or ends its OpenSSH master and removes its socket.
     #>
     param([object]$Connection)
+    if ($Connection.Transport -eq 'OpenSSH') {
+        if ($Connection.ControlPath) {
+            $null = Invoke-SshControl -Connection $Connection -Operation 'exit'
+            # A socket left at the path keeps the next master from sharing its connection.
+            Remove-Item -LiteralPath $Connection.ControlPath -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
     $holder = $Connection.Holder
     if ($holder) {
         try {
@@ -617,26 +961,86 @@ function Disconnect-SharedUpstream {
     $Connection.HolderLog = @()
 }
 
+function Connect-SshMasterOnce {
+    <#
+    .SYNOPSIS
+    Starts one OpenSSH master, which logs in, puts itself in the background holding the connection, and exits its starter; waits until it answers on its socket, or ssh fails, or the time runs out.
+    #>
+    param([object]$Connection)
+    $Connection.ControlPath = Join-Path -Path (Get-SshFolder -Connection $Connection) -ChildPath 'master'
+    # ssh will not share a connection through a path already taken, and runs on unshared,
+    # in the foreground; a master that ended without removing its socket leaves one.
+    Remove-Item -LiteralPath $Connection.ControlPath -Force -ErrorAction SilentlyContinue
+    $arguments = @('-M', '-N', '-T') + (Get-OpenSshOption -Connection $Connection) +
+    @('-o', 'ControlMaster=yes', '-o', "ControlPath=$($Connection.ControlPath)", '-o', "ControlPersist=$($script:ControlPersistSeconds)", '--', $Connection.Target)
+    $start = [System.Diagnostics.ProcessStartInfo]::new($Connection.Ssh)
+    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    Wait-ConnectionSlot
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $process.StandardInput.Close()
+        $null = $process.StandardOutput.ReadToEndAsync()
+        $errorText = $process.StandardError.ReadToEndAsync()
+        # With ControlPersist, ssh logs in, moves the master into the background with its
+        # standard streams on /dev/null, and exits 0.
+        if (-not $process.WaitForExit($Connection.OpenTimeoutSeconds * 1000)) {
+            try { $process.Kill() } catch [System.InvalidOperationException] { Write-Verbose 'ssh had already exited.' }
+            return [pscustomobject]@{ Ok = $false; HostKey = $false; Refused = $false; Message = "No shared connection after $($Connection.OpenTimeoutSeconds)s." }
+        }
+        $message = if ($errorText.Wait(2000)) { $errorText.Result.Trim() } else { '' }
+        if ($process.ExitCode -eq 0 -and (Test-SharedUpstream -Connection $Connection)) {
+            return [pscustomobject]@{ Ok = $true; HostKey = $false; Refused = $false; Message = '' }
+        }
+        if (-not $message) { $message = "ssh exited with code $($process.ExitCode)$(if ($process.ExitCode -eq 0) { ', and no master answers on its socket' })." }
+        $hostKey = $message -match $script:HostKeyFailurePattern
+        [pscustomobject]@{ Ok = $false; HostKey = $hostKey; Refused = (-not $hostKey -and $message -match $script:ConnectionFailurePattern); Message = $message }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Connect-UpstreamOnce {
     <#
     .SYNOPSIS
-    Starts one hidden plink -share -N holder and waits until its shared connection is up, or it exits, or the time runs out.
+    Starts one hidden plink -share -N holder, or an OpenSSH master, and waits until its shared connection is up, or it exits, or the time runs out.
     #>
     param([object]$Connection)
-    $temp = [System.IO.Path]::GetTempPath()
-    $errFile = Join-Path -Path $temp -ChildPath ('plink-holder-err-{0}.log' -f [guid]::NewGuid())
-    $outFile = Join-Path -Path $temp -ChildPath ('plink-holder-out-{0}.log' -f [guid]::NewGuid())
-    $inFile = Join-Path -Path $temp -ChildPath ('plink-holder-in-{0}' -f [guid]::NewGuid())
-    [System.IO.File]::WriteAllBytes($inFile, [byte[]]::new(0))
-    $logs = @($errFile, $outFile, $inFile)
+    if ($Connection.Transport -eq 'OpenSSH') { return Connect-SshMasterOnce -Connection $Connection }
     $holderArgs = @('-batch', '-share', '-N') + $Connection.HostKeyArgs + @('-i', $Connection.KeyPath, $Connection.Target)
+    $logs = @()
+    $errorText = $null
     Wait-ConnectionSlot
-    $hidden = if ($IsWindows) { [SharedDeploy.NativeMethods]::HideStandardHandles() } else { $null }
-    try {
-        $holder = Start-Process -FilePath $Connection.Plink -ArgumentList (Join-ProcessArgument -Argument $holderArgs) -WindowStyle Hidden -PassThru `
-            -RedirectStandardInput $inFile -RedirectStandardError $errFile -RedirectStandardOutput $outFile
-    } finally {
-        if ($hidden) { [SharedDeploy.NativeMethods]::RestoreStandardHandles($hidden) }
+    if ($IsWindows) {
+        $temp = [System.IO.Path]::GetTempPath()
+        $errFile = Join-Path -Path $temp -ChildPath ('plink-holder-err-{0}.log' -f [guid]::NewGuid())
+        $outFile = Join-Path -Path $temp -ChildPath ('plink-holder-out-{0}.log' -f [guid]::NewGuid())
+        $inFile = Join-Path -Path $temp -ChildPath ('plink-holder-in-{0}' -f [guid]::NewGuid())
+        [System.IO.File]::WriteAllBytes($inFile, [byte[]]::new(0))
+        $logs = @($errFile, $outFile, $inFile)
+        $hidden = [SharedDeploy.NativeMethods]::HideStandardHandles()
+        try {
+            $holder = Start-Process -FilePath $Connection.Plink -ArgumentList (Join-ProcessArgument -Argument $holderArgs) -WindowStyle Hidden -PassThru `
+                -RedirectStandardInput $inFile -RedirectStandardError $errFile -RedirectStandardOutput $outFile
+        } finally {
+            [SharedDeploy.NativeMethods]::RestoreStandardHandles($hidden)
+        }
+    } else {
+        # Start-Process off Windows has no hidden window, so the holder starts on pipes,
+        # read for as long as it runs.
+        $start = [System.Diagnostics.ProcessStartInfo]::new($Connection.Plink)
+        foreach ($argument in $holderArgs) { $start.ArgumentList.Add($argument) }
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $holder = [System.Diagnostics.Process]::Start($start)
+        $holder.StandardInput.Close()
+        $null = $holder.StandardOutput.ReadToEndAsync()
+        $errorText = $holder.StandardError.ReadToEndAsync()
     }
     # Tracked at once, so Stop-AllHolder ends it whatever happens while it connects.
     $script:Holders.Add($holder)
@@ -645,9 +1049,13 @@ function Connect-UpstreamOnce {
     while ($watch.Elapsed.TotalSeconds -lt $Connection.OpenTimeoutSeconds) {
         if ($holder.HasExited) {
             $null = $script:Holders.Remove($holder)
-            $message = "$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim()
+            $message = if ($errorText) {
+                if ($errorText.Wait(2000)) { $errorText.Result.Trim() }
+            } else {
+                "$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim()
+            }
             if (-not $message) { $message = "plink exited with code $($holder.ExitCode)." }
-            Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue
+            if ($logs) { Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue }
             $hostKey = $message -match $script:HostKeyFailurePattern
             return [pscustomobject]@{ Ok = $false; HostKey = $hostKey; Refused = (-not $hostKey -and $message -match $script:ConnectionFailurePattern); Message = $message }
         }
@@ -660,7 +1068,7 @@ function Connect-UpstreamOnce {
     }
     try { $holder.Kill() } catch [System.InvalidOperationException] { Write-Verbose 'The connection holder had already exited.' }
     $null = $script:Holders.Remove($holder)
-    Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue
+    if ($logs) { Remove-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue }
     [pscustomobject]@{ Ok = $false; HostKey = $false; Refused = $false; Message = "No shared connection after $($Connection.OpenTimeoutSeconds)s." }
 }
 
@@ -684,9 +1092,10 @@ function Connect-SharedUpstream {
     if (-not $result.Ok) {
         $Connection.Opened = $false
         if ($result.HostKey) { throw (Get-HostKeyMessage -Connection $Connection -Reason $result.Message) }
+        $agent = if ($Connection.Transport -eq 'OpenSSH') { "ssh-agent first: ssh-add `"$($Connection.KeyPath)`"" } else { "Pageant first: pageant.exe `"$($Connection.KeyPath)`"" }
         throw @"
 Could not open the SSH connection to $($Connection.Target): $($result.Message)
-  - A key with a passphrase must be loaded into Pageant first: pageant.exe "$($Connection.KeyPath)"
+  - A key with a passphrase must be loaded into $agent
 "@
     }
     $Connection.Opened = $true
@@ -708,10 +1117,10 @@ function Confirm-SharedUpstream {
 function Test-ConnectionDropped {
     <#
     .SYNOPSIS
-    True when a failed remote step lost its connection rather than failed on the host: plink's own error output says so, or the held connection's holder has exited. A refused host key is never a dropped connection.
+    True when a failed remote step lost its connection rather than failed on the host: the SSH client's own error output says so, or the held connection's holder or master has gone. A refused host key is never a dropped connection.
     #>
-    param([object]$Connection, [string[]]$PlinkError)
-    $text = $PlinkError -join "`n"
+    param([object]$Connection, [string[]]$ClientError)
+    $text = $ClientError -join "`n"
     if ($text -match $script:HostKeyFailurePattern) { return $false }
     ($text -match $script:ConnectionFailurePattern) -or ($Connection.Opened -and -not (Test-SharedUpstream -Connection $Connection))
 }
@@ -739,14 +1148,14 @@ function Invoke-RemoteCore {
     param([object]$Connection, [string]$Script, [switch]$NoRetry, [switch]$Echo)
     $Script = $Script -replace "`r", ''
     Confirm-SharedUpstream -Connection $Connection
-    $result = Invoke-PlinkOnce -Connection $Connection -Script $Script
-    if ($result.ExitCode -ne 0 -and -not $result.Started -and (($result.PlinkError -join "`n") -match $script:HostKeyFailurePattern)) {
-        throw (Get-HostKeyMessage -Connection $Connection -Reason (@($result.PlinkError | Where-Object { "$_".Trim() }) -join ' '))
+    $result = Invoke-SshOnce -Connection $Connection -Script $Script
+    if ($result.ExitCode -ne 0 -and -not $result.Started -and (($result.ClientError -join "`n") -match $script:HostKeyFailurePattern)) {
+        throw (Get-HostKeyMessage -Connection $Connection -Reason (@($result.ClientError | Where-Object { "$_".Trim() }) -join ' '))
     }
     if ($Echo) { Write-RemoteLine -Line $result.Lines }
-    if ($result.ExitCode -ne 0 -and -not $NoRetry -and (Test-ConnectionDropped -Connection $Connection -PlinkError $result.PlinkError)) {
+    if ($result.ExitCode -ne 0 -and -not $NoRetry -and (Test-ConnectionDropped -Connection $Connection -ClientError $result.ClientError)) {
         Resume-DeployConnection -Connection $Connection
-        $result = Invoke-PlinkOnce -Connection $Connection -Script $Script
+        $result = Invoke-SshOnce -Connection $Connection -Script $Script
         if ($Echo) { Write-RemoteLine -Line $result.Lines }
     }
     $result
@@ -765,10 +1174,16 @@ function Invoke-RemoteFlow {
     }
 }
 
-function Invoke-PlinkStream {
+function Invoke-SshStream {
     <#
     .SYNOPSIS
-    One remote command through plink, on the held connection or with -Own on one of its own, with a local file as its stdin (an upload) or its stdout (a download), byte for byte, with an elapsed-time indicator and a time limit.
+    One remote command through the SSH client, on the held connection or with -Own on one of its own, with a local file as its stdin (an upload) or its stdout (a download), byte for byte, with an elapsed-time indicator and a time limit.
+
+    .DESCRIPTION
+    The bytes go between the file and the client's own pipes, copied here, never through
+    Start-Process's redirection, which off Windows reads and writes them as lines of text.
+    The client's standard input is never the console, where it would read keystrokes and
+    send them to the host: it gets the file, or nothing.
     #>
     param(
         [object]$Connection,
@@ -780,71 +1195,88 @@ function Invoke-PlinkStream {
         [int]$TimeoutSeconds,
         [switch]$Own
     )
-    $plinkArgs = Get-PlinkArgument -Connection $Connection -Command $Command -Own:$Own
-    $temp = [System.IO.Path]::GetTempPath()
-    $errFile = Join-Path -Path $temp -ChildPath ('plink-err-{0}.log' -f [guid]::NewGuid())
-    $scratch = [System.Collections.Generic.List[string]]::new()
-    $scratch.Add($errFile)
-    if (-not $InputFile) {
-        # Never the console: plink would read keystrokes and send them to the host.
-        $InputFile = Join-Path -Path $temp -ChildPath ('plink-in-{0}' -f [guid]::NewGuid())
-        [System.IO.File]::WriteAllBytes($InputFile, [byte[]]::new(0))
-        $scratch.Add($InputFile)
-    }
-    if (-not $OutputFile) {
-        $OutputFile = Join-Path -Path $temp -ChildPath ('plink-out-{0}.log' -f [guid]::NewGuid())
-        $scratch.Add($OutputFile)
-    }
-    if ($Own) { Wait-ConnectionSlot }
-    $process = Start-Process -FilePath $Connection.Plink -NoNewWindow -PassThru -ArgumentList (Join-ProcessArgument -Argument $plinkArgs) `
-        -RedirectStandardInput $InputFile -RedirectStandardOutput $OutputFile -RedirectStandardError $errFile
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $call = Get-SshArgument -Connection $Connection -Command $Command -Own:$Own
+    $start = [System.Diagnostics.ProcessStartInfo]::new($Connection.Client)
+    foreach ($argument in $call.Arguments) { $start.ArgumentList.Add($argument) }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+    $source = $null
+    $target = $null
     $killed = $false
-    while (-not $process.HasExited) {
-        Start-Sleep -Milliseconds 250
-        Write-Progress -Activity $Activity -Status ("{0} - {1:mm\:ss} elapsed" -f $Status, $watch.Elapsed)
-        if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
-            # plink may finish between the check and the kill; that race is harmless.
-            try { $process.Kill() } catch [System.InvalidOperationException] { Write-Verbose 'plink had already exited.' }
-            $killed = $true
-            break
+    $code = -1
+    $err = ''
+    $watch = [System.Diagnostics.Stopwatch]::new()
+    try {
+        if ($InputFile) { $source = [System.IO.File]::OpenRead($InputFile) }
+        if ($OutputFile) { $target = [System.IO.File]::Create($OutputFile) }
+        if ($call.NewConnection) { Wait-ConnectionSlot }
+        $process = [System.Diagnostics.Process]::Start($start)
+        try {
+            $errorText = $process.StandardError.ReadToEndAsync()
+            $sending = $null
+            if ($source) { $sending = $source.CopyToAsync($process.StandardInput.BaseStream) } else { $process.StandardInput.Close() }
+            $receiving = if ($target) { $process.StandardOutput.BaseStream.CopyToAsync($target) } else { $process.StandardOutput.ReadToEndAsync() }
+            $watch.Start()
+            while (-not $process.WaitForExit(100)) {
+                if ($sending -and $sending.IsCompleted) {
+                    # The whole file has gone to the client: end the command's input.
+                    try { $process.StandardInput.Close() } catch [System.IO.IOException] { Write-Verbose 'The SSH client had stopped reading.' }
+                    $sending = $null
+                }
+                Write-Progress -Activity $Activity -Status ("{0} - {1:mm\:ss} elapsed" -f $Status, $watch.Elapsed)
+                if ($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
+                    # The client may finish between the check and the kill; that race is harmless.
+                    try { $process.Kill() } catch [System.InvalidOperationException] { Write-Verbose 'The SSH client had already exited.' }
+                    $killed = $true
+                    break
+                }
+            }
+            $process.WaitForExit()
+            $watch.Stop()
+            Write-Progress -Activity $Activity -Completed
+            # A download is written whole once the client's output reaches its end.
+            try { $null = $receiving.Wait(30000) } catch [System.AggregateException] { Write-Verbose "The SSH client's output ended early." }
+            $code = $process.ExitCode
+            $err = if ($killed) {
+                "The transfer exceeded ${TimeoutSeconds}s and was stopped."
+            } elseif ($code -ne 0 -and $errorText.Wait(5000)) {
+                $errorText.Result.Trim()
+            } else {
+                ''
+            }
+        } finally {
+            $process.Dispose()
         }
+    } finally {
+        if ($source) { $source.Dispose() }
+        if ($target) { $target.Dispose() }
     }
-    $process.WaitForExit()
-    $watch.Stop()
-    Write-Progress -Activity $Activity -Completed
-    $code = $process.ExitCode
-    $err = if ($killed) {
-        "The transfer exceeded ${TimeoutSeconds}s and was stopped."
-    } elseif ($code -ne 0) {
-        "$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim()
-    } else {
-        ''
-    }
-    Remove-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue
     [pscustomobject]@{ Ok = ($code -eq 0 -and -not $killed); Err = $err; Elapsed = $watch.Elapsed }
 }
 
 function Invoke-StreamWithRetry {
     <#
     .SYNOPSIS
-    Invoke-PlinkStream, run once more if its connection failed: on the held connection after reconnecting, on a connection of its own (Own) after the rate limit's window.
+    Invoke-SshStream, run once more if its connection failed: on the held connection after reconnecting, on a connection of its own (Own) after the rate limit's window.
     #>
     param([hashtable]$Stream, [switch]$NoRetry)
     $connection = $Stream.Connection
     if ($Stream.Own) {
-        $result = Invoke-PlinkStream @Stream
+        $result = Invoke-SshStream @Stream
         if (-not $result.Ok -and -not $NoRetry -and $result.Err -notmatch $script:HostKeyFailurePattern -and $result.Err -match $script:ConnectionFailurePattern) {
             Write-Host "    The transfer's connection failed, possibly at the SSH rate limit (ufw limit ssh). Waiting $($script:RetryDelaySeconds)s, then trying once more..." -ForegroundColor Yellow
             Start-Sleep -Seconds $script:RetryDelaySeconds
-            $result = Invoke-PlinkStream @Stream
+            $result = Invoke-SshStream @Stream
         }
     } else {
         Confirm-SharedUpstream -Connection $connection
-        $result = Invoke-PlinkStream @Stream
-        if (-not $result.Ok -and -not $NoRetry -and (Test-ConnectionDropped -Connection $connection -PlinkError $result.Err)) {
+        $result = Invoke-SshStream @Stream
+        if (-not $result.Ok -and -not $NoRetry -and (Test-ConnectionDropped -Connection $connection -ClientError $result.Err)) {
             Resume-DeployConnection -Connection $connection
-            $result = Invoke-PlinkStream @Stream
+            $result = Invoke-SshStream @Stream
         }
     }
     if (-not $result.Ok -and $result.Err -match $script:HostKeyFailurePattern) { $result.Err = Get-HostKeyMessage -Connection $connection -Reason $result.Err }
@@ -854,7 +1286,7 @@ function Invoke-StreamWithRetry {
 function Get-UploadStream {
     <#
     .SYNOPSIS
-    The Invoke-StreamWithRetry stream that uploads one local file to a remote path: `cat` into it under umask 077, its folder made first, on a connection of its own from 1 MB.
+    The Invoke-StreamWithRetry stream that uploads one local file to a remote path: `cat` into it under umask 077, its folder made first, on a connection of its own from 1 MB on plink.
     #>
     param([object]$Connection, [string]$Path, [string]$Destination, [string]$Activity, [string]$Status, [int]$TimeoutSeconds)
     $target = ConvertTo-ShellLiteral -Value $Destination
@@ -865,7 +1297,7 @@ function Get-UploadStream {
         Activity       = $Activity
         Status         = $Status
         TimeoutSeconds = $TimeoutSeconds
-        Own            = (Get-Item -LiteralPath $Path).Length -ge $script:OwnConnectionBytes
+        Own            = Test-OwnConnection -Connection $Connection -Bytes (Get-Item -LiteralPath $Path).Length
     }
 }
 
@@ -1861,11 +2293,11 @@ function Resolve-PuttyTool {
 function Resolve-TarTool {
     <#
     .SYNOPSIS
-    Returns Windows' own tar (bsdtar), by its full path.
+    Returns the local tar by its full path: on Windows, Windows' own (bsdtar); elsewhere the tar on PATH, GNU tar on Linux and bsdtar on macOS.
 
     .DESCRIPTION
-    Not the tar on PATH: Git's GNU tar can come first there, and it reads "C:\..." as a
-    remote host. On a system other than Windows it falls back to the tar on PATH.
+    On Windows, not the tar on PATH: Git's GNU tar can come first there, and it reads
+    "C:\..." as a remote host.
 
     .EXAMPLE
     $tar = Resolve-TarTool
@@ -1886,15 +2318,25 @@ function Resolve-TarTool {
 function Resolve-DeployConnection {
     <#
     .SYNOPSIS
-    Checks the key, finds plink, and stores the connection the remote functions use, without opening it.
+    Chooses the SSH client, checks the key, and stores the connection the remote functions use, without opening it.
 
     .DESCRIPTION
-    Gathers what a script sets up before its first SSH call: the key file must exist, plink
-    is found with Resolve-PuttyTool, the target is user@host, and an optional -hostkey pin
-    is passed along. The result is stored as the module's default connection, so the
-    remote functions need no -Connection, and returned for scripts that print
-    $connection.Target or keep more than one. pscp is not needed: uploads and downloads
-    stream through plink.
+    Gathers what a script sets up before its first SSH call. The transport is -Transport,
+    else $env:DEPLOY_TRANSPORT, else plink on Windows and OpenSSH elsewhere: Windows' own
+    ssh cannot hold a shared connection, so OpenSSH is refused there. The key file must
+    exist, the user and host must be plain names, and the target is user@host.
+
+    On plink, plink is found with Resolve-PuttyTool and an optional pin is passed as
+    -hostkey. On OpenSSH, ssh is found on PATH, the key must be in OpenSSH's form and
+    readable by its owner alone, and the host's key is checked strictly
+    (StrictHostKeyChecking=yes, never accept-new): against the pin when there is one, else
+    against ~/.ssh/known_hosts. A pin that is the key itself is written to a known_hosts
+    file of the connection's own; a pin that is a fingerprint is checked against the key
+    the host offers (KnownHostsCommand, OpenSSH 8.5 and later).
+
+    The result is stored as the module's default connection, so the remote functions need
+    no -Connection, and returned for scripts that print $connection.Target or keep more
+    than one. pscp and scp are not needed: uploads and downloads stream through the client.
 
     A deploy opens the connection with Open-DeployConnection instead, which does all this
     and then holds one shared SSH connection open. Without that, each remote call still
@@ -1909,12 +2351,18 @@ function Resolve-DeployConnection {
     The SSH user, from the project's config.
 
     .PARAMETER KeyPath
-    The PuTTY .ppk key. A key with a passphrase must be loaded into Pageant first, since
-    plink runs with -batch.
+    The private key: PuTTY's .ppk for plink, OpenSSH's form for OpenSSH. A key with a
+    passphrase must be loaded first, into Pageant or ssh-agent, since the client runs in
+    batch mode.
 
     .PARAMETER HostKey
-    Optional host key fingerprint (SHA256:...) passed as -hostkey; when empty, PuTTY's
-    cached host key is used.
+    Optional pin of the host's key: its SHA256 fingerprint (SHA256:..., as ssh-keygen -l or
+    PuTTY prints it, optionally with the key's type), or the key itself (the line of the
+    host's .pub file). Unset, plink uses PuTTY's cached key and ssh ~/.ssh/known_hosts.
+
+    .PARAMETER Transport
+    Plink or OpenSSH; by default $env:DEPLOY_TRANSPORT, else plink on Windows and OpenSSH
+    elsewhere.
 
     .PARAMETER NoDefault
     Return the connection without storing it as the default.
@@ -1938,18 +2386,49 @@ function Resolve-DeployConnection {
         [AllowEmptyString()]
         [string]$HostKey,
 
+        [Parameter(ValueFromPipelineByPropertyName)]
+        [AllowEmptyString()]
+        [string]$Transport,
+
         [switch]$NoDefault
     )
     process {
         if (-not (Test-Path -LiteralPath $KeyPath)) { throw "SSH key not found: $KeyPath" }
+        # Neither may read as one of the client's options.
+        if ($VpsUser -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*\z') { throw "VpsUser '$VpsUser' is not a user name: letters, digits, _ . and -, starting with a letter, a digit or _." }
+        if ($VpsHost -notmatch '^[A-Za-z0-9_.:\[\]-]+\z' -or $VpsHost.StartsWith('-')) { throw "VpsHost '$VpsHost' is not a host name or address." }
+        $chosen = Resolve-SshTransport -Transport $Transport
+        $pin = if ($HostKey) { ConvertFrom-HostKeyPin -Pin $HostKey } else { $null }
+        $plink = $null
+        $ssh = $null
+        $hostKeyArgs = [string[]]@()
+        if ($chosen -eq 'OpenSSH') {
+            if ($HostKey -and -not $pin) {
+                throw "HostKey '$HostKey' is not a form ssh can check: give the host key's SHA256 fingerprint (SHA256:...), or its line from the host's /etc/ssh/ssh_host_ed25519_key.pub."
+            }
+            $ssh = Resolve-OpenSshClient -KnownHostsCommand:([bool]($pin -and -not $pin.Key))
+            $KeyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KeyPath)
+            Assert-OpenSshKey -Path $KeyPath
+        } else {
+            $plink = Resolve-PuttyTool -Name 'plink'
+            # A fingerprint goes to plink as it was given; a key, as its fingerprint.
+            if ($HostKey) { $hostKeyArgs = [string[]]@('-hostkey', $(if ($pin -and $pin.Key) { $pin.Fingerprint } else { $HostKey })) }
+        }
         $connection = [pscustomobject]@{
             PSTypeName         = 'SharedDeploy.Connection'
             VpsHost            = $VpsHost
             VpsUser            = $VpsUser
             KeyPath            = $KeyPath
             Target             = "$VpsUser@$VpsHost"
-            HostKeyArgs        = [string[]]@(if ($HostKey) { '-hostkey'; $HostKey })
-            Plink              = Resolve-PuttyTool -Name 'plink'
+            Transport          = $chosen
+            HostKey            = $HostKey
+            HostKeyPin         = $pin
+            HostKeyArgs        = $hostKeyArgs
+            Plink              = $plink
+            Ssh                = $ssh
+            Client             = $(if ($ssh) { $ssh } else { $plink })
+            SshFolder          = ''
+            ControlPath        = ''
             Opened             = $false
             Holder             = $null
             HolderLog          = @()
@@ -1967,23 +2446,33 @@ function Open-DeployConnection {
 
     .DESCRIPTION
     Every deploy keeps one SSH connection open for the whole run. This resolves the
-    connection as Resolve-DeployConnection does, then starts a hidden
-    background plink -batch -share -N, which logs in and holds the connection, and waits
-    until plink -share -shareexists reports it is up. Every remote command then runs as
-    plink -share, multiplexed over that connection with no new connection of its own, and
-    so does an upload or download under 1 MB. One of 1 MB or more runs on a connection of
-    its own (plink -noshare), many times faster than a channel of the shared one; the
-    module opens at most four connections in any 30 seconds, waiting when it must, so
+    connection as Resolve-DeployConnection does, then holds it open:
+
+      - On plink (Windows' default), it starts a hidden background plink -batch -share -N,
+        which logs in and holds the connection, and waits until plink -share -shareexists
+        reports it is up. Every remote command then runs as plink -share, multiplexed over
+        that connection with no new connection of its own, and so does an upload or
+        download under 1 MB. One of 1 MB or more runs on a connection of its own (plink
+        -noshare), many times faster than a channel of the shared one.
+      - On OpenSSH (the default elsewhere), it starts an OpenSSH master (ControlMaster),
+        which logs in and holds the connection in the background, and waits until it
+        answers on its socket. Every remote command and every transfer, whatever its size,
+        then runs as a channel of that master. A command that finds the master gone fails at
+        once rather than opening a connection of its own.
+
+    The module opens at most four connections in any 30 seconds, waiting when it must, so
     `ufw limit ssh` never refuses one.
 
-    Before each remote step the holder is checked; if it has exited, a new one starts (one
-    new connection) and a line says it reconnected. A step that failed because the
-    connection dropped is retried once after reconnecting. A reconnect is tried at once;
+    Before each remote step the holder or master is checked; if it has gone, a new one
+    starts (one new connection) and a line says it reconnected. A step that failed because
+    the connection dropped is retried once after reconnecting. A reconnect is tried at once;
     only if it is refused (the ufw window) does it wait 35 seconds and try once more.
 
     Close it with Close-DeployConnection in a finally block or the script's trap.
-    Exit-Deploy (Fail) closes it too, and PowerShell's exit is the last fallback, so no
-    plink is left holding a connection.
+    Exit-Deploy (Fail) closes it too. A plink holder on Windows also ends with the
+    PowerShell process, however it ends. An OpenSSH master that a script left open ends
+    when this module next opens a connection, or after 10 minutes with nothing riding it
+    (ControlPersist).
 
     .PARAMETER VpsHost
     The host's address or name, from the project's config.
@@ -1992,10 +2481,15 @@ function Open-DeployConnection {
     The SSH user, from the project's config.
 
     .PARAMETER KeyPath
-    The PuTTY .ppk key. A key with a passphrase must be loaded into Pageant first.
+    The private key: PuTTY's .ppk for plink, OpenSSH's form for OpenSSH. A key with a
+    passphrase must be loaded first, into Pageant or ssh-agent.
 
     .PARAMETER HostKey
-    Optional host key fingerprint (SHA256:...) passed as -hostkey.
+    Optional pin of the host's key, as Resolve-DeployConnection takes it.
+
+    .PARAMETER Transport
+    Plink or OpenSSH; by default $env:DEPLOY_TRANSPORT, else plink on Windows and OpenSSH
+    elsewhere.
 
     .PARAMETER TimeoutSeconds
     How long the connection may take to come up.
@@ -2020,15 +2514,24 @@ function Open-DeployConnection {
         [AllowEmptyString()]
         [string]$HostKey,
 
+        [Parameter(ValueFromPipelineByPropertyName)]
+        [AllowEmptyString()]
+        [string]$Transport,
+
         [ValidateRange(1, 600)]
         [int]$TimeoutSeconds = 30
     )
     process {
-        $connection = Resolve-DeployConnection -VpsHost $VpsHost -VpsUser $VpsUser -KeyPath $KeyPath -HostKey $HostKey
+        $connection = Resolve-DeployConnection -VpsHost $VpsHost -VpsUser $VpsUser -KeyPath $KeyPath -HostKey $HostKey -Transport $Transport
         $connection.OpenTimeoutSeconds = $TimeoutSeconds
         Write-Step "Opening the SSH connection to $($connection.Target)..."
-        Connect-SharedUpstream -Connection $connection
-        Write-Ok 'Connected; every remote step of this deploy shares this connection.'
+        try {
+            Connect-SharedUpstream -Connection $connection
+        } catch {
+            if ($connection.Transport -eq 'OpenSSH') { Remove-SshFolder -Connection $connection -Confirm:$false }
+            throw
+        }
+        Write-Ok "Connected ($($connection.Transport)); every remote step of this deploy shares this connection."
         $connection
     }
 }
@@ -2039,9 +2542,10 @@ function Close-DeployConnection {
     Ends the held SSH connection Open-DeployConnection started.
 
     .DESCRIPTION
-    Stops the background plink holding the connection and removes its log files. Safe to
-    call twice, or when nothing was opened. Call it in a finally block (or the script's
-    trap); Exit-Deploy calls it, and PowerShell's exit stops any holder left over.
+    Stops the background plink holding the connection and removes its log files, or ends
+    the OpenSSH master and removes its folder (its socket and known_hosts). Safe to call
+    twice, or when nothing was opened. Call it in a finally block (or the script's trap);
+    Exit-Deploy calls it. Open-DeployConnection says what ends a connection left open.
 
     .PARAMETER Connection
     The connection to close; by default the one Open-DeployConnection stored.
@@ -2055,7 +2559,7 @@ function Close-DeployConnection {
     )
     $target = if ($Connection) { $Connection } else { $script:DefaultConnection }
     if (-not $target) { return }
-    Disconnect-SharedUpstream -Connection $target
+    if ($target.Transport -eq 'OpenSSH') { Remove-SshFolder -Connection $target -Confirm:$false } else { Disconnect-SharedUpstream -Connection $target }
     $target.Opened = $false
 }
 
@@ -2066,21 +2570,21 @@ function Close-DeployConnection {
 function Invoke-RemoteWithRetry {
     <#
     .SYNOPSIS
-    Runs a command on the host through plink, prints its output, and returns whether it succeeded.
+    Runs a command on the host through the SSH client, prints its output, and returns whether it succeeded.
 
     .DESCRIPTION
     Carriage returns are stripped, output lines are printed indented, and when the
     connection dropped it reconnects and runs the command once more, printing that output
     too. It rides the connection Open-DeployConnection holds; a reconnect waits 35 seconds
-    only if it is refused. A dropped connection is what plink itself reports on its own
-    error output, or the held connection's holder having exited; whatever the command
-    prints never counts, so a command that ran and failed is not retried. A command that
-    was cut off part way by a drop does run again, so a command given here should be safe
-    to run twice. A host key plink refuses fails at once, with a message of its own. A
-    command that never started on the host (plink could not deliver it) prints a line
-    saying none of it ran.
+    only if it is refused. A dropped connection is what plink or ssh itself reports on its
+    own error output, or the held connection's holder or master having gone; whatever the
+    command prints never counts, so a command that ran and failed is not retried. A command
+    that was cut off part way by a drop does run again, so a command given here should be
+    safe to run twice. A host key the client refuses fails at once, with a message of its
+    own. A command that never started on the host (the client could not deliver it) prints
+    a line saying none of it ran.
 
-    The command goes to the host on plink's standard input, so its length is limited only
+    The command goes to the host on the client's standard input, so its length is limited only
     by the host (128 KB), and it runs only if it arrived whole. It runs with an empty
     standard input, and its errors are merged into its output.
 
@@ -2116,12 +2620,12 @@ function Invoke-RemoteWithRetry {
 function Invoke-Remote {
     <#
     .SYNOPSIS
-    Runs a command on the host through plink and returns its output lines; throws if it fails.
+    Runs a command on the host through the SSH client and returns its output lines; throws if it fails.
 
     .DESCRIPTION
     Carriage returns stripped, stderr merged into the output, and on failure the output
     printed before the throw, so the reason shows. A command that never started on the
-    host throws a message saying so, with plink's reason. Like every remote call here it
+    host throws a message saying so, with the client's reason. Like every remote call here it
     rides the held connection and, after a dropped one, reconnects and retries once;
     -NoRetry turns that off. The command travels as Invoke-RemoteWithRetry's does.
 
@@ -2327,12 +2831,14 @@ function Compress-DeployArchive {
     they are copied to a temporary folder, packed, and the folder removed. -Root and -Item
     pack a folder that is already laid out.
 
-    It uses Windows' own tar (Resolve-TarTool) in ustar format, since the default pax
-    format carries Windows file flags that GNU tar on the host warns about for every entry,
-    with its names written in UTF-8 (hdrcharset), so a name with a letter outside ASCII
-    arrives as it is rather than in the console's code page. The file count is that of the
-    files packed, counted where they are rather than read back from the archive; with
-    -Exclude, whose patterns only tar reads, the archive is listed instead.
+    It uses the local tar (Resolve-TarTool) in ustar format, since bsdtar's default pax
+    format carries Windows file flags that GNU tar on the host warns about for every entry.
+    bsdtar (Windows' own, and macOS's) writes the names in UTF-8 (hdrcharset), so a name
+    with a letter outside ASCII arrives as it is rather than in the console's code page;
+    GNU tar (Linux's) writes a name's bytes as they are, which there are UTF-8 already. The
+    file count is that of the files packed, counted where they are rather than read back
+    from the archive; with -Exclude, whose patterns only tar reads, the archive is listed
+    instead.
 
     .PARAMETER Content
     An ordered dictionary: each key a path inside the archive ('dist', '.htaccess',
@@ -2393,7 +2899,9 @@ function Compress-DeployArchive {
             $Root = $stage
             $Item = @($Content.Keys | ForEach-Object { ($_ -split '/')[0] } | Select-Object -Unique)
         }
-        $tarArgs = @('--format', 'ustar', '--options', 'hdrcharset=UTF-8') + @($Exclude | ForEach-Object { "--exclude=$_" }) + @('-czf', $Destination, '-C', $Root) + $Item
+        # GNU tar has no --options; its --exclude goes before the files it applies to.
+        $format = if (Test-GnuTar -Path $tar) { @('--format=ustar') } else { @('--format', 'ustar', '--options', 'hdrcharset=UTF-8') }
+        $tarArgs = @($format) + @($Exclude | ForEach-Object { "--exclude=$_" }) + @('-czf', $Destination, '-C', $Root) + $Item
         & $tar @tarArgs
         if ($LASTEXITCODE -ne 0) { throw "Could not pack $Root into $Destination (tar exit $LASTEXITCODE)." }
         if (-not $Exclude) {
@@ -2427,14 +2935,15 @@ function Compress-DeployArchive {
 function Invoke-Upload {
     <#
     .SYNOPSIS
-    Uploads the deploy archive, byte for byte, with an elapsed-time indicator and a time limit: on the held connection, or on one of its own from 1 MB.
+    Uploads the deploy archive, byte for byte, with an elapsed-time indicator and a time limit: on the held connection, or on plink on one of its own from 1 MB.
 
     .DESCRIPTION
-    The one upload of every deploy. The archive streams through plink, which runs
-    `cat > <Destination>` on the host with the archive as its standard input, through
-    Start-Process redirection, which passes the bytes untouched. An archive under 1 MB rides
-    the held connection; one of 1 MB or more goes on an SSH connection of its own (plink
-    -noshare), many times faster than a channel of the shared one. The SHA-256 check in
+    The one upload of every deploy. The archive streams through the SSH client, which runs
+    `cat > <Destination>` on the host with the archive copied byte for byte into its
+    standard input. On OpenSSH it rides the held connection whatever its size. On plink an
+    archive under 1 MB rides the held connection, and one of 1 MB or more goes on an SSH
+    connection of its own (plink -noshare), many times faster than a channel of PuTTY's
+    shared one. The SHA-256 check in
     Invoke-DeployBundle then confirms what arrived. The console shows an elapsed-time bar,
     and the upload is stopped after 15 minutes. If its connection fails, it uploads once
     more: at once after reconnecting the held connection, or after 35 seconds on a
@@ -2511,12 +3020,12 @@ function Invoke-Upload {
 function Send-File {
     <#
     .SYNOPSIS
-    Uploads single files, each on the held connection or, from 1 MB, on one of its own; returns whether it worked. For the rare case outside a deploy's one archive.
+    Uploads single files, each on the held connection or, on plink from 1 MB, on one of its own; returns whether it worked. For the rare case outside a deploy's one archive.
 
     .DESCRIPTION
-    Streamed through plink (`cat > <path>` with the file as standard input, under umask
-    077): a file under 1 MB on the held connection, one of 1 MB or more on an SSH connection
-    of its own, as Invoke-Upload does. A new file is the SSH user's, mode 0600; one that was
+    Streamed through the SSH client (`cat > <path>` with the file as standard input, under
+    umask 077), on the held connection, or on plink on a connection of its own from 1 MB,
+    as Invoke-Upload does. A new file is the SSH user's, mode 0600; one that was
     there keeps its owner and mode. Deploys ship one archive through Invoke-Upload and
     Invoke-DeployBundle instead; this is for the rare case that truly cannot. Folders are
     not sent: put them in an archive. If a file's connection fails, it sends that file once
@@ -2571,14 +3080,14 @@ function Send-File {
 function Get-File {
     <#
     .SYNOPSIS
-    Downloads a file, on the held connection or, from 1 MB, on one of its own, and checks it against the host's SHA-256; returns whether it worked.
+    Downloads a file, on the held connection or, on plink from 1 MB, on one of its own, and checks it against the host's SHA-256; returns whether it worked.
 
     .DESCRIPTION
-    The mirror of Send-File, streamed through plink: `cat` on the host with its standard
-    output going to a local file through Start-Process redirection, which passes the bytes
-    untouched. The host first gives the file's size and SHA-256 on the held connection; a
-    file under 1 MB then downloads on that connection, one of 1 MB or more on an SSH
-    connection of its own, many times faster than a channel of the shared one. The download
+    The mirror of Send-File, streamed through the SSH client: `cat` on the host with its
+    standard output copied byte for byte into a local file. The host first gives the file's
+    size and SHA-256 on the held connection; the file then downloads on that connection,
+    or on plink, from 1 MB, on an SSH connection of its own, many times faster than a
+    channel of PuTTY's shared one. The download
     goes to <Destination>.part, is compared with the host's SHA-256, and only a match is
     moved into place; otherwise the partial file is removed. If its connection fails, it
     downloads once more. Copy-LiveDatabase and Copy-LiveFolder use it.
@@ -2637,7 +3146,7 @@ function Get-File {
         Activity       = 'Downloading'
         Status         = '{0}, {1}' -f (Split-Path -Path $Source -Leaf), (Format-ByteSize -Bytes $size)
         TimeoutSeconds = 900
-        Own            = $size -ge $script:OwnConnectionBytes
+        Own            = Test-OwnConnection -Connection $active -Bytes $size
     }
     $result = Invoke-StreamWithRetry -Stream $stream -NoRetry:$NoRetry
     if (-not $result.Ok) {
@@ -2701,7 +3210,7 @@ function Send-FileVerified {
     $staged = "$Destination.new"
     $clear = Join-ShellScript -Variable ([ordered]@{ staged = $staged }) -Body 'rm -f "$staged"'
     if (-not (Send-File -Path $Path -Destination $staged -Connection $active)) {
-        $null = Invoke-PlinkOnce -Connection $active -Script $clear
+        $null = Invoke-SshOnce -Connection $active -Script $clear
         return $false
     }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
@@ -2719,7 +3228,7 @@ printf '%s  %s\n' "$hash" "$live" | sha256sum -c - >/dev/null
 '@
     if (Invoke-RemoteWithRetry -Script $check -Connection $active) { return $true }
     # Leave the live file untouched and clear the staged copy.
-    $null = Invoke-PlinkOnce -Connection $active -Script $clear
+    $null = Invoke-SshOnce -Connection $active -Script $clear
     $false
 }
 
@@ -3207,11 +3716,11 @@ function Invoke-DeployBundle {
 
     Steps find the unpacked upload in the shell variable $bundle. Files are unpacked with
     the server's usual owner, modes (644 files, 755 folders) and times rather than the
-    archive's, since Windows tar records 0666 files.
+    archive's, since Windows' tar records 0666 files.
 
-    The whole run goes to the host as one script on plink's standard input, which the host
-    runs only once it has all of it (Invoke-RemoteWithRetry), so a long list of steps is
-    not cut short by the shared connection. A run the host never started fails saying so,
+    The whole run goes to the host as one script on the SSH client's standard input, which
+    the host runs only once it has all of it (Invoke-RemoteWithRetry), so a long list of
+    steps is not cut short by the shared connection. A run the host never started fails saying so,
     rather than as a failed deploy.
 
     The run rides the connection Open-DeployConnection holds. If that connection drops,
@@ -6774,17 +7283,19 @@ function Sync-LiveFolder {
         size or time, is fetched. -Exclude leaves files out, as Install-BackupTimer's does;
       - the files go in batches of up to -BatchSize. For each, the list of names is sent,
         the host streams those files as one tar straight to this machine, with nothing
-        written on the host, on an SSH connection of its own when the batch is 1 MB or
-        more, many times faster than a channel of the held one. The host's SHA-256 of
-        each file is then checked against the copy that arrived. Only a copy that matches
-        takes its place, with the host's modification time; a file that changed or went
-        while it was read is left for the next pull. A batch has 30 minutes;
+        written on the host, on the held connection, or on plink on an SSH connection of
+        its own when the batch is 1 MB or more, many times faster than a channel of
+        PuTTY's shared one. The host's SHA-256 of each file is then checked against the
+        copy that arrived. Only a copy that matches takes its place, with the host's
+        modification time; a file that changed or went while it was read is left for the
+        next pull. A batch has 30 minutes;
       - a file here that the host no longer has stays, and is counted, unless -Delete
         removes it (and any folder that leaves empty).
     Each batch is in place before the next starts, so a pull cut short keeps what it
     fetched and the next carries on from there. The tar is pax, so a name keeps its UTF-8.
-    A name Windows can't hold (a : or ?, a trailing dot, CON) or one that differs from
-    another only in case is skipped and listed. Links and empty folders are not copied.
+    On Windows a name Windows can't hold (a : or ?, a trailing dot, CON) is skipped and
+    listed, and on Windows and macOS, whose names match whatever their case, so is one
+    that differs from another only in case. Links and empty folders are not copied.
     The copy holds live files: keep -Destination git-ignored and on this machine.
 
     Returns Destination, Files (on the host, after -Exclude), Fetched, Bytes (fetched),
@@ -6882,8 +7393,10 @@ fi
     }
 
     $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    # Windows and macOS match names whatever their case; Linux does not.
+    $nameComparer = if ($IsLinux) { [System.StringComparer]::Ordinal } else { [System.StringComparer]::OrdinalIgnoreCase }
     $remote = [System.Collections.Generic.List[object]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new($nameComparer)
     $skipped = [System.Collections.Generic.List[string]]::new()
     $odd = 0
     foreach ($line in $result.Lines) {
@@ -6893,7 +7406,7 @@ fi
         if ($parts.Count -ne 4) { continue }
         $rel = $parts[3]
         if ($Exclude -and (Test-ExcludedPath -Path $rel -Pattern $Exclude)) { continue }
-        if (-not (Test-WindowsName -Path $rel) -or -not $seen.Add($rel)) {
+        if (($IsWindows -and -not (Test-WindowsName -Path $rel)) -or -not $seen.Add($rel)) {
             $skipped.Add($rel)
             continue
         }
@@ -6908,18 +7421,19 @@ fi
     $root = (Resolve-Path -LiteralPath $Destination).ProviderPath
     $staging = Join-Path -Path $root -ChildPath '.shared-deploy-sync'
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-    # The local copies by their path inside the folder, as the host names them; Windows
-    # matches names whatever their case, and so does this.
-    $local = @{}
+    # The local copies by their path inside the folder, as the host names them, matched as
+    # this system matches names. Off Windows a \ is part of a name, not a separator.
+    $local = [System.Collections.Generic.Dictionary[string, string]]::new($nameComparer)
     foreach ($file in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) {
-        $rel = [System.IO.Path]::GetRelativePath($root, $file).Replace('\', '/')
+        $rel = [System.IO.Path]::GetRelativePath($root, $file)
+        if ($IsWindows) { $rel = $rel.Replace('\', '/') }
         if (-not $rel.StartsWith('.shared-deploy-sync/')) { $local[$rel] = $file }
     }
     $fetch = [System.Collections.Generic.List[object]]::new()
     $total = [long]0
     foreach ($entry in $remote) {
-        $have = $local[$entry.Path]
-        if ($have) {
+        $have = $null
+        if ($local.TryGetValue($entry.Path, [ref]$have)) {
             $info = [System.IO.FileInfo]::new($have)
             if ($info.Length -eq $entry.Size -and ([DateTimeOffset]$info.LastWriteTimeUtc).ToUnixTimeSeconds() -eq $entry.Time) { continue }
         }
@@ -6942,9 +7456,9 @@ fi
     }
     if ($batch.Count) { $batches.Add($batch) }
 
-    # The host's side of a batch, as plink's command: tar reads the names from the list sent
-    # just before, as -Owner, and writes the files to standard output. tar's exit 1 (a file
-    # changed as it was read) still leaves a whole archive; the checksums catch that file.
+    # The host's side of a batch, as the SSH client's command: tar reads the names from the
+    # list sent just before, as -Owner, and writes the files to standard output. tar's exit 1
+    # (a file changed as it was read) still leaves a whole archive; the checksums catch it.
     $stream = @(
         "src=$(ConvertTo-ShellLiteral -Value $Folder)"
         "u=$(ConvertTo-ShellLiteral -Value $user)"
@@ -6990,7 +7504,7 @@ rm -f "$HOME/$list"
                 Activity       = "Fetching $Folder"
                 Status         = $label
                 TimeoutSeconds = 1800
-                Own            = $batchBytes -ge $script:OwnConnectionBytes
+                Own            = Test-OwnConnection -Connection $active -Bytes $batchBytes
             }
             if (-not $download.Ok) { throw "The files of $label could not be fetched: $($download.Err)" }
             $sums = Invoke-RemoteCore -Connection $active -Script $hashScript -NoRetry:$NoRetry
@@ -7038,7 +7552,7 @@ rm -f "$HOME/$list"
     $extra = @($local.Keys | Where-Object { -not $seen.Contains($_) -and -not ($Exclude -and (Test-ExcludedPath -Path $_ -Pattern $Exclude)) } | Sort-Object)
     $deleted = 0
     if ($extra -and $Delete) {
-        $emptied = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $emptied = [System.Collections.Generic.HashSet[string]]::new($nameComparer)
         foreach ($rel in $extra) {
             Remove-Item -LiteralPath $local[$rel] -Force
             $deleted++
@@ -7055,7 +7569,8 @@ rm -f "$HOME/$list"
     if ($skipped.Count -or $odd) {
         $names = if ($skipped.Count) { ': ' + (($skipped | Select-Object -First 5) -join ', ') + $(if ($skipped.Count -gt 5) { ', ...' }) } else { '' }
         $oddNote = if ($odd) { " $odd more have a newline or a tab in their name." } else { '' }
-        Write-Warning "$($skipped.Count) files on the host have names Windows can't hold, or that differ from another only in case, and were skipped$names.$oddNote"
+        $why = if ($IsWindows) { "names Windows can't hold, or that differ from another only in case" } else { 'names that differ from another only in case' }
+        Write-Warning "$($skipped.Count) files on the host have $why, and were skipped$names.$oddNote"
     }
     if ($failed.Count) {
         Write-Warning "$($failed.Count) files changed or went while they were read, and are left for the next pull: $(($failed | Select-Object -First 5) -join ', ')$(if ($failed.Count -gt 5) { ', ...' })"

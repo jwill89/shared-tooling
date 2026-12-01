@@ -10,8 +10,9 @@ Every project names the same thing the same way, as `$Deploy<Name>` in `deploy.c
 
 | Name | What it holds |
 | --- | --- |
-| `VpsHost`, `VpsUser`, `KeyPath` | The SSH connection: the host, the user, the PuTTY key. Always required. |
-| `HostKey` | Optional: the host key plink checks, `SHA256:<fingerprint>`. Unset, PuTTY's cached key is used. |
+| `VpsHost`, `VpsUser`, `KeyPath` | The SSH connection: the host, the user, the private key (PuTTY's `.ppk` for plink, OpenSSH's form for OpenSSH). Always required. |
+| `HostKey` | Optional: the pin of the host's key, its `SHA256:<fingerprint>` or the key itself ([The host key pin](#the-host-key-pin)). Unset, PuTTY's cache or `~/.ssh/known_hosts` is used. |
+| `Transport` | Optional: `Plink` or `OpenSSH`, the SSH client. Unset, plink on Windows and OpenSSH elsewhere. `$env:DEPLOY_TRANSPORT` works without the script asking for it. |
 | `SiteUrl` | The address the smoke check fetches, as visitors reach it. |
 | `ServiceName` | The systemd service. |
 | `ServiceUser` | The account the service or site runs as. |
@@ -44,34 +45,60 @@ Everything a deploy needs goes into ONE archive: the binary, systemd units, env 
 6. For a project with a database: `Install-BackupTimer` keeps its daily backup installed and checked, and `Copy-LiveDatabase` pulls a copy to the dev machine, the one copy that leaves the host. A folder only the host holds, such as the site's uploads, gets the same, `Install-BackupTimer -Folder` and `Copy-LiveFolder`, or, when it is too large to archive on the host, a copy on the dev machine that `Sync-LiveFolder` keeps current ([Folders only the host holds](#folders-only-the-host-holds)).
 7. `Close-DeployConnection` in a `finally` block.
 
-A host that runs `ufw limit ssh` refuses an address after six connections in 30 seconds. This shape holds one: every remote command rides the held connection, so a deploy with several targets (a backend, its frontend and a plugin) is one connection and one remote run, with no pauses between targets. Only an upload or download of 1 MB or more opens a connection of its own, and the module opens at most four in any 30 seconds ([The one connection](#the-one-connection)).
+A host that runs `ufw limit ssh` refuses an address after six connections in 30 seconds. This shape holds one: every remote command rides the held connection, so a deploy with several targets (a backend, its frontend and a plugin) is one connection and one remote run, with no pauses between targets. On plink, an upload or download of 1 MB or more opens a connection of its own; on OpenSSH nothing does. The module opens at most four in any 30 seconds ([The one connection](#the-one-connection)).
 
 Single-file uploads (`Send-File`, `Send-FileVerified`) stay for the rare case that cannot ship one archive.
 
 ## Requirements
 
-- PowerShell 7.4 or later (`CompatiblePSEditions = 'Core'`), on Windows.
-- PuTTY's `plink` 0.85 or later (connection sharing), on PATH or in `C:\Program Files\PuTTY`, with the key loaded in Pageant if it has a passphrase. pscp is not used.
-- Windows' own `tar.exe` for `Compress-DeployArchive`.
+- PowerShell 7.4 or later (`CompatiblePSEditions = 'Core'`), on Windows, Linux (WSL included) or macOS.
+- The SSH client ([Two SSH clients](#two-ssh-clients)): on Windows PuTTY's `plink` 0.85 or later (connection sharing), on PATH or in `C:\Program Files\PuTTY`, with the key loaded in Pageant if it has a passphrase; elsewhere OpenSSH's `ssh` on PATH, 8.5 or later for a `HostKey` given as a fingerprint, with the key loaded in ssh-agent if it has a passphrase. pscp and scp are not used.
+- The local `tar` for `Compress-DeployArchive` and `Sync-LiveFolder`: Windows' own `tar.exe` there, GNU tar on Linux, bsdtar on macOS.
 - On the host: bash as the SSH user's shell, systemd (247 or later for `Get-ServiceMemory`), GNU coreutils (`sha256sum`, `cat`, `tac`, `sort -V`, `stat`, `cp --remove-destination`) and `awk`, `flock` (util-linux) for `Invoke-DeployBundle` and `Install-BackupTimer`, `sqlite3` and `gzip` for database snapshots and backups, GNU `tar` for a folder's, GNU `find` and `xargs` for `Sync-LiveFolder`, `runuser` (util-linux) to make a database snapshot as the database's own user and for an `-Owner` on `Install-PythonEnvironment`, `Copy-LiveDatabase`, `Copy-LiveFolder` or `Sync-LiveFolder`, `getent` for `Install-ServiceBinary -Owner`, `curl` for `-HealthUrl`, cron reading `/etc/cron.d` for a site's cron file, uv at `<app dir>/bin/uv` for `Install-PythonEnvironment` (with outbound HTTPS, to fetch a Python and the packages), and for a vhost, Apache in Debian's layout (`/etc/apache2` with `sites-available` and `sites-enabled`, and an `apachectl` that reads `APACHE_CONFDIR`).
 
 ## The one connection
 
-`Open-DeployConnection` starts a hidden `plink -batch -share -N` that logs in and holds the connection, and waits until `plink -share -shareexists` reports it is up. Every remote command then runs as `plink -batch -share`, which rides that connection and opens none of its own; only a large transfer opens one (below).
+`Open-DeployConnection` logs in once and holds that connection for the whole deploy, through one of two SSH clients ([Two SSH clients](#two-ssh-clients)). Every remote command then rides it and opens no connection of its own.
 
-A remote script goes to the host on plink's standard input, never as plink's command: the shared connection ends a command over about 16 KB (`FATAL ERROR: Error 109: The pipe has been ended`) before the host runs any of it, while the connection itself stays up. plink's command is a short, fixed one that reads the script, checks its SHA-256, prints a line saying it started, and runs it as sshd would have (`$SHELL -c`), with an empty standard input and its errors merged into its output in order. So a script runs whole or not at all, up to the 128 KB Linux takes in one argument; a longer one is refused before anything is sent. A step that never started (plink could not connect, or the script arrived incomplete) fails saying none of it ran, rather than as a failure on the host, and is not retried unless the connection dropped.
+A remote script goes to the host on the client's standard input, never as its command: plink's shared connection ends a command over about 16 KB (`FATAL ERROR: Error 109: The pipe has been ended`) before the host runs any of it, while the connection itself stays up. The client's command is a short, fixed one that reads the script, checks its SHA-256, prints a line saying it started, and runs it as sshd would have (`$SHELL -c`), with an empty standard input and its errors merged into its output in order. So a script runs whole or not at all, up to the 128 KB Linux takes in one argument; a longer one is refused before anything is sent. A step that never started (the client could not connect, or the script arrived incomplete) fails saying none of it ran, rather than as a failure on the host, and is not retried unless the connection dropped.
 
-A dropped connection is what plink itself says on its own error output (`Network error`, `Connection reset` and the like), or the held connection's holder having exited. What a script prints never counts, since its errors reach plink's standard output: a step whose `journalctl` dump says "connection refused" failed on the host, and is not retried. A host key plink refuses (not cached, changed, or not the `HostKey` pin) fails at once with a message of its own, never taken for the rate limit.
+A dropped connection is what the client itself says on its own error output (`Network error`, `Connection reset`, `client_loop: send disconnect` and the like), or the held connection's holder or master having gone. What a script prints never counts, since its errors reach the client's standard output: a step whose `journalctl` dump says "connection refused" failed on the host, and is not retried. A host key the client refuses (not known, changed, or not the `HostKey` pin) fails at once with a message of its own, never taken for the rate limit.
 
-Uploads and downloads stream through plink too: the archive is the standard input of `cat > <file>` on the host, and a download is the standard output of `cat <file>`, checked against the host's `sha256sum`.
+Uploads and downloads stream through the client too: the archive is the standard input of `cat > <file>` on the host, and a download is the standard output of `cat <file>`, checked against the host's `sha256sum`. The module copies the bytes between the file and the client's pipes itself, since `Start-Process`'s redirection off Windows copies them as lines of text.
 
-A channel of a shared connection keeps PuTTY's small fixed window, so it moves one window a round trip: about 0.5 MB/s to a host 30 ms away, where a 9 GB folder takes six hours. So a transfer of 1 MB or more (an `Invoke-Upload` or `Send-File` upload, a `Get-File` download, a `Sync-LiveFolder` batch) runs on a plink of its own, `plink -batch -noshare -a -x`, which PuTTY runs in its simple mode with no window limit: about 8 MB/s over the same link. `Get-File` reads the file's size and SHA-256 on the held connection first, to choose. The module counts the connections it opens, the holder's among them, and waits before a fifth in any 30 seconds, so `ufw limit ssh` never refuses one and a connection from elsewhere still gets through. A large transfer whose connection fails is tried once more after 35 seconds, and the held connection is left as it is.
+The module counts the connections it opens, the holder's or master's among them, and waits before a fifth in any 30 seconds, so `ufw limit ssh` never refuses one and a connection from elsewhere still gets through.
 
-Before each remote step the holder is checked; if it has exited, a new one starts (one new connection) and a line says it reconnected. A step that failed because the connection dropped is retried once after reconnecting. A reconnect is tried at once, and only if it is refused (the ufw window) does it wait 35 seconds and try once more. Marker files in the SSH user's `~/.shared-deploy` let a retried remote run resume: steps that already finished are skipped, and a run that already completed says so and succeeds. See [Retries and records](#retries-and-records) for what a retried step does.
+Before each remote step the holder or master is checked; if it has gone, a new one starts (one new connection) and a line says it reconnected. A step that failed because the connection dropped is retried once after reconnecting. A reconnect is tried at once, and only if it is refused (the ufw window) does it wait 35 seconds and try once more. Marker files in the SSH user's `~/.shared-deploy` let a retried remote run resume: steps that already finished are skipped, and a run that already completed says so and succeeds. See [Retries and records](#retries-and-records) for what a retried step does.
 
-Nothing leaves a plink holding the connection: `Close-DeployConnection` stops it, `Fail` closes it before it exits, PowerShell's exit stops it, and the holder runs in a Windows job object that ends it with the PowerShell process, even one that was killed.
+### Two SSH clients
 
-Connection sharing has run real deploys on one held connection, from the upload through the smoke check and the dev-database pull. The remote-script path above, the reconnect after the holder has exited, and large transfers on their own connections (their files, their count in 30 seconds and their speed with 30 ms added) are tested against a local OpenSSH server; a connection that drops in the middle of a step is still tested only against a stand-in plink.
+The client is `-Transport` on `Open-DeployConnection` or `Resolve-DeployConnection` (a `Transport` setting piped in from `Resolve-DeploySetting` binds to it), else `$env:DEPLOY_TRANSPORT`, else plink on Windows and OpenSSH everywhere else. Windows' own `ssh.exe` cannot hold a shared connection (`ControlMaster` stops with `getsockname failed: Not a socket`), so every step there would open a connection of its own; OpenSSH is refused on Windows, saying so.
+
+- **plink**, Windows' default. A hidden `plink -batch -share -N` logs in and holds the connection, and the module waits until `plink -share -shareexists` reports it is up. Every remote command runs as `plink -batch -share`. A channel of PuTTY's shared connection keeps a small fixed window, so it moves one window a round trip: about 0.5 MB/s to a host 30 ms away, where a 9 GB folder takes six hours. So a transfer of 1 MB or more (an `Invoke-Upload` or `Send-File` upload, a `Get-File` download, a `Sync-LiveFolder` batch) runs on a plink of its own, `plink -batch -noshare -a -x`, which PuTTY runs in its simple mode with no window limit: about 8 MB/s over the same link. `Get-File` reads the file's size and SHA-256 on the held connection first, to choose. A large transfer whose connection fails is tried once more after 35 seconds, and the held connection is left as it is. The holder runs in a Windows job object that ends it with the PowerShell process, even one that was killed.
+- **OpenSSH**, the default on Linux, WSL and macOS. An OpenSSH master (`ssh -M -N` with `ControlMaster`, `ControlPath` and `ControlPersist`) logs in, moves itself into the background holding the connection, and the module waits until `ssh -O check` reports it is up. Every remote command, and every transfer whatever its size, runs as a channel of that master: an OpenSSH channel opens a 2 MB window, which moved 32 MB at 45 to 54 MB/s with 30 ms added, faster than a connection of its own (29 MB/s). A command that finds the master gone fails at once, saying so, where ssh would otherwise open a connection of its own that the module has not counted. Every call runs with `BatchMode`, the key alone (`IdentitiesOnly`), strict host key checking, no forwarding, and keepalives that end a master within a minute of its link dying. The master's socket and the pin's known_hosts live in a folder of the connection's own, readable by this user alone, under `$XDG_RUNTIME_DIR` or the temp folder.
+
+`Close-DeployConnection` ends the holder or master, and `Fail` and the script's `trap` call it. PowerShell raises no exit event for a script run with `-File` or `-Command`, so one that ends without them leaves it: a plink holder on Windows ends with the PowerShell process anyway, through its job object, and an OpenSSH master is ended, with its folder removed, the next time the module opens a connection, or ends itself after 10 minutes with nothing riding it.
+
+### The host key pin
+
+`HostKey` pins the host's key, and both clients check it strictly: a key that differs fails at once, and nothing is ever added to a cache or a known_hosts file on first use. It takes any of these, read on the host:
+
+| Form | From | plink | OpenSSH |
+| --- | --- | --- | --- |
+| `SHA256:<fingerprint>` | `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, or as PuTTY prints it (`ssh-ed25519 255 SHA256:...`) | `-hostkey`, as given | checked against the key the host offers (`KnownHostsCommand`, OpenSSH 8.5 or later), with `UserKnownHostsFile` and `GlobalKnownHostsFile` empty |
+| the key itself, `ssh-ed25519 AAAA...` | `cat /etc/ssh/ssh_host_ed25519_key.pub` | `-hostkey` with its SHA256 fingerprint | written as `* ssh-ed25519 AAAA...` to a known_hosts file of the connection's own, with `StrictHostKeyChecking=yes` |
+| unset | | PuTTY's cache, which needs the key once: `plink -i <key> <user>@<host>` | `~/.ssh/known_hosts` with `StrictHostKeyChecking=yes`, which needs the key once: `ssh -i <key> <user>@<host> true` |
+
+So a project's existing `SHA256:` pin works unchanged on both clients. A host offers its ed25519 key first, and a fingerprint alone says nothing of its key's type, so OpenSSH checks a bare fingerprint against the ed25519 key: pin that one. A fingerprint with its type in front (`ssh-rsa SHA256:...`, as PuTTY prints it) or as `ssh-keygen -l` prints it (`3072 SHA256:... (RSA)`), or the key itself, makes ssh ask for that type. An MD5 fingerprint still goes to plink; OpenSSH refuses it before connecting.
+
+### Deploying from Linux or WSL
+
+1. Install PowerShell 7.4 or later from Microsoft's package repository ([Installing PowerShell on Ubuntu](https://learn.microsoft.com/powershell/scripting/install/install-ubuntu)). Ubuntu already has the OpenSSH client and GNU tar.
+2. Keep the key in OpenSSH's form in the Linux home, readable by its owner alone; ssh refuses a key others can read, and every file under `/mnt/c` reads as 0777. From a PuTTY key: `sudo apt install putty-tools`, then `puttygen key.ppk -O private-openssh -o ~/.ssh/deploy-key` and `chmod 600 ~/.ssh/deploy-key`. A key with a passphrase goes into ssh-agent first (`ssh-add ~/.ssh/deploy-key`), since ssh runs in batch mode.
+3. Point `KeyPath` at it. `deploy.config.ps1` is per machine; a checkout shared with Windows through `/mnt/c` keeps its `.ppk` path there, and `$env:DEPLOY_KEY_PATH = "$HOME/.ssh/deploy-key"` overrides it. `HostKey` stays as it is.
+4. Run the deploy script with `pwsh`, as on Windows. A checkout in the Linux home builds faster than one under `/mnt/c`.
+
+Connection sharing has run real deploys on plink, from the upload through the smoke check and the dev-database pull. OpenSSH has run against a local OpenSSH server in WSL, as an unprivileged user deploying to root: every pin form and refusal, `Invoke-DeployBundle` end to end with a UTF-8 name, uploads and downloads below and above 1 MB, `Copy-LiveDatabase`, `Copy-LiveFolder` and `Sync-LiveFolder`, a master killed between steps, in the middle of a command, a deploy step and a download, and its count of connections in 30 seconds. plink has run against the same server from Windows. Neither has met a real host's latency, `ufw limit ssh` itself, or a master that dies with the network rather than being killed.
 
 ## Retries and records
 
@@ -119,9 +146,9 @@ Settings, tools and the connection:
 
 - `Resolve-DeploySetting`: each setting from its parameter, then `$env:DEPLOY_*`, then `$Deploy*` in the config file, then a default; lists every missing one in one error. The SSH user is always required and has no default.
 - `Resolve-PuttyTool`: a PuTTY tool from PATH, else `C:\Program Files\PuTTY`.
-- `Resolve-TarTool`: Windows' own `tar.exe` by its full path.
-- `Resolve-DeployConnection`: checks the key, finds plink, builds `user@host`, adds an optional `-hostkey` pin, and stores it as the default connection, without opening it.
-- `Open-DeployConnection`: all of that, then opens and holds the one shared connection.
+- `Resolve-TarTool`: the local tar by its full path: Windows' own `tar.exe` there, else the `tar` on PATH.
+- `Resolve-DeployConnection`: chooses the SSH client (`-Transport`, `$env:DEPLOY_TRANSPORT`, else plink on Windows and OpenSSH elsewhere), checks the key, finds the client, builds `user@host`, reads an optional pin ([The host key pin](#the-host-key-pin)), and stores it as the default connection, without opening it.
+- `Open-DeployConnection`: all of that, then opens and holds the one shared connection: a plink holder, or an OpenSSH master.
 - `Close-DeployConnection`: ends the held connection.
 
 Remote commands:
@@ -134,10 +161,10 @@ Remote commands:
 
 Transfers:
 
-- `Compress-DeployArchive`: packs everything a deploy needs into one ustar `.tar.gz`, from wherever each piece lives, its names in UTF-8, and returns its path, file count (counted from what it packed) and SHA-256.
-- `Invoke-Upload`: streams the archive to the host under umask 077, with an elapsed-time bar and a 15-minute limit, on a connection of its own from 1 MB; returns `Ok`, `Err` and `Elapsed`.
-- `Send-File`: single files, for the rare case outside the archive, under umask 077 (a new file is 0600; one already there keeps its owner and mode); one of 1 MB or more on a connection of its own.
-- `Get-File`: downloads a file and checks it against the host's SHA-256; one of 1 MB or more on a connection of its own.
+- `Compress-DeployArchive`: packs everything a deploy needs into one ustar `.tar.gz` with the local tar, from wherever each piece lives, its names in UTF-8, and returns its path, file count (counted from what it packed) and SHA-256.
+- `Invoke-Upload`: streams the archive to the host under umask 077, with an elapsed-time bar and a 15-minute limit, on plink on a connection of its own from 1 MB; returns `Ok`, `Err` and `Elapsed`.
+- `Send-File`: single files, for the rare case outside the archive, under umask 077 (a new file is 0600; one already there keeps its owner and mode); on plink, one of 1 MB or more on a connection of its own.
+- `Get-File`: downloads a file and checks it against the host's SHA-256; on plink, one of 1 MB or more on a connection of its own.
 - `Send-FileVerified`: one file beside its place, checked on the host, given the live file's mode and owner, then renamed in, so a 0600 env file stays 0600 and its owner's.
 
 Builds and checks before a deploy:
@@ -192,9 +219,9 @@ Scheduled backup:
 
 Development copies:
 
-- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, gzipped for the download, decompressed and checked against the snapshot's SHA-256, three timestamped local copies kept, the host's copies removed; warns and skips if the local database is in use. `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
+- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, gzipped for the download, decompressed and checked against the snapshot's SHA-256, three timestamped local copies kept, the host's copies removed; warns and skips if the local database is in use (another process holds it open: on Linux read from `/proc`, on macOS through `lsof`). `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
 - `Copy-LiveFolder`: the same for a folder: a fresh `.tar.gz` made on the host (as `-Owner`, through `runuser`) into the SSH user's `~/.shared-deploy` and checked with `gzip -t`, a checked download kept as `<folder>-<time>.tar.gz` in a local folder, the newest three kept, the host's copy removed. The archive is kept, not unpacked.
-- `Sync-LiveFolder`: for a folder too large to archive on the host, a copy of it in a local folder, brought up to date: only the files that are new or changed (by size and modification time) are fetched, in batches streamed as tar straight from the host, with nothing written there but each batch's list of names, and each file checked against the host's SHA-256 before it takes its place. A local file the host no longer has stays unless `-Delete` is passed; `-Exclude` reads as `Install-BackupTimer`'s does.
+- `Sync-LiveFolder`: for a folder too large to archive on the host, a copy of it in a local folder, brought up to date: only the files that are new or changed (by size and modification time) are fetched, in batches streamed as tar straight from the host, with nothing written there but each batch's list of names, and each file checked against the host's SHA-256 before it takes its place. A local file the host no longer has stays unless `-Delete` is passed; `-Exclude` reads as `Install-BackupTimer`'s does. On Windows a name Windows can't hold is skipped and listed, and on Windows and macOS so is one that differs from another only in case.
 
 Service memory:
 
@@ -248,7 +275,7 @@ A folder is host-only when its files are in no git repo, no deploy rebuilds them
 
 Both take `-Exclude` for what needn't be kept, such as a cache the site rebuilds. A name (`cache`, `*.tmp`) leaves out every file or folder of that name inside the folder, at any depth; a path (`cache/thumbs`) leaves out that one from the folder's top, with everything in it. `*` and `?` match within one name, never across a `/`. The backup job's header on the host lists them.
 
-`Sync-LiveFolder` lists the folder on the host and compares each regular file with the copy by size and modification time, to the second. What differs is fetched in batches of up to `-BatchSize` (256 MB): the batch's names go to the host as a list, the host's tar streams those files straight into `.shared-deploy-sync` inside the local folder, as pax so names keep their UTF-8, and each file takes its place only when it matches the host's SHA-256, keeping the host's time. A file that changed or went while it was read waits for the next pull, a pull cut short keeps every batch it finished, and the host keeps nothing but the list, removed at the end. A name Windows can't hold, or one that differs from another only in case, is skipped and listed; links and empty folders aren't copied. A local file the host no longer has is counted and kept unless the call passes `-Delete`. The copy is the folder's only backup off the host, so it stays out of git, and `docs/ops.md` says where it is.
+`Sync-LiveFolder` lists the folder on the host and compares each regular file with the copy by size and modification time, to the second. What differs is fetched in batches of up to `-BatchSize` (256 MB): the batch's names go to the host as a list, the host's tar streams those files straight into `.shared-deploy-sync` inside the local folder, as pax so names keep their UTF-8, and each file takes its place only when it matches the host's SHA-256, keeping the host's time. A file that changed or went while it was read waits for the next pull, a pull cut short keeps every batch it finished, and the host keeps nothing but the list, removed at the end. On Windows a name Windows can't hold is skipped and listed, and on Windows and macOS so is one that differs from another only in case; links and empty folders aren't copied. A local file the host no longer has is counted and kept unless the call passes `-Delete`. The copy is the folder's only backup off the host, so it stays out of git, and `docs/ops.md` says where it is.
 
 It goes back the way an archive does: packed on the dev machine as pax, sent on the deploy's connection, and unpacked beside the live folder as root, then given to the folder's owner:
 

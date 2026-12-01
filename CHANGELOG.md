@@ -20,6 +20,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 - `e2e.yml` takes `traces-name`. The failures' traces go up as `e2e-traces-` and the suite's folder by default, so two suites in one run keep apart, and a run done again replaces its earlier attempt's.
 - `ci/Invoke-CiCheck.ps1` takes `-Variable`: more variables whose values a project's own check may record in the report, beside the ones the shared workflows set.
 - README.md (Adding it to a project, Vulnerabilities) shows a weekly scan: `osv.yml` called on `schedule` from a workflow file of its own, so a new advisory against a lockfile nobody changes shows between pushes.
+- `SharedDeploy` runs on Linux, WSL and macOS, through OpenSSH. `Open-DeployConnection` holds one OpenSSH master there (`ControlMaster`, `ControlPersist`), and every remote command and every transfer, whatever its size, rides it, with the host key checked strictly. The client is chosen by platform, plink on Windows and OpenSSH elsewhere, or by `-Transport Plink|OpenSSH` on `Open-DeployConnection` and `Resolve-DeployConnection`, a `Transport` setting, or `$env:DEPLOY_TRANSPORT`; Windows' own ssh can't share a connection, so OpenSSH is refused there. On Windows nothing changes: a project's `deploy.config.ps1` and deploy script need no edit. To deploy from Linux or WSL, a developer installs PowerShell and keeps the key in OpenSSH's form, owner-only, pointing `KeyPath` (or `$env:DEPLOY_KEY_PATH`) at it; deploy/pwsh/README.md (Deploying from Linux or WSL) has the steps.
+- `HostKey` also takes the host's key itself, the line of its `.pub` file, and a fingerprint as PuTTY or `ssh-keygen -l` prints it, with the key's type. An existing `SHA256:` pin works unchanged on both clients; on OpenSSH a bare fingerprint must be of the host's ed25519 key, and needs OpenSSH 8.5 or later.
 - `repo/osv-scanner.example.toml` passes over GHSA-c859-jr93-m5j4, published 2026-12-01: `minimatch.escape()` in the minimatch 10.2.6 that `eslint-plugin-jsx-a11y-x` brings through `lint/web`, which never calls it and whose newest release still requires `^10.2.5`. A front end's `osv` job and `task shared:vuln` fail on it until its `osv-scanner.toml` holds the entry.
 
 ### Changed
@@ -67,6 +69,11 @@ The changes a project would notice in shared-tooling, by release. A project take
 - The self-hosted runners' job image takes NuGet's and uv's caches onto the shared cache volume, pulls its base image afresh at each build, and rebuilds only its last layer for a new runner release.
 - The runners' config `Name` may be at most 32 long when it lists `WindowsRepos`, since the Windows scale set adds `-windows` to it.
 - The Windows scaler makes each job's runner folder from the release's few top-level files and junctions to its `bin` and `externals`, where it copied the whole release, about 250 MB, for every job.
+- `Resolve-DeployConnection` and `Open-DeployConnection` refuse a `VpsUser` or `VpsHost` that could read as one of the SSH client's options: a user is letters, digits, `_`, `.` and `-`, not starting with `.` or `-`, and a host a name or address. A working config already meets this.
+- The deploy module's uploads and downloads (`Invoke-Upload`, `Send-File`, `Send-FileVerified`, `Get-File`, `Copy-LiveDatabase`, `Copy-LiveFolder`, `Sync-LiveFolder`) copy the bytes between the file and the SSH client's pipes themselves, where `Start-Process` redirected them. Nothing a project sees changes on Windows; off Windows that redirection copied them as text.
+- `Compress-DeployArchive` and `Sync-LiveFolder` use the tar on PATH off Windows: GNU tar on Linux, which writes ustar without bsdtar's `--options`, and bsdtar on macOS. `Resolve-TarTool` says which it returns.
+- Off Windows, `Sync-LiveFolder` keeps a name Windows can't hold (a `:`, a trailing dot), and on Linux one that differs from another only in case too. It skipped both everywhere, and still does on Windows.
+- `Copy-LiveDatabase` notices a local database another process holds open off Windows too: from `/proc` on Linux, through `lsof` on macOS.
 
 ### Deprecated
 
