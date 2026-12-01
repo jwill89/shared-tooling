@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [2.19.7] - 2026-12-01
+
 ### Fixed
 
 - `task shared:update` works in a project whose path has a letter outside ASCII, such as an accented one. There it moved only the submodule: the workflow refs and the repo files stayed as they were, and the reinstall stopped with "Cannot find path". The move to this release works too, since the release's own copy does everything after the checkout. `Sync-RepoFiles.ps1`, run without `-Path`, now finds such a project as well.
@@ -560,7 +562,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v2.19.7...HEAD
+[2.19.7]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...v2.19.7
 [2.19.6]: https://github.com/jwill89/shared-tooling/compare/v2.19.5...v2.19.6
 [2.19.5]: https://github.com/jwill89/shared-tooling/compare/v2.19.4...v2.19.5
 [2.19.4]: https://github.com/jwill89/shared-tooling/compare/v2.19.3...v2.19.4
