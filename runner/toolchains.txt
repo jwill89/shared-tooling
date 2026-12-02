@@ -1,0 +1,21 @@
+# The toolchains baked into the job image (Dockerfile), each where its setup action looks
+# before it downloads, so a job on these runners finds it in place. One a line: the tool,
+# the line it follows, the version, the SHA-256 of its archive and the archive's URL. The
+# image build fetches each URL, checks the SHA-256, and checks the tool runs and reports
+# that version before marking it complete (toolchains.sh).
+#
+# Each version here stays baked, so a project pinning it finds it. The runner loop's
+# weekly refresh finds the newest release of each line and bakes it beside the version
+# here when it is newer (runner/README.md, Toolchains). A line that is a version, as uv's
+# and the modules' are, is that version alone: the workflows pin them (python.yml's and
+# e2e.yml's uv-version, pwsh.yml's analyzer-version and pester-version), so raise them here
+# with those. A Python comes from the list of the uv here, which installs it.
+#
+# tool                  line    version   sha256                                                            url
+go                      1.27    1.27.4    7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+node                    26      26.14.0   9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1  https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
+uv                      0.13.5  0.13.5    f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz
+python                  3.14    3.14.9    561e91c1cadf30e84aec94d1917384ae3267e5f3e6e135e51fd1578bb19f4064  https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.14.9%2B20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+dotnet                  10.0    10.0.404  c0610757a818fde4b960d27a0ac421f273068a05dc5ec7abafc01dbf84e9cb4d  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz
+module:Pester           5.9.1   5.9.1     8dd4060fc3bc895f05bd655e4ab82abe346de54a4e6415dfb727cc8378672b69  https://www.powershellgallery.com/api/v2/package/Pester/5.9.1
+module:PSScriptAnalyzer 1.25.0  1.25.0    14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60  https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0

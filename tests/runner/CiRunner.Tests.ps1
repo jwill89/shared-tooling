@@ -36,6 +36,20 @@
 #   Get-CiSourceDigest
 #                  a build's digest is its files' in name order, CRs taken out, then its
 #                  build arguments
+#   Build-CiImage  with WSL and Docker mocked the same way: a new image is built under a
+#                  scratch tag and checked with no network before it takes its tag and
+#                  the alias; one that fails its check is removed and the alias stays; one
+#                  built already is only aliased
+#   Read-CiToolchain, Join-CiToolchain, Get-CiToolchainArgument, Test-CiToolchainDue
+#                  runner/toolchains.txt reads clean; each malformed line is refused,
+#                  naming the file and line; a found release is baked beside the recorded
+#                  versions only where newer, of a line still recorded; each kind is a
+#                  build argument of its own; the refresh is due after a week
+#   Find-CiNewestToolchain, Find-CiToolchain, Get-CiToolchain, Update-CiToolchain
+#                  with the publishers' answers mocked: each tool's newest release of its
+#                  line and the sum for the Linux x64 archive, a .NET SDK's SHA-512
+#                  checked on its download, a pinned line asking nothing; the refresh
+#                  writes what it found only after the image is built, and notes what moved
 #
 # Nothing here starts WSL, Docker or gh, and gh need not be installed: the module's calls to
 # it reach a function in the module's scope, which the tests that make them mock.
@@ -665,5 +679,436 @@ Describe 'Get-CiSourceDigest' {
     It 'digests the files in name order, CRs out, then the extras' {
         $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("a.go`ny`0b.go`nx`n`0ARG=1"))).Substring(0, 12).ToLowerInvariant()
         InModuleScope CiRunner { Get-CiSourceDigest -Files @{ 'b.go' = "x`r`n"; 'a.go' = 'y' } -Extra 'ARG=1' } | Should -Be $expected
+    }
+}
+
+Describe 'Build-CiImage, with WSL and Docker played by mocks' {
+    BeforeAll {
+        $null = New-Item -ItemType Directory -Force -Path $logDir
+        $calls = [System.Collections.Generic.List[string]]::new()
+        $scene = @{ Rules = @() }
+        # Each call is noted by its arguments after --exec; the first of the scene's rules
+        # whose pattern matches them answers it, and exit 0 with no output when none does.
+        Mock Invoke-CiProcess -ModuleName CiRunner {
+            $line = ($ArgumentList -join ' ') -replace '^-d ci-runner -u root --exec '
+            $calls.Add($line)
+            foreach ($rule in $scene.Rules) {
+                if ($line -match $rule[0]) {
+                    Set-Variable -Name LASTEXITCODE -Value $rule[1] -Scope Global
+                    return $rule[2]
+                }
+            }
+            Set-Variable -Name LASTEXITCODE -Value 0 -Scope Global
+        }
+
+        $files = @{ Dockerfile = "FROM ubuntu:24.04`r`n"; 'toolchains.sh' = "#!/bin/sh`n" }
+        $digest = InModuleScope CiRunner -Parameters @{ Files = $files } { Get-CiSourceDigest -Files $Files -Extra 'ARG=1' }
+        $scratch = "ci-test:scratch-$digest"
+        $tag = "ci-test:1.0-$digest"
+
+        # Builds the scene's image and returns what it threw, '' when nothing.
+        function Invoke-Build {
+            param([object[]] $Rules)
+            $calls.Clear()
+            $scene.Rules = $Rules
+            Get-Thrown {
+                Build-CiImage -Distro 'ci-runner' -Name 'ci-test' -Files $Files -BuildArgument 'ARG=1' -TagPrefix '1.0-' -Alias 'current' -Check '/opt/check.sh', 'check', '1.0'
+            } @{ Files = $files }
+        }
+
+        # The index of the first call that matches a pattern, -1 for none.
+        function Find-Call {
+            param([string] $Pattern)
+            for ($i = 0; $i -lt $calls.Count; $i++) {
+                if ($calls[$i] -match $Pattern) {
+                    return $i
+                }
+            }
+            return -1
+        }
+    }
+
+    Context 'a new image that passes its check' {
+        BeforeAll {
+            $said = Invoke-Build -Rules @(
+                , @('^docker image inspect', 1, 'Error: No such image')
+                , @('^docker run', 0, @('ok go 1.27.4', 'ok runner 1.0'))
+                , @('^docker image ls', 0, @($tag, 'ci-test:current', 'ci-test:0.9-old'))
+            )
+        }
+
+        It 'builds under the scratch tag' {
+            $said | Should -BeNullOrEmpty
+            Find-Call "docker build --pull --progress=plain --tag .* $([regex]::Escape($scratch)) --build-arg ARG=1$" | Should -BeGreaterOrEqual 0 -Because "it called: $($calls -join ' | ')"
+        }
+
+        It 'checks it as its own user, with no network, before it takes its tag' {
+            $check = Find-Call "^docker run --rm --network none --entrypoint /opt/check\.sh $([regex]::Escape($scratch)) check 1\.0$"
+            $check | Should -BeGreaterOrEqual 0 -Because "it called: $($calls -join ' | ')"
+            Find-Call "^docker tag $([regex]::Escape($scratch)) $([regex]::Escape($tag))$" | Should -BeGreaterThan $check
+        }
+
+        It 'takes the scratch tag off, and points the alias at the new tag' {
+            $untag = Find-Call "^docker image rm $([regex]::Escape($scratch))$"
+            $untag | Should -BeGreaterThan (Find-Call "^docker tag $([regex]::Escape($scratch))")
+            Find-Call "^docker tag $([regex]::Escape($tag)) ci-test:current$" | Should -BeGreaterThan $untag
+        }
+
+        It 'removes the older image, and neither the new tag nor the alias' {
+            Find-Call '^docker image rm ci-test:0\.9-old$' | Should -BeGreaterOrEqual 0
+            $calls -match "^docker image rm ($([regex]::Escape($tag))|ci-test:current)$" | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'a new image that fails its check' {
+        BeforeAll {
+            $said = Invoke-Build -Rules @(
+                , @('^docker image inspect', 1, 'Error: No such image')
+                , @('^docker run', 1, @('ok go 1.27.4', 'toolchains.sh: node 26.14.0 has no .complete marker'))
+            )
+        }
+
+        It 'throws with what the check said' {
+            $said | Should -Match "The new $([regex]::Escape($tag)) failed its check \(exit 1\)"
+            $said | Should -Match 'node 26\.14\.0 has no \.complete marker'
+        }
+
+        It 'removes it, and leaves the alias where it was' {
+            Find-Call "^docker image rm $([regex]::Escape($scratch))$" | Should -BeGreaterOrEqual 0 -Because "it called: $($calls -join ' | ')"
+            $said | Should -Match 'ci-test:current stays on the image it was'
+            $calls -match '^docker tag ' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'throws with the end of the build''s log when the build fails, checking and tagging nothing' {
+        $log = @(1..40 | ForEach-Object { "#$_ a step" }) + 'toolchains.sh: https://example.com/go.tar.gz has the SHA-256 1, not the 2 recorded for it'
+        $said = Invoke-Build -Rules @(
+            , @('^docker image inspect', 1, 'Error: No such image')
+            , @('docker build', 1, $log)
+        )
+        $said | Should -Match "^The build of $([regex]::Escape($tag)) failed \(exit 1\), so nothing takes it"
+        $said | Should -Match 'not the 2 recorded for it'
+        $said | Should -Not -Match '#10 a step' -Because 'only the end of a long log is kept'
+        $calls -match '^docker (run|tag) ' | Should -BeNullOrEmpty
+    }
+
+    It 'builds nothing when the image is built already, and points the alias at it' {
+        $said = Invoke-Build -Rules (, @('^docker image inspect', 0, 'sha256:f00d'))
+        $said | Should -BeNullOrEmpty
+        $calls -match '^(sh -c|docker run)' | Should -BeNullOrEmpty -Because "it called: $($calls -join ' | ')"
+        Find-Call "^docker tag $([regex]::Escape($tag)) ci-test:current$" | Should -BeGreaterOrEqual 0
+    }
+}
+
+Describe 'The toolchains' {
+    BeforeAll {
+        $sum = 'a' * 64
+        # An entry as Read-CiToolchain gives one, from its tool, line and version.
+        function ConvertTo-Entry {
+            param([string] $Spec)
+            $tool, $line, $version = $Spec -split ' '
+            [pscustomobject]@{ Tool = $tool; Line = $line; Version = $version; Sha256 = $sum; Url = "https://example.com/$tool-$version.tar.gz" }
+        }
+        # Entries as 'tool version' words, in order.
+        function Format-Entry {
+            param([object[]] $Entry)
+            @($Entry | ForEach-Object { "$($_.Tool) $($_.Version)" }) -join ', '
+        }
+        $toolchainFile = Join-Path $scratch 'toolchains.txt'
+    }
+
+    Context 'Read-CiToolchain' {
+        It 'reads runner/toolchains.txt, the one the image bakes' {
+            $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
+            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+$'
+            $read | Where-Object { $_.Url -notmatch '^https://' } | Should -BeNullOrEmpty
+        }
+
+        It 'passes over comments and blank lines' {
+            Set-Content -LiteralPath $toolchainFile -Value "# tool line version sha256 url`n`ngo 1.27 1.27.4 $sum https://example.com/go.tar.gz  # the newest`n"
+            $read = @(InModuleScope CiRunner -Parameters @{ File = $toolchainFile } { Read-CiToolchain -Path $File })
+            Format-Entry $read | Should -Be 'go 1.27.4'
+            $read[0].Url | Should -Be 'https://example.com/go.tar.gz'
+        }
+
+        It 'refuses <Name>' -ForEach @(
+            @{ Name = 'a line short of a field'; Lines = "go 1.27 1.27.4 {sum}"; Refusal = 'line 1, isn''t a tool, line, version, SHA-256 and URL' }
+            @{ Name = 'a tool it can''t bake'; Lines = "ruby 3.4 3.4.1 {sum} https://example.com/r"; Refusal = 'line 1, names a tool the image can''t bake, ''ruby''' }
+            @{ Name = 'a line that isn''t one'; Lines = "go latest 1.27.4 {sum} https://example.com/g"; Refusal = 'gives go the line ''latest''' }
+            @{ Name = 'a version outside its line'; Lines = "go 1.27 1.26.4 {sum} https://example.com/g"; Refusal = 'gives go the version ''1.26.4'', which isn''t one of its line, 1.27' }
+            @{ Name = 'a version that is a prefix of another line'; Lines = "node 2 26.1.0 {sum} https://example.com/n"; Refusal = 'isn''t one of its line, 2' }
+            @{ Name = 'uv following a line'; Lines = "uv 0.13 0.13.5 {sum} https://example.com/u"; Refusal = 'has uv follow the line 0.13' }
+            @{ Name = 'a module following a line'; Lines = "module:Pester 5 5.9.1 {sum} https://example.com/p"; Refusal = 'has module:Pester follow the line 5' }
+            @{ Name = 'a short SHA-256'; Lines = "go 1.27 1.27.4 abc123 https://example.com/g"; Refusal = 'the SHA-256 ''abc123''' }
+            @{ Name = 'a URL that isn''t https'; Lines = "go 1.27 1.27.4 {sum} http://example.com/g"; Refusal = 'the URL ''http://example.com/g''' }
+            @{ Name = 'a version twice'; Lines = "go 1.27 1.27.4 {sum} https://example.com/g`ngo 1.27 1.27.4 {sum} https://example.com/h"; Refusal = 'line 2, lists go 1.27.4 a second time' }
+            @{ Name = 'a Python with no uv'; Lines = "python 3.14 3.14.9 {sum} https://example.com/p"; Refusal = 'lists a Python but no uv' }
+        ) {
+            Set-Content -LiteralPath $toolchainFile -Value $Lines.Replace('{sum}', $sum)
+            Get-Thrown { Read-CiToolchain -Path $File } @{ File = $toolchainFile } | Should -BeLikeExactly "*$([WildcardPattern]::Escape($Refusal))*"
+        }
+    }
+
+    Context 'Join-CiToolchain' {
+        It '<Name>' -ForEach @(
+            @{ Name = 'bakes a newer release found beside the recorded version'; Found = @('go 1.27 1.27.5'); Want = 'go 1.27.4, go 1.27.5, node 26.14.0, node 24.11.0' }
+            @{ Name = 'leaves out a release found no newer than the recorded'; Found = @('go 1.27 1.27.4', 'node 26 26.13.0'); Want = 'go 1.27.4, node 26.14.0, node 24.11.0' }
+            @{ Name = 'leaves out a release of a line no longer recorded'; Found = @('dotnet 10.0 10.0.405'); Want = 'go 1.27.4, node 26.14.0, node 24.11.0' }
+            @{ Name = 'puts each line''s found release after its recorded one'; Found = @('node 24 24.12.0', 'node 26 26.15.0'); Want = 'go 1.27.4, node 26.14.0, node 26.15.0, node 24.11.0, node 24.12.0' }
+        ) {
+            $recorded = @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'node 26 26.14.0'), (ConvertTo-Entry 'node 24 24.11.0'))
+            $foundEntries = @($Found | ForEach-Object { ConvertTo-Entry $_ })
+            $baked = InModuleScope CiRunner -Parameters @{ Recorded = $recorded; Found = $foundEntries } { Join-CiToolchain -Recorded $Recorded -Found $Found }
+            Format-Entry $baked | Should -Be $Want
+        }
+
+        It 'compares a found release with the newest of two recorded versions of its line' {
+            $recorded = @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'go 1.27 1.27.2'))
+            $baked = InModuleScope CiRunner -Parameters @{ Recorded = $recorded; Found = @(ConvertTo-Entry 'go 1.27 1.27.3') } { Join-CiToolchain -Recorded $Recorded -Found $Found }
+            Format-Entry $baked | Should -Be 'go 1.27.4, go 1.27.2'
+        }
+    }
+
+    Context 'Get-CiToolchainArgument' {
+        It 'gives each kind a build argument of its own, in the Dockerfile''s order' {
+            $arguments = @(InModuleScope CiRunner -Parameters @{ Toolchain = @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'go 1.27 1.27.5'), (ConvertTo-Entry 'module:Pester 5.9.1 5.9.1')) } {
+                    Get-CiToolchainArgument -Toolchain $Toolchain
+                })
+            ($arguments | ForEach-Object { ($_ -split '=')[0] }) -join ',' | Should -Be 'TOOLCHAINS_MODULES,TOOLCHAINS_UV,TOOLCHAINS_PYTHON,TOOLCHAINS_DOTNET,TOOLCHAINS_GO,TOOLCHAINS_NODE'
+            $arguments[0] | Should -Be "TOOLCHAINS_MODULES=module:Pester 5.9.1 5.9.1 $sum https://example.com/module:Pester-5.9.1.tar.gz"
+            $arguments[4] | Should -Be "TOOLCHAINS_GO=go 1.27 1.27.4 $sum https://example.com/go-1.27.4.tar.gz;go 1.27 1.27.5 $sum https://example.com/go-1.27.5.tar.gz"
+            $arguments[5] | Should -Be 'TOOLCHAINS_NODE='
+        }
+    }
+
+    Context 'Test-CiToolchainDue' {
+        It 'is due <Name>' -ForEach @(
+            @{ Name = 'when the refresh never ran'; DaysAgo = $null; Due = $true }
+            @{ Name = 'a week after the refresh'; DaysAgo = 7.1; Due = $true }
+            @{ Name = 'not a day after the refresh'; DaysAgo = 1; Due = $false }
+        ) {
+            $refreshed = if ($null -ne $DaysAgo) { (Get-Date).AddDays(-$DaysAgo) }
+            InModuleScope CiRunner -Parameters @{ Refreshed = $refreshed } { Test-CiToolchainDue -Refreshed $Refreshed } | Should -Be $Due
+        }
+    }
+
+    Context 'Find-CiNewestToolchain, with the publishers mocked' {
+        BeforeAll {
+            $web = @{}
+            $webCalls = [System.Collections.Generic.List[string]]::new()
+            $sdkBytes = [Text.Encoding]::UTF8.GetBytes('the SDK archive')
+            Mock Invoke-CiWeb -ModuleName CiRunner {
+                $webCalls.Add("$Uri$(if ($OutFile) { ' to a file' })")
+                if ($OutFile) {
+                    [IO.File]::WriteAllBytes($OutFile, $sdkBytes)
+                    return
+                }
+                if (-not $web.ContainsKey($Uri)) {
+                    throw "No answer for $Uri here."
+                }
+                $web[$Uri]
+            }
+
+            $web['https://go.dev/dl/?mode=json&include=all'] = ConvertTo-Json -Depth 5 @(
+                @{ version = 'go1.28rc1'; stable = $false; files = @() }
+                @{ version = 'go1.27.10'; stable = $true; files = @(
+                        @{ filename = 'go1.27.10.src.tar.gz'; os = ''; arch = ''; kind = 'source'; sha256 = 'b' * 64 }
+                        @{ filename = 'go1.27.10.darwin-amd64.tar.gz'; os = 'darwin'; arch = 'amd64'; kind = 'archive'; sha256 = 'c' * 64 }
+                        @{ filename = 'go1.27.10.linux-amd64.tar.gz'; os = 'linux'; arch = 'amd64'; kind = 'archive'; sha256 = 'd' * 64 }
+                    )
+                }
+                @{ version = 'go1.27.9'; stable = $true; files = @() }
+                @{ version = 'go1.26.20'; stable = $true; files = @() }
+            )
+            $web['https://nodejs.org/dist/index.json'] = ConvertTo-Json @(
+                @{ version = 'v27.0.0' }, @{ version = 'v26.15.0' }, @{ version = 'v26.9.1' }, @{ version = 'v26.14.0' }
+            )
+            $web['https://nodejs.org/dist/v26.15.0/SHASUMS256.txt'] = "$('e' * 64)  node-v26.15.0-linux-x64.tar.gz`n$('f' * 64)  node-v26.15.0-linux-x64.tar.xz`n"
+            $pbs = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261201'
+            $web['https://raw.githubusercontent.com/astral-sh/uv/0.13.5/crates/uv-python-managed/download-metadata.json'] = ConvertTo-Json @{
+                'cpython-3.14.10-linux-x86_64-gnu'              = @{ url = "$pbs/cpython-3.14.10%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; sha256 = '1' * 64 }
+                'cpython-3.14.11+freethreaded-linux-x86_64-gnu' = @{ url = "$pbs/freethreaded.tar.gz"; sha256 = '2' * 64 }
+                'cpython-3.14.11-linux-aarch64-gnu'             = @{ url = "$pbs/aarch64.tar.gz"; sha256 = '3' * 64 }
+                'cpython-3.15.0-linux-x86_64-gnu'               = @{ url = "$pbs/3.15.tar.gz"; sha256 = '4' * 64 }
+                'cpython-3.14.9-linux-x86_64-gnu'               = @{ url = "$pbs/3.14.9.tar.gz"; sha256 = '5' * 64 }
+            }
+            $sdkSha512 = [Convert]::ToHexString([Security.Cryptography.SHA512]::HashData($sdkBytes)).ToLowerInvariant()
+            $sdkSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sdkBytes)).ToLowerInvariant()
+            $dotnetNotes = 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json'
+            # Microsoft's notes for a channel, the SDK's x64 archive with the given SHA-512.
+            function Use-DotnetNote {
+                param([string] $Sha512)
+                $web[$dotnetNotes] = ConvertTo-Json -Depth 6 @{
+                    'latest-sdk' = '10.0.405'
+                    releases     = @(@{
+                            sdks = @(@{
+                                    version = '10.0.405'
+                                    files   = @(
+                                        @{ name = 'dotnet-sdk-linux-arm64.tar.gz'; rid = 'linux-arm64'; url = 'https://example.com/arm64.tar.gz'; hash = '0' * 128 }
+                                        @{ name = 'dotnet-sdk-linux-x64.tar.gz'; rid = 'linux-x64'; url = 'https://example.com/dotnet-sdk-10.0.405-linux-x64.tar.gz'; hash = $Sha512 }
+                                    )
+                                })
+                        })
+                }
+            }
+
+            # The entry found for one recorded, or what it threw.
+            function Find-Newest {
+                param([pscustomobject] $Entry)
+                $webCalls.Clear()
+                try {
+                    InModuleScope CiRunner -Parameters @{ Entry = $Entry } { Find-CiNewestToolchain -Entry $Entry -UvVersion '0.13.5' }
+                } catch {
+                    "$_"
+                }
+            }
+        }
+
+        It 'finds Go''s newest stable release of the line, and its Linux x64 archive' {
+            $found = Find-Newest (ConvertTo-Entry 'go 1.27 1.27.4')
+            "$($found.Version) $($found.Sha256) $($found.Url)" | Should -Be "1.27.10 $('d' * 64) https://go.dev/dl/go1.27.10.linux-amd64.tar.gz"
+        }
+
+        It 'finds Node''s newest release of the line, and its .tar.xz''s sum' {
+            $found = Find-Newest (ConvertTo-Entry 'node 26 26.14.0')
+            "$($found.Version) $($found.Sha256) $($found.Url)" | Should -Be "26.15.0 $('f' * 64) https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz"
+        }
+
+        It 'finds the newest Python of the line the recorded uv installs, no free-threaded or other build' {
+            $found = Find-Newest (ConvertTo-Entry 'python 3.14 3.14.9')
+            "$($found.Version) $($found.Sha256)" | Should -Be "3.14.10 $('1' * 64)"
+            $found.Url | Should -BeLike '*/cpython-3.14.10%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
+        }
+
+        It 'checks a newer .NET SDK''s SHA-512 on its download, and records its SHA-256' {
+            Use-DotnetNote -Sha512 $sdkSha512
+            $found = Find-Newest (ConvertTo-Entry 'dotnet 10.0 10.0.404')
+            "$($found.Version) $($found.Sha256) $($found.Url)" | Should -Be "10.0.405 $sdkSha256 https://example.com/dotnet-sdk-10.0.405-linux-x64.tar.gz"
+            $webCalls -join ' | ' | Should -Be "$dotnetNotes | https://example.com/dotnet-sdk-10.0.405-linux-x64.tar.gz to a file"
+        }
+
+        It 'refuses a .NET SDK whose download has another SHA-512, and leaves no download behind' {
+            Use-DotnetNote -Sha512 ('9' * 128)
+            Find-Newest (ConvertTo-Entry 'dotnet 10.0 10.0.404') | Should -Match "The \.NET SDK 10\.0\.405's archive has the SHA-512 $sdkSha512, not the 9{128}"
+            Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'dotnet-sdk-10.0.405-*' | Should -BeNullOrEmpty
+        }
+
+        It 'gives the recorded entry, downloading nothing, when the newest is no newer' {
+            Use-DotnetNote -Sha512 $sdkSha512
+            $entry = ConvertTo-Entry 'dotnet 10.0 10.0.405'
+            Find-Newest $entry | Should -Be $entry
+            $webCalls -join ' | ' | Should -Be $dotnetNotes
+        }
+
+        It 'gives a pinned line''s entry, asking nothing' {
+            $entry = ConvertTo-Entry 'uv 0.13.5 0.13.5'
+            Find-Newest $entry | Should -Be $entry
+            $webCalls | Should -BeNullOrEmpty
+        }
+
+        It 'fails for a line with no release' {
+            Find-Newest (ConvertTo-Entry 'go 1.29 1.29.0') | Should -Match 'go\.dev lists no stable Go of the 1\.29 line'
+        }
+
+        It 'finds one entry a line, from its newest recorded version, a Python by the recorded uv' {
+            $asked = [System.Collections.Generic.List[string]]::new()
+            Mock Find-CiNewestToolchain -ModuleName CiRunner { $asked.Add("$($Entry.Tool) $($Entry.Version) uv=$UvVersion"); $Entry }
+            $recorded = @((ConvertTo-Entry 'go 1.27 1.27.2'), (ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'uv 0.13.5 0.13.5'), (ConvertTo-Entry 'python 3.14 3.14.9'))
+            $found = @(InModuleScope CiRunner -Parameters @{ Recorded = $recorded } { Find-CiToolchain -Recorded $Recorded })
+            $asked -join ', ' | Should -Be 'go 1.27.4 uv=0.13.5, uv 0.13.5 uv=0.13.5, python 3.14.9 uv=0.13.5'
+            $found | Should -HaveCount 3
+        }
+    }
+
+    Context 'Get-CiToolchain and Update-CiToolchain, with the refresh''s finds and the build mocked' {
+        BeforeAll {
+            $recordedPath = Join-Path $scratch 'recorded-toolchains.txt'
+            $foundPath = Join-Path $scratch 'found-toolchains.txt'
+            $paths = InModuleScope CiRunner { @($script:ToolchainPath, $script:FoundPath) }
+            InModuleScope CiRunner -Parameters @{ Recorded = $recordedPath; Found = $foundPath } {
+                $script:ToolchainPath = $Recorded
+                $script:FoundPath = $Found
+            }
+            Set-Content -LiteralPath $recordedPath -Value "go 1.27 1.27.4 $sum https://example.com/go-1.27.4.tar.gz`nnode 26 26.14.0 $sum https://example.com/node-26.14.0.tar.gz"
+            $log = Join-Path $logDir 'supervisor.log'
+            $scene = @{ Found = @(); BuildFails = $false }
+            $built = [System.Collections.Generic.List[string]]::new()
+            Mock Find-CiToolchain -ModuleName CiRunner { $scene.Found }
+            Mock Update-CiImage -ModuleName CiRunner {
+                $built.Add((Format-Entry $Toolchain))
+                if ($scene.BuildFails) {
+                    throw 'The new ci-runner:2.0-abc failed its check (exit 1).'
+                }
+                [pscustomobject]@{ Job = 'ci-runner:2.0-abc'; Scaler = 'ci-scaler:def' }
+            }
+            $release = [pscustomobject]@{ Version = '2.0'; Sha256 = $sum }
+
+            # Refreshes with the scene's finds from what Get-CiToolchain gives now; returns
+            # the result, or what it threw, and what supervisor.log took.
+            function Invoke-Refresh {
+                param([object[]] $Found, [switch] $BuildFails)
+                $built.Clear()
+                $scene.Found = $Found
+                $scene.BuildFails = [bool] $BuildFails
+                Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+                $result = try {
+                    InModuleScope CiRunner -Parameters @{ Release = $release } {
+                        Update-CiToolchain -Distro 'ci-runner' -Release $Release -Current (Get-CiToolchain)
+                    } 6>$null
+                } catch {
+                    "$_"
+                }
+                [pscustomobject]@{ Result = $result; Noted = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join ' | ' }
+            }
+        }
+
+        AfterAll {
+            InModuleScope CiRunner -Parameters @{ Paths = $paths } {
+                $script:ToolchainPath, $script:FoundPath = $Paths
+            }
+        }
+
+        BeforeEach {
+            Remove-Item -LiteralPath $foundPath -ErrorAction SilentlyContinue
+        }
+
+        It 'bakes the recorded versions alone before any refresh' {
+            $toolchain = InModuleScope CiRunner { Get-CiToolchain }
+            Format-Entry $toolchain.Baked | Should -Be 'go 1.27.4, node 26.14.0'
+            $toolchain.Refreshed | Should -BeNullOrEmpty
+        }
+
+        It 'builds with a newer release beside the recorded, then records it and notes what moved' {
+            $run = Invoke-Refresh -Found @((ConvertTo-Entry 'go 1.27 1.27.5'), (ConvertTo-Entry 'node 26 26.14.0'))
+            $built -join ' / ' | Should -Be 'go 1.27.4, go 1.27.5, node 26.14.0'
+            Format-Entry $run.Result.Toolchain.Baked | Should -Be 'go 1.27.4, go 1.27.5, node 26.14.0'
+            $run.Result.Images.Job | Should -Be 'ci-runner:2.0-abc'
+            $run.Noted | Should -Match 'The toolchain refresh moved go 1\.27\.4 to 1\.27\.5; new jobs start on ci-runner:2\.0-abc\.'
+            $toolchain = InModuleScope CiRunner { Get-CiToolchain }
+            Format-Entry $toolchain.Found | Should -Be 'go 1.27.5, node 26.14.0'
+            Format-Entry $toolchain.Baked | Should -Be 'go 1.27.4, go 1.27.5, node 26.14.0'
+            $toolchain.Refreshed | Should -Not -BeNullOrEmpty
+        }
+
+        It 'notes a refresh that found nothing newer, and records it' {
+            $run = Invoke-Refresh -Found @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'node 26 26.14.0'))
+            $run.Noted | Should -Match 'found no newer release of any line'
+            $foundPath | Should -Exist
+        }
+
+        It 'records nothing when the build fails, and throws' {
+            $run = Invoke-Refresh -Found @((ConvertTo-Entry 'go 1.27 1.27.5'), (ConvertTo-Entry 'node 26 26.14.0')) -BuildFails
+            $run.Result | Should -Match 'failed its check'
+            $foundPath | Should -Not -Exist
+            $run.Noted | Should -Not -Match 'moved'
+        }
+
+        It 'passes over a record of the refresh it can''t read, noting it' {
+            Set-Content -LiteralPath $foundPath -Value 'go 1.27 not-a-version'
+            Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+            $toolchain = InModuleScope CiRunner { Get-CiToolchain } 6>$null
+            Format-Entry $toolchain.Baked | Should -Be 'go 1.27.4, node 26.14.0'
+            (Get-Content -LiteralPath $log -Raw) | Should -Match 'Passing over the toolchains the last refresh found'
+        }
     }
 }

@@ -28,7 +28,7 @@ jobs:
     with:
       shared-path: .
       always: .github/** ci/** Taskfile.yml .editorconfig .gitattributes
-      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh'
+      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh runner/toolchains.sh runner/toolchains.txt'
       areas: |
         go: lint/go/** test/go/**
         scaler: runner/scaler/** lint/go/** test/go/**
@@ -244,15 +244,24 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm update script' -Command 'node scripts/test-npm-take-updates.mjs'
-      # The module, kept by its version, so it is fetched once.
+      # A runner whose image holds the module at this version (runner/toolchains.txt) needs
+      # neither the cache nor the gallery; elsewhere it is kept by its version, so it is
+      # fetched once.
+      - name: Find Pester
+        id: pester-baked
+        shell: pwsh
+        run: |
+          $found = Get-Module -ListAvailable Pester | Where-Object { "$($_.Version)" -eq $env:PESTER_VERSION }
+          "found=$(([bool] $found).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Restore Pester
         id: pester
+        if: steps.pester-baked.outputs.found != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.local/share/powershell/Modules/Pester
           key: pester-${{ runner.os }}-${{ env.PESTER_VERSION }}
       - name: Install Pester
-        if: steps.pester.outputs.cache-hit != 'true'
+        if: steps.pester-baked.outputs.found != 'true' && steps.pester.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Install Pester' -Command 'pwsh -NoProfile -Command "Install-PSResource Pester -Version $PESTER_VERSION -Scope CurrentUser -TrustRepository -Quiet"'

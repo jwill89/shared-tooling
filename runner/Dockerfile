@@ -2,12 +2,14 @@
 # The image a self-hosted CI job runs in: Ubuntu 24.04, as GitHub's ubuntu-24.04 image,
 # with what the shared workflows and the projects' scripts expect to find rather than set
 # up (PowerShell, Google Chrome, the GitHub CLI, Docker's command line, yq, PHP from the
-# PPA setup-php uses, zstd for actions/cache's format, sudo for apt), and the Actions
-# runner. Each container takes one job and is removed, so every job starts from this
-# image as it was built.
+# PPA setup-php uses, zstd for actions/cache's format, sudo for apt), the toolchains their
+# setup steps would otherwise download (toolchains.txt), and the Actions runner. Each
+# container takes one job and is removed, so every job starts from this image as it was
+# built.
 #
-# CiRunner.psm1 builds it, passing the runner's newest release and its checksum, and the
-# scaler (scaler/) starts a container of it for each job.
+# CiRunner.psm1 builds it, passing the runner's newest release and its checksum and each
+# kind of toolchain's entries, checks it with toolchains.sh before giving it a tag a job
+# can start on, and the scaler (scaler/) starts a container of it for each job.
 
 FROM ubuntu:24.04
 
@@ -106,6 +108,29 @@ RUN groupadd --gid 1001 runner \
  && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
  && chmod 0440 /etc/sudoers.d/runner \
  && install -d -o runner -g runner /opt/hostedtoolcache /usr/share/dotnet /ci-cache
+
+# The toolchains the workflows set up, each where its setup action looks before it
+# downloads (toolchains.sh says where), so a job finds them in place. Each build argument
+# holds a kind's entries, from toolchains.txt and the runner loop's weekly refresh; for
+# each, toolchains.sh checks the archive's SHA-256, then that the tool runs and reports
+# its version, before marking it complete. A step for each kind, those that move least
+# first, so a refresh that moves one rebuilds only the steps from it on. setup-dotnet
+# takes a baked SDK that satisfies the request rather than asking online for a newer one,
+# as the other setup actions take what the tool cache holds.
+ENV DOTNET_CHECK_LATEST=false
+COPY --chmod=0755 toolchains.sh /opt/ci-runner/toolchains.sh
+ARG TOOLCHAINS_MODULES=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_MODULES"
+ARG TOOLCHAINS_UV=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_UV"
+ARG TOOLCHAINS_PYTHON=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_PYTHON"
+ARG TOOLCHAINS_DOTNET=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_DOTNET"
+ARG TOOLCHAINS_GO=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_GO"
+ARG TOOLCHAINS_NODE=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_NODE"
 
 # The runner's release comes last: every RUN after an ARG is built again when its value
 # changes, so a new runner release rebuilds this layer alone.

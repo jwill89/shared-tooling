@@ -37,6 +37,14 @@ $script:WindowsDir = Join-Path $script:StateDir 'windows'
 $script:WindowsStop = Join-Path $script:StateDir 'windows.stop'
 # The exit code of a command killed for running past its time limit, as timeout(1) has it.
 $script:TimeoutExit = 124
+# The toolchains the job image bakes (toolchains.txt); the newest release of each of their
+# lines that the refresh last found, which the image bakes beside them; and how many days
+# pass before the refresh looks again.
+$script:ToolchainPath = Join-Path $PSScriptRoot 'toolchains.txt'
+$script:FoundPath = Join-Path $script:StateDir 'toolchains.txt'
+$script:RefreshDays = 7
+# Where toolchains.sh is in the job image, which checks a new image before any job gets it.
+$script:ToolchainScript = '/opt/ci-runner/toolchains.sh'
 
 #region Private helpers
 
@@ -389,6 +397,274 @@ function Get-CiRunnerRelease {
     return [pscustomobject]@{ Version = $version; Sha256 = $sums['linux-x64']; WindowsSha256 = $sums['win-x64'] }
 }
 
+function Invoke-CiWeb {
+    # The text at a URL, or with -OutFile the file saved there, each with a time limit and
+    # two retries.
+    param(
+        [Parameter(Mandatory)] [string] $Uri,
+        [string] $OutFile
+    )
+    $request = @{ Uri = $Uri; TimeoutSec = 600; MaximumRetryCount = 2; RetryIntervalSec = 5 }
+    if ($OutFile) {
+        Invoke-WebRequest @request -OutFile $OutFile | Out-Null
+        return
+    }
+    $content = (Invoke-WebRequest @request).Content
+    if ($content -is [byte[]]) {
+        return [Text.Encoding]::UTF8.GetString($content)
+    }
+    return $content
+}
+
+function Read-CiToolchain {
+    # The toolchains a file in toolchains.txt's shape lists, each as an object: on each line
+    # the tool, the line it follows, the version, its archive's SHA-256 and its URL, with #
+    # starting a comment. Throws, naming the file and line, at one that isn't in that shape:
+    # an unknown tool, a version outside its line, uv or a module not held to one version
+    # (the workflows pin both), a version listed twice, or a Python with no uv to install it.
+    param([Parameter(Mandatory)] [string] $Path)
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $number = 0
+    foreach ($text in Get-Content -LiteralPath $Path) {
+        $number++
+        $text = ($text -replace '#.*$', '').Trim()
+        if (-not $text) {
+            continue
+        }
+        $where = "$Path, line $number,"
+        $fields = @($text -split '\s+')
+        if ($fields.Count -ne 5) {
+            throw "$where isn't a tool, line, version, SHA-256 and URL: $text"
+        }
+        $tool, $line, $version, $sha256, $url = $fields
+        if ($tool -notmatch '^(go|node|uv|python|dotnet|module:[A-Za-z][A-Za-z0-9.]*)$') {
+            throw "$where names a tool the image can't bake, '$tool'."
+        }
+        if ($line -notmatch '^\d+(\.\d+){0,2}$') {
+            throw "$where gives $tool the line '$line', which isn't one such as 1.27."
+        }
+        if ($version -notmatch '^\d+\.\d+\.\d+$' -or ($version -ne $line -and -not $version.StartsWith("$line."))) {
+            throw "$where gives $tool the version '$version', which isn't one of its line, $line."
+        }
+        if (($tool -eq 'uv' -or $tool -like 'module:*') -and $version -ne $line) {
+            throw "$where has $tool follow the line $line, but the workflows pin it, so its line is its version."
+        }
+        if ($sha256 -notmatch '^[0-9a-f]{64}$') {
+            throw "$where gives $tool $version the SHA-256 '$sha256', which isn't 64 hex digits."
+        }
+        if ($url -notmatch '^https://\S+$') {
+            throw "$where gives $tool $version the URL '$url', which isn't https."
+        }
+        if ($entries | Where-Object { $_.Tool -eq $tool -and $_.Version -eq $version }) {
+            throw "$where lists $tool $version a second time."
+        }
+        $entries.Add([pscustomobject]@{ Tool = $tool; Line = $line; Version = $version; Sha256 = $sha256; Url = $url })
+    }
+    if ($entries.Tool -contains 'python' -and $entries.Tool -notcontains 'uv') {
+        throw "$Path lists a Python but no uv, which installs it."
+    }
+    return $entries.ToArray()
+}
+
+function ConvertTo-CiToolchainText {
+    # Toolchains as lines in toolchains.txt's shape, after -Header as comment lines.
+    param(
+        [object[]] $Toolchain = @(),
+        [string[]] $Header = @()
+    )
+    $lines = @($Header | ForEach-Object { "# $_" }) +
+    @($Toolchain | ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.Tool, $_.Line, $_.Version, $_.Sha256, $_.Url })
+    return ($lines -join "`n") + "`n"
+}
+
+function Join-CiToolchain {
+    # What the image bakes: every version -Recorded lists, and after each line's, the one
+    # -Found gives for that line where it is newer than all of them. A found version of a
+    # line no longer recorded is left out, and so is one no newer than the recorded.
+    param(
+        [Parameter(Mandatory)] [object[]] $Recorded,
+        [object[]] $Found = @()
+    )
+    $lines = [ordered]@{}
+    foreach ($entry in $Recorded) {
+        $key = "$($entry.Tool) $($entry.Line)"
+        if (-not $lines.Contains($key)) {
+            $lines[$key] = [System.Collections.Generic.List[object]]::new()
+        }
+        $lines[$key].Add($entry)
+    }
+    $baked = [System.Collections.Generic.List[object]]::new()
+    foreach ($key in $lines.Keys) {
+        $baked.AddRange($lines[$key])
+        $newest = ($lines[$key] | ForEach-Object { [version] $_.Version } | Sort-Object | Select-Object -Last 1)
+        $Found | Where-Object { "$($_.Tool) $($_.Line)" -eq $key -and [version] $_.Version -gt $newest } |
+            Select-Object -First 1 | ForEach-Object { $baked.Add($_) }
+    }
+    return $baked.ToArray()
+}
+
+function Get-CiToolchain {
+    # The toolchains the job image bakes: those toolchains.txt records (Recorded), the newest
+    # release of their lines the refresh last found (Found), and both as the image takes
+    # them (Baked, Join-CiToolchain), with when that refresh ran (Refreshed, or nothing).
+    # A record of the refresh that can't be read is noted in supervisor.log and passed
+    # over, so the image bakes the recorded versions until the next refresh.
+    $recorded = @(Read-CiToolchain -Path $script:ToolchainPath)
+    $found = @()
+    $refreshed = $null
+    if (Test-Path -LiteralPath $script:FoundPath) {
+        try {
+            $found = @(Read-CiToolchain -Path $script:FoundPath)
+            $refreshed = (Get-Item -LiteralPath $script:FoundPath).LastWriteTime
+        } catch {
+            Write-CiLog "Passing over the toolchains the last refresh found, which can't be read, until the next refresh: $_"
+        }
+    }
+    return [pscustomobject]@{
+        Recorded  = $recorded
+        Found     = $found
+        Baked     = @(Join-CiToolchain -Recorded $recorded -Found $found)
+        Refreshed = $refreshed
+    }
+}
+
+function Test-CiToolchainDue {
+    # Whether the refresh is due: it never ran, or last ran -RefreshDays or more ago.
+    param([AllowNull()] [Nullable[datetime]] $Refreshed)
+    return -not $Refreshed -or ((Get-Date) - $Refreshed).TotalDays -ge $script:RefreshDays
+}
+
+function Find-CiNewestToolchain {
+    # The newest release of an entry's line, as an entry of its own, with the SHA-256 and
+    # URL its publisher gives: Go's from go.dev's list; Node's from nodejs.org's index and
+    # the release's SHASUMS256.txt; Python's from the list of Pythons the uv of -UvVersion
+    # installs from, so the newest that uv knows; and the newest .NET SDK of the line's
+    # channel from Microsoft's release notes, which give a SHA-512, checked on a download
+    # whose SHA-256 is then taken. A line that is one version, as uv's and the modules'
+    # are, gives the entry itself, as does a release no newer than the entry.
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Entry,
+        [string] $UvVersion
+    )
+    if ($Entry.Line -eq $Entry.Version) {
+        return $Entry
+    }
+    # Each release that is a version of the line, newest last.
+    $ofLine = { param($Versions) $Versions | Where-Object { $_ -match '^\d+\.\d+\.\d+$' -and $_.StartsWith("$($Entry.Line).") } | Sort-Object { [version] $_ } }
+    switch ($Entry.Tool) {
+        'go' {
+            $releases = Invoke-CiWeb -Uri 'https://go.dev/dl/?mode=json&include=all' | ConvertFrom-Json
+            $version = & $ofLine ($releases | Where-Object stable | ForEach-Object { $_.version -replace '^go' }) | Select-Object -Last 1
+            if (-not $version) {
+                throw "go.dev lists no stable Go of the $($Entry.Line) line."
+            }
+            $file = ($releases | Where-Object version -EQ "go$version").files |
+                Where-Object { $_.os -eq 'linux' -and $_.arch -eq 'amd64' -and $_.kind -eq 'archive' } | Select-Object -First 1
+            if (-not $file) {
+                throw "go.dev lists no Linux x64 archive of Go $version."
+            }
+            $sha256 = $file.sha256
+            $url = "https://go.dev/dl/$($file.filename)"
+        }
+        'node' {
+            $releases = Invoke-CiWeb -Uri 'https://nodejs.org/dist/index.json' | ConvertFrom-Json
+            $version = & $ofLine ($releases | ForEach-Object { $_.version -replace '^v' }) | Select-Object -Last 1
+            if (-not $version) {
+                throw "nodejs.org lists no Node of the $($Entry.Line) line."
+            }
+            $name = "node-v$version-linux-x64.tar.xz"
+            $sums = Invoke-CiWeb -Uri "https://nodejs.org/dist/v$version/SHASUMS256.txt"
+            $sha256 = ($sums -split '\r?\n' | Where-Object { $_ -match "^([0-9a-f]{64})\s+$([regex]::Escape($name))$" } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
+            if (-not $sha256) {
+                throw "Node $version's SHASUMS256.txt gives no SHA-256 for $name."
+            }
+            $url = "https://nodejs.org/dist/v$version/$name"
+        }
+        'python' {
+            if (-not $UvVersion) {
+                throw "A Python of the $($Entry.Line) line needs the version of the uv that installs it."
+            }
+            $listUrl = "https://raw.githubusercontent.com/astral-sh/uv/$UvVersion/crates/uv-python-managed/download-metadata.json"
+            $list = Invoke-CiWeb -Uri $listUrl | ConvertFrom-Json -AsHashtable
+            $builds = @{}
+            foreach ($key in $list.Keys) {
+                if ($key -match '^cpython-(\d+\.\d+\.\d+)-linux-x86_64-gnu$') {
+                    $builds[$Matches[1]] = $list[$key]
+                }
+            }
+            $version = & $ofLine $builds.Keys | Select-Object -Last 1
+            if (-not $version) {
+                throw "uv $UvVersion installs no Python of the $($Entry.Line) line ($listUrl)."
+            }
+            $sha256 = $builds[$version].sha256
+            $url = $builds[$version].url
+        }
+        'dotnet' {
+            $notes = Invoke-CiWeb -Uri "https://builds.dotnet.microsoft.com/dotnet/release-metadata/$($Entry.Line)/releases.json" | ConvertFrom-Json
+            $version = $notes.'latest-sdk'
+            $sdk = $notes.releases | ForEach-Object { $_.sdks } | Where-Object version -EQ $version | Select-Object -First 1
+            $file = $sdk.files | Where-Object { $_.rid -eq 'linux-x64' -and $_.name -like '*.tar.gz' } | Select-Object -First 1
+            if (-not $file -or "$version" -notmatch '^\d+\.\d+\.\d+$') {
+                throw "Microsoft's release notes for .NET $($Entry.Line) give no Linux x64 archive of the newest SDK, '$version'."
+            }
+            $url = $file.url
+            if ([version] $version -gt [version] $Entry.Version) {
+                $archive = Join-Path ([IO.Path]::GetTempPath()) "dotnet-sdk-$version-$([guid]::NewGuid()).tar.gz"
+                try {
+                    Invoke-CiWeb -Uri $url -OutFile $archive
+                    $sha512 = (Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+                    if ($sha512 -ne "$($file.hash)".ToLowerInvariant()) {
+                        throw "The .NET SDK $version's archive has the SHA-512 $sha512, not the $($file.hash) its release notes give."
+                    }
+                    $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+                } finally {
+                    Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        default {
+            throw "There is no newest release to find for $($Entry.Tool), only the version pinned."
+        }
+    }
+    if ([version] $version -le [version] $Entry.Version) {
+        return $Entry
+    }
+    if ($sha256 -notmatch '^[0-9a-f]{64}$' -or $url -notmatch '^https://\S+$') {
+        throw "The newest $($Entry.Tool), $version, comes with the SHA-256 '$sha256' and URL '$url', which aren't one."
+    }
+    return [pscustomobject]@{ Tool = $Entry.Tool; Line = $Entry.Line; Version = $version; Sha256 = $sha256; Url = $url }
+}
+
+function Find-CiToolchain {
+    # The newest release of each line -Recorded lists (Find-CiNewestToolchain), one entry a
+    # line, a Python's by the newest uv recorded, since that uv installs it.
+    param([Parameter(Mandatory)] [object[]] $Recorded)
+    $uv = $Recorded | Where-Object Tool -EQ 'uv' | Sort-Object { [version] $_.Version } | Select-Object -Last 1
+    $lines = [ordered]@{}
+    foreach ($entry in $Recorded) {
+        $key = "$($entry.Tool) $($entry.Line)"
+        if (-not $lines.Contains($key) -or [version] $entry.Version -gt [version] $lines[$key].Version) {
+            $lines[$key] = $entry
+        }
+    }
+    foreach ($entry in $lines.Values) {
+        Find-CiNewestToolchain -Entry $entry -UvVersion $uv.Version
+    }
+}
+
+function Get-CiToolchainArgument {
+    # The job image's build arguments for the toolchains: one for each kind the Dockerfile
+    # bakes in a step of its own, holding that kind's entries as toolchains.sh takes them,
+    # each a line of toolchains.txt and ; between them. A kind with none is empty.
+    param([object[]] $Toolchain = @())
+    $kinds = [ordered]@{ MODULES = 'module:*'; UV = 'uv'; PYTHON = 'python'; DOTNET = 'dotnet'; GO = 'go'; NODE = 'node' }
+    foreach ($kind in $kinds.Keys) {
+        $entries = $Toolchain | Where-Object { $_.Tool -like $kinds[$kind] } |
+            ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.Tool, $_.Line, $_.Version, $_.Sha256, $_.Url }
+        "TOOLCHAINS_$kind=$(@($entries) -join ';')"
+    }
+}
+
 function Get-CiScalerSource {
     # The scaler's source files, name to text: go.mod, go.sum and every Go file but the
     # tests', with -Dockerfile its Dockerfile too.
@@ -418,11 +694,14 @@ function Build-CiImage {
     # Builds an image in the distro from the given files (name to text), unless one of the
     # same files and build arguments is built already, points the -Alias tag at it, then
     # removes the older ones of that name no container uses. Returns the image's tag. A
-    # build pulls its base images afresh, so a rebuild takes their fixes. A scaler that
-    # names the alias rather than the tag takes the new image at its next container, and
-    # never names one this removed. The files reach the distro on standard input, as a tar
-    # in base64: the distro can't read the Windows drive, and a PowerShell pipe carries
-    # only text.
+    # build pulls its base images afresh, so a rebuild takes their fixes. It builds under
+    # a scratch tag, runs -Check (a command and its arguments) in a container of it with no
+    # network, as the image's own user, and gives it its tag only once that passes: one
+    # that fails is removed, and throws with what the check said, so the alias stays on
+    # the image it named and no job ever starts on a broken build. A scaler that names the
+    # alias rather than the tag takes the new image at its next container, and never names
+    # one this removed. The files reach the distro on standard input, as a tar in base64:
+    # the distro can't read the Windows drive, and a PowerShell pipe carries only text.
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Distro,
@@ -430,13 +709,16 @@ function Build-CiImage {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Files,
         [string[]] $BuildArgument = @(),
         [string] $TagPrefix = '',
-        [string] $Alias = ''
+        [string] $Alias = '',
+        [string[]] $Check = @()
     )
     $texts = [ordered]@{}
     foreach ($path in $Files.Keys | Sort-Object) {
         $texts[$path] = ([string] $Files[$path]).Replace("`r", '')
     }
-    $tag = '{0}:{1}{2}' -f $Name, $TagPrefix, (Get-CiSourceDigest -Files $texts -Extra $BuildArgument)
+    $digest = Get-CiSourceDigest -Files $texts -Extra $BuildArgument
+    $tag = '{0}:{1}{2}' -f $Name, $TagPrefix, $digest
+    $scratch = '{0}:scratch-{1}' -f $Name, $digest
 
     Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'inspect', '--format', '{{.Id}}', $tag -AllowFailure | Out-Null
     if ($LASTEXITCODE -ne 0 -and $PSCmdlet.ShouldProcess($tag, 'Build the image')) {
@@ -457,9 +739,29 @@ function Build-CiImage {
         }
         $context = [Convert]::ToBase64String($buffer.ToArray(), [Base64FormattingOptions]::InsertLineBreaks)
         $arguments = foreach ($argument in $BuildArgument) { '--build-arg'; $argument }
-        Invoke-CiDistro -Distro $Distro -InputText $context -TimeoutSeconds 3600 -Command (@(
-                'sh', '-c', 'tr -d "\r" | base64 -d | docker build --pull --quiet --tag "$0" "$@" -', $tag
-            ) + @($arguments)) | Out-Null
+        # The plain log, not --quiet, which leaves out the failing step's own words.
+        $log = Invoke-CiDistro -Distro $Distro -InputText $context -TimeoutSeconds 3600 -AllowFailure -Command (@(
+                'sh', '-c', 'tr -d "\r" | base64 -d | docker build --pull --progress=plain --tag "$0" "$@" - 2>&1', $scratch
+            ) + @($arguments))
+        if ($LASTEXITCODE -ne 0) {
+            $why = if ($LASTEXITCODE -eq $script:TimeoutExit) { 'didn''t finish within an hour' } else { "failed (exit $LASTEXITCODE)" }
+            throw "The build of $tag $why, so nothing takes it. The end of its log:`n$(@($log | Select-Object -Last 30) -join "`n")"
+        }
+        if ($Check) {
+            $said = Invoke-CiDistro -Distro $Distro -AllowFailure -TimeoutSeconds 600 -Command (@(
+                    'docker', 'run', '--rm', '--network', 'none', '--entrypoint', $Check[0], $scratch
+                ) + @($Check | Select-Object -Skip 1))
+            if ($LASTEXITCODE -ne 0) {
+                $code = $LASTEXITCODE
+                Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'rm', $scratch -AllowFailure | Out-Null
+                $kept = if ($Alias) { "${Name}:$Alias stays on the image it was" } else { 'nothing takes it' }
+                throw "The new $tag failed its check (exit $code), so it is removed and $kept. The check said:`n$($said -join "`n")"
+            }
+            Write-CiLog "Checked $tag`: $(@($said | Where-Object { $_ }) -join ', ')."
+        }
+        # The new tag, then the scratch one taken off the same image.
+        Invoke-CiDistro -Distro $Distro -Command 'docker', 'tag', $scratch, $tag | Out-Null
+        Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'rm', $scratch | Out-Null
         Write-CiLog "Built $tag."
     }
 
@@ -479,22 +781,73 @@ function Build-CiImage {
 }
 
 function Update-CiImage {
-    # Builds the job image for the runner's release (Get-CiRunnerRelease), and the scaler's
-    # image from scaler/, each unless it is built already. Returns both tags.
+    # Builds the job image for the runner's release (Get-CiRunnerRelease) with -Toolchain
+    # baked in (Get-CiToolchain's Baked), checked by toolchains.sh before any job gets it,
+    # and the scaler's image from scaler/, each unless it is built already. Returns both
+    # tags.
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Distro,
-        [Parameter(Mandatory)] [pscustomobject] $Release
+        [Parameter(Mandatory)] [pscustomobject] $Release,
+        [Parameter(Mandatory)] [object[]] $Toolchain
     )
     $release = $Release
-    $job = Build-CiImage -Distro $Distro -Name $script:JobImage -TagPrefix "$($release.Version)-" -Alias 'current' `
-        -Files @{ Dockerfile = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Dockerfile') } `
-        -BuildArgument "RUNNER_VERSION=$($release.Version)", "RUNNER_SHA256=$($release.Sha256)"
+    $files = @{}
+    foreach ($name in 'Dockerfile', 'toolchains.sh') {
+        $files[$name] = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot $name)
+    }
+    $job = Build-CiImage -Distro $Distro -Name $script:JobImage -TagPrefix "$($release.Version)-" -Alias 'current' -Files $files `
+        -BuildArgument (@("RUNNER_VERSION=$($release.Version)", "RUNNER_SHA256=$($release.Sha256)") + @(Get-CiToolchainArgument -Toolchain $Toolchain)) `
+        -Check $script:ToolchainScript, 'check', $release.Version
 
     $scaler = Build-CiImage -Distro $Distro -Name $script:ScalerImage -Files (Get-CiScalerSource -Dockerfile)
 
     Invoke-CiDistro -Distro $Distro -Command 'docker', 'image', 'prune', '--force' -AllowFailure | Out-Null
     return [pscustomobject]@{ Job = $job; Scaler = $scaler }
+}
+
+function Update-CiToolchain {
+    # The weekly refresh: finds the newest release of each line toolchains.txt records
+    # (Find-CiToolchain), builds the job image with them beside the recorded versions
+    # (Update-CiImage, which checks it before any job gets it), and only then writes what
+    # it found to the state folder and notes in supervisor.log what moved since -Current
+    # (Get-CiToolchain's result). A failure throws and leaves the image and that record as
+    # they were. Returns the toolchains baked now, as Get-CiToolchain does, and the images.
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)] [string] $Distro,
+        [Parameter(Mandatory)] [pscustomobject] $Release,
+        [Parameter(Mandatory)] [pscustomobject] $Current
+    )
+    $recorded = @(Read-CiToolchain -Path $script:ToolchainPath)
+    $found = @(Find-CiToolchain -Recorded $recorded)
+    $baked = @(Join-CiToolchain -Recorded $recorded -Found $found)
+    $images = Update-CiImage -Distro $Distro -Release $Release -Toolchain $baked
+    if ($PSCmdlet.ShouldProcess($script:FoundPath, 'Record the toolchains found')) {
+        $text = ConvertTo-CiToolchainText -Toolchain $found -Header @(
+            "The newest release of each line of runner/toolchains.txt, found $(Get-Date -Format 'yyyy-MM-dd HH:mm') and baked"
+            'beside the versions recorded there. The runner loop writes this file; the next refresh replaces it.'
+        )
+        Set-Content -LiteralPath $script:FoundPath -Value $text -NoNewline
+    }
+    $moved = foreach ($entry in $found) {
+        $before = $Current.Baked | Where-Object { $_.Tool -eq $entry.Tool -and $_.Line -eq $entry.Line } |
+            Sort-Object { [version] $_.Version } | Select-Object -Last 1
+        if ($before -and [version] $entry.Version -gt [version] $before.Version) {
+            "$($entry.Tool) $($before.Version) to $($entry.Version)"
+        } elseif (-not $before) {
+            "$($entry.Tool) $($entry.Version), a line new to the image"
+        }
+    }
+    if ($moved) {
+        Write-CiLog "The toolchain refresh moved $(@($moved) -join ', '); new jobs start on $($images.Job)."
+    } else {
+        Write-CiLog 'The toolchain refresh found no newer release of any line.'
+    }
+    return [pscustomobject]@{
+        Toolchain = [pscustomobject]@{ Recorded = $recorded; Found = $found; Baked = $baked; Refreshed = Get-Date }
+        Images    = $images
+    }
 }
 
 function Get-CiToken {
@@ -1032,9 +1385,11 @@ function Install-CiRunner {
        that doesn't run a command within a minute is shut down and started again, which
        supervisor.log notes; every call into the distro has a time limit, so none of this
        waits on it forever.
-    3. Builds the job image for the runner's newest release, and the scaler's image, where
-       either isn't built yet; with WindowsRepos, readies the Windows runner and builds
-       the Windows scaler too.
+    3. Builds the job image for the runner's newest release, with the toolchains
+       toolchains.txt records and the newest of their lines the last refresh found baked
+       in, and the scaler's image, where either isn't built yet; a new job image takes its
+       tag, and reaches a job, only once toolchains.sh has checked it. With WindowsRepos,
+       readies the Windows runner and builds the Windows scaler too.
     4. Runs the scaler (scaler/) in a container with gh's token, and starts it again if it
        stops. It holds a long poll open on each repo's scale set and starts a runner's
        container for each job GitHub assigns it, up to MaxJobs at once across the repos.
@@ -1045,6 +1400,9 @@ function Install-CiRunner {
        new release or a change to scaler/ needs, and restarts a scaler on it; running
        Linux jobs finish on the image they started on. The Windows scaler, whose stop
        ends its jobs, restarts once none is running, then the older runner is removed.
+       Once a week (with the first upkeep, when a start finds the last refresh a week
+       old), finds the newest release of each toolchain line and rebuilds the job image
+       with them (Update-CiToolchain); supervisor.log says what moved.
     7. Once no job has run for IdleMinutes (60), stops everything Stop-CiRunner stops and
        returns, which ends the task; IdleMinutes = 0 leaves the runners running.
     Ctrl+C, or Stop-CiRunner, ends it. Logs go to %USERPROFILE%\.ci-runner\logs:
@@ -1063,6 +1421,9 @@ function Start-CiRunner {
     # Run hidden by the task, an error has nowhere to show but the log.
     try {
         $config = Read-CiConfig -Path $ConfigPath
+        # Read once, before the steps that wait on the network: a record that can't be
+        # read fails the start at once.
+        $toolchain = Get-CiToolchain
 
         $running = Get-CiLoop
         if ($running) {
@@ -1104,7 +1465,7 @@ function Start-CiRunner {
                     $limits = Set-CiLimit -Config $config
                     Limit-CiCache -Config $config
                     $release = Get-CiRunnerRelease
-                    $images = Update-CiImage -Distro $config.Distro -Release $release
+                    $images = Update-CiImage -Distro $config.Distro -Release $release -Toolchain $toolchain.Baked
                     if ($config.WindowsRepos) {
                         $windows = Update-CiWindowsRunner -Release $release
                         # No Windows scaler runs yet to copy from an older one.
@@ -1134,6 +1495,9 @@ function Start-CiRunner {
             }
 
             $lastUpkeep = Get-Date
+            # A refresh that is due comes with the loop's first upkeep, once the scaler is
+            # up, so a start never waits on it.
+            $refreshAt = if (Test-CiToolchainDue -Refreshed $toolchain.Refreshed) { Get-Date } else { $toolchain.Refreshed.AddDays($script:RefreshDays) }
             $lastJob = Get-Date
             $cacheRefused = $false
             while ($true) {
@@ -1175,12 +1539,27 @@ function Start-CiRunner {
                         $scaler.NextStart = (Get-Date).AddSeconds($scaler.Delay)
                     }
                 }
-                if (((Get-Date) - $lastUpkeep).TotalHours -ge 6) {
+                if (((Get-Date) - $lastUpkeep).TotalHours -ge 6 -or (Get-Date) -ge $refreshAt) {
                     $lastUpkeep = Get-Date
                     try {
                         Limit-CiCache -Config $config
                         $release = Get-CiRunnerRelease
-                        $newer = Update-CiImage -Distro $config.Distro -Release $release
+                        $newer = $null
+                        if ((Get-Date) -ge $refreshAt) {
+                            # One that fails tries again with the next upkeep.
+                            $refreshAt = (Get-Date).AddHours(6)
+                            try {
+                                $refreshed = Update-CiToolchain -Distro $config.Distro -Release $release -Current $toolchain
+                                $toolchain = $refreshed.Toolchain
+                                $newer = $refreshed.Images
+                                $refreshAt = (Get-Date).AddDays($script:RefreshDays)
+                            } catch {
+                                Write-CiLog "The toolchain refresh failed, so the image keeps the toolchains it has; trying again in six hours: $_"
+                            }
+                        }
+                        if (-not $newer) {
+                            $newer = Update-CiImage -Distro $config.Distro -Release $release -Toolchain $toolchain.Baked
+                        }
                         if ($newer.Job -ne $images.Job) {
                             Write-CiLog "New jobs start on $($newer.Job)."
                         }
@@ -1401,6 +1780,13 @@ function Get-CiRunnerStatus {
     )
     $share = if (Test-Path -LiteralPath $script:LimitsPath) { (Get-Content -LiteralPath $script:LimitsPath -Raw | ConvertFrom-Json).JobCpus }
     Write-Host "Jobs' limits and use: $($limits -join ', ')$(if ($share) { "; each job told it has $share CPUs" })"
+    try {
+        $toolchain = Get-CiToolchain
+        Write-Host ("Toolchains baked: {0}; {1}." -f (($toolchain.Baked | ForEach-Object { "$($_.Tool -replace '^module:') $($_.Version)" }) -join ', '),
+            $(if ($toolchain.Refreshed) { "the refresh last ran $($toolchain.Refreshed.ToString('yyyy-MM-dd HH:mm'))" } else { 'the refresh hasn''t run yet' }))
+    } catch {
+        Write-Host "Toolchains baked: can't say, $_"
+    }
     $log = Join-Path $script:LogDir 'scaler.log'
     if (Test-Path -LiteralPath $log) {
         Get-Content -LiteralPath $log -Tail 5 | ForEach-Object { Write-Host "  $_" }

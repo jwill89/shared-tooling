@@ -58,16 +58,31 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      # The module, kept by its version, so it is fetched once.
+      # A runner whose image holds a module at its version (runner/toolchains.txt) needs
+      # neither the cache nor the gallery; elsewhere each is kept by its version, so it is
+      # fetched once.
+      - name: Find the modules
+        id: baked
+        shell: pwsh
+        env:
+          ANALYZER_VERSION: ${{ inputs.analyzer-version }}
+          PESTER_VERSION: ${{ inputs.pester-version }}
+        run: |
+          foreach ($module in @{ Name = 'PSScriptAnalyzer'; Version = $env:ANALYZER_VERSION; Output = 'analyzer' }, @{ Name = 'Pester'; Version = $env:PESTER_VERSION; Output = 'pester' }) {
+            $found = Get-Module -ListAvailable $module.Name | Where-Object { "$($_.Version)" -eq $module.Version }
+            "$($module.Output)=$(([bool] $found).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Restore PSScriptAnalyzer
         id: analyzer
+        if: steps.baked.outputs.analyzer != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.local/share/powershell/Modules/PSScriptAnalyzer
           key: psscriptanalyzer-${{ runner.os }}-${{ inputs.analyzer-version }}
 
       - name: Install PSScriptAnalyzer
-        if: steps.analyzer.outputs.cache-hit != 'true'
+        if: steps.baked.outputs.analyzer != 'true' && steps.analyzer.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           ANALYZER_VERSION: ${{ inputs.analyzer-version }}
@@ -84,14 +99,14 @@ jobs:
 
       - name: Restore Pester
         id: pester
-        if: inputs.tests
+        if: inputs.tests && steps.baked.outputs.pester != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.local/share/powershell/Modules/Pester
           key: pester-${{ runner.os }}-${{ inputs.pester-version }}
 
       - name: Install Pester
-        if: inputs.tests && steps.pester.outputs.cache-hit != 'true'
+        if: inputs.tests && steps.baked.outputs.pester != 'true' && steps.pester.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           PESTER_VERSION: ${{ inputs.pester-version }}

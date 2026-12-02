@@ -1,6 +1,6 @@
 /**
- * Tests repo/npm-take-updates.mjs on made-up projects: what `task test:scripts` and CI's
- * tests job run. Each case writes a package.json, a package-lock.json and a folder for each
+ * Tests repo/npm-take-updates.mjs on made-up projects: what `task test` and CI's tests job
+ * run. Each case writes a package.json, a package-lock.json and a folder for each
  * lockfile entry into a scratch project, beside a scratch folder for the entries a key outside
  * the project names (../shared/...), runs the script there with the case's updates, and checks
  * which entries and folders it dropped, how package.json's ranges rose, and what it named on
