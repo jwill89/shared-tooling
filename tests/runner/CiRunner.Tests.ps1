@@ -1010,6 +1010,20 @@ Describe 'The toolchains' {
             Find-Newest (ConvertTo-Entry 'go 1.29 1.29.0') | Should -Match 'go\.dev lists no stable Go of the 1\.29 line'
         }
 
+        It 'refuses a newest release whose <What> ends in a newline' -ForEach @(
+            @{ What = 'URL'; Url = "{pbs}/3.14.12.tar.gz`n"; Sha256 = '6' * 64 }
+            @{ What = 'SHA-256'; Url = '{pbs}/3.14.12.tar.gz'; Sha256 = "$('6' * 64)`n" }
+        ) {
+            $listUrl = 'https://raw.githubusercontent.com/astral-sh/uv/0.13.5/crates/uv-python-managed/download-metadata.json'
+            $list = $web[$listUrl]
+            try {
+                $web[$listUrl] = ConvertTo-Json @{ 'cpython-3.14.12-linux-x86_64-gnu' = @{ url = $Url -replace '\{pbs\}', $pbs; sha256 = $Sha256 } }
+                Find-Newest (ConvertTo-Entry 'python 3.14 3.14.9') | Should -Match "(?s)The newest python, 3\.14\.12, comes with the SHA-256 .* which aren't one"
+            } finally {
+                $web[$listUrl] = $list
+            }
+        }
+
         It 'finds one entry a line, from its newest recorded version, a Python by the recorded uv' {
             $asked = [System.Collections.Generic.List[string]]::new()
             Mock Find-CiNewestToolchain -ModuleName CiRunner { $asked.Add("$($Entry.Tool) $($Entry.Version) uv=$UvVersion"); $Entry }

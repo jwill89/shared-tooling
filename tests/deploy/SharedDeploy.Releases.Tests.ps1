@@ -7,6 +7,7 @@
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../../deploy/pwsh/SharedDeploy.psd1') -Force
     Import-Module (Join-Path $PSScriptRoot 'LinuxHost.psm1') -Function Get-TestConnection -Force
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Function Save-Environment, Restore-Environment -Force
     Mock -ModuleName SharedDeploy Write-Host { }
 
     # Every git here, the module's among them, runs with a made-up identity, and with the
@@ -26,9 +27,8 @@ BeforeAll {
         GIT_CONFIG_KEY_3    = 'core.autocrlf'
         GIT_CONFIG_VALUE_3  = 'false'
     }
-    $savedGitEnvironment = @{}
+    $savedGitEnvironment = Save-Environment -Name @($gitEnvironment.Keys)
     foreach ($name in $gitEnvironment.Keys) {
-        $savedGitEnvironment[$name] = [System.Environment]::GetEnvironmentVariable($name)
         [System.Environment]::SetEnvironmentVariable($name, $gitEnvironment[$name])
     }
 
@@ -67,9 +67,7 @@ BeforeAll {
 AfterAll {
     # git writes its objects read-only, which the test drive's own cleanup cannot remove.
     Get-ChildItem -LiteralPath $TestDrive -Force | Remove-Item -Recurse -Force
-    foreach ($name in $savedGitEnvironment.Keys) {
-        [System.Environment]::SetEnvironmentVariable($name, $savedGitEnvironment[$name])
-    }
+    Restore-Environment -Saved $savedGitEnvironment
 }
 
 Describe 'New-ReleaseTree and Remove-ReleaseTree' {

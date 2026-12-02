@@ -8,6 +8,7 @@
 # with one argument gets it whole and one with none gets none.
 
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Function Save-Environment, Restore-Environment -Force
     $share = Join-Path $PSScriptRoot '../../ci/Invoke-CiShare.ps1'
     $pwsh = (Get-Process -Id $PID).Path
     $allowed = [long] [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity
@@ -18,19 +19,14 @@ BeforeAll {
 
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('ci-share-test-{0}' -f [guid]::NewGuid())
     $limits = Join-Path $scratch '.ci-runner/limits.json'
-    $saved = @{}
-    foreach ($name in 'USERPROFILE', 'HOME', 'CI_CPUS') {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-    }
+    $saved = Save-Environment -Name 'USERPROFILE', 'HOME', 'CI_CPUS'
     $null = New-Item -ItemType Directory -Path (Split-Path -Parent $limits)
     $env:USERPROFILE = $scratch
     $env:HOME = $scratch
 }
 
 AfterAll {
-    foreach ($name in $saved.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name])
-    }
+    Restore-Environment -Saved $saved
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 

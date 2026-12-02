@@ -14,6 +14,7 @@
 # none of this machine's settings.
 
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Force
     $source = Join-Path $PSScriptRoot '../..'
     $pwsh = (Get-Process -Id $PID).Path
     $versionCheck = Join-Path $source 'repo/Test-SharedVersion.ps1'
@@ -24,15 +25,6 @@ BeforeAll {
     $submodule = Join-Path $project 'shared'
     $workflow = Join-Path $project '.github/workflows/ci.yml'
     $example = '    # uses: jwill89/shared-tooling/.github/workflows/docs.yml@v0.9.0'
-
-    # Runs a native command, and stops the suite when it fails.
-    function Invoke-Checked {
-        param([scriptblock] $Command)
-        & $Command
-        if ($LASTEXITCODE) {
-            throw "{$Command} failed (exit $LASTEXITCODE)."
-        }
-    }
 
     # Runs a script in this process; returns its exit code, every line it wrote, and the
     # error it stopped with, if any. A script that doesn't call exit ends with 0.
@@ -50,11 +42,7 @@ BeforeAll {
         [pscustomobject]@{ Code = $LASTEXITCODE; Output = $lines -join "`n"; Thrown = $thrown }
     }
 
-    $names = 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'
-    $saved = @{}
-    foreach ($name in $names) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-    }
+    $saved = Save-Environment -Name 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'
     $console = [Console]::OutputEncoding
 
     $null = New-Item -ItemType Directory -Path $shared, (Split-Path -Parent $workflow)
@@ -108,9 +96,7 @@ AfterAll {
     if ($IsWindows) {
         [Console]::OutputEncoding = $console
     }
-    foreach ($name in $names) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name])
-    }
+    Restore-Environment -Saved $saved
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 

@@ -550,7 +550,7 @@ function Find-CiNewestToolchain {
         return $Entry
     }
     # Each release that is a version of the line, newest last.
-    $ofLine = { param($Versions) $Versions | Where-Object { $_ -match '^\d+\.\d+\.\d+$' -and $_.StartsWith("$($Entry.Line).") } | Sort-Object { [version] $_ } }
+    $ofLine = { param($Versions) $Versions | Where-Object { $_ -match '^\d+\.\d+\.\d+\z' -and $_.StartsWith("$($Entry.Line).") } | Sort-Object { [version] $_ } }
     switch ($Entry.Tool) {
         'go' {
             $releases = Invoke-CiWeb -Uri 'https://go.dev/dl/?mode=json&include=all' | ConvertFrom-Json
@@ -588,7 +588,7 @@ function Find-CiNewestToolchain {
             $list = Invoke-CiWeb -Uri $listUrl | ConvertFrom-Json -AsHashtable
             $builds = @{}
             foreach ($key in $list.Keys) {
-                if ($key -match '^cpython-(\d+\.\d+\.\d+)-linux-x86_64-gnu$') {
+                if ($key -match '^cpython-(\d+\.\d+\.\d+)-linux-x86_64-gnu\z') {
                     $builds[$Matches[1]] = $list[$key]
                 }
             }
@@ -604,7 +604,7 @@ function Find-CiNewestToolchain {
             $version = $notes.'latest-sdk'
             $sdk = $notes.releases | ForEach-Object { $_.sdks } | Where-Object version -EQ $version | Select-Object -First 1
             $file = $sdk.files | Where-Object { $_.rid -eq 'linux-x64' -and $_.name -like '*.tar.gz' } | Select-Object -First 1
-            if (-not $file -or "$version" -notmatch '^\d+\.\d+\.\d+$') {
+            if (-not $file -or "$version" -notmatch '^\d+\.\d+\.\d+\z') {
                 throw "Microsoft's release notes for .NET $($Entry.Line) give no Linux x64 archive of the newest SDK, '$version'."
             }
             $url = $file.url
@@ -629,7 +629,8 @@ function Find-CiNewestToolchain {
     if ([version] $version -le [version] $Entry.Version) {
         return $Entry
     }
-    if ($sha256 -notmatch '^[0-9a-f]{64}$' -or $url -notmatch '^https://\S+$') {
+    # \z, not $, which a value ending in a newline would pass.
+    if ($sha256 -notmatch '^[0-9a-f]{64}\z' -or $url -notmatch '^https://\S+\z') {
         throw "The newest $($Entry.Tool), $version, comes with the SHA-256 '$sha256' and URL '$url', which aren't one."
     }
     return [pscustomobject]@{ Tool = $Entry.Tool; Line = $Entry.Line; Version = $version; Sha256 = $sha256; Url = $url }

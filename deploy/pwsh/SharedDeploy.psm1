@@ -233,11 +233,12 @@ function Remove-TemplateFolder {
     param([switch]$StaleOnly)
     $temp = [System.IO.Path]::GetTempPath()
     foreach ($folder in Get-ChildItem -LiteralPath $temp -Directory -Filter 'shared-deploy-*' -ErrorAction SilentlyContinue) {
-        if ($folder.Name -notmatch '^shared-deploy-(\d+)\z') { continue }
-        $owner = [int]$Matches[1]
+        if ($folder.Name -notmatch '^shared-deploy-(\d{1,10})\z') { continue }
+        # A number past a process ID's range names no process, so its folder is left behind.
+        $owner = [long]$Matches[1]
         $mine = $owner -eq $PID
         if ($mine -and $StaleOnly) { continue }
-        if (-not $mine -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
+        if (-not $mine -and $owner -le [int]::MaxValue -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
         if ($PSCmdlet.ShouldProcess($folder.FullName, 'Remove the filled templates')) {
             Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -324,8 +325,9 @@ function Assert-SafeRemoteName {
     $pattern = if ($AllowSlash) { '^[A-Za-z0-9._/@-]+\z' } else { '^[A-Za-z0-9._@-]+\z' }
     $parts = $Value -split '/'
     # Counted, since a filter that finds only an empty part returns '', which reads as false.
-    if (-not $Value -or $Value -notmatch $pattern -or $Value.StartsWith('/') -or @($parts | Where-Object { $_ -in '', '.', '..' }).Count) {
-        throw "$What '$Value' must be a plain relative name (letters, digits, . _ - @$(if ($AllowSlash) { ' and /' })), not empty, '.' or '..'."
+    # A part starting with - would read as an option to tar or a command on the host.
+    if (-not $Value -or $Value -notmatch $pattern -or $Value.StartsWith('/') -or @($parts | Where-Object { $_ -in '', '.', '..' -or $_.StartsWith('-') }).Count) {
+        throw "$What '$Value' must be a plain relative name (letters, digits, . _ - @$(if ($AllowSlash) { ' and /' })), not empty, '.' or '..', and with no part starting with -."
     }
 }
 
@@ -582,22 +584,41 @@ function Test-OwnConnection {
 function Get-SshFolder {
     <#
     .SYNOPSIS
-    An OpenSSH connection's folder, for its master's socket and its known_hosts: made on first use, open to this user alone, under the runtime folder ($XDG_RUNTIME_DIR) or else the temp folder.
+    An OpenSSH connection's folder, for its master's socket and its known_hosts: made on first use, open to this user alone, under the first of the runtime folder ($XDG_RUNTIME_DIR), the temp folder and /tmp that can hold the socket (Test-SshFolderBase).
     #>
     param([object]$Connection)
     if ($Connection.SshFolder -and (Test-Path -LiteralPath $Connection.SshFolder -PathType Container)) { return $Connection.SshFolder }
-    $base = if ($env:XDG_RUNTIME_DIR -and (Test-Path -LiteralPath $env:XDG_RUNTIME_DIR -PathType Container)) { $env:XDG_RUNTIME_DIR } else { [System.IO.Path]::GetTempPath() }
-    Remove-StaleSshFolder -Ssh $Connection.Ssh -Base $base -Confirm:$false
-    $folder = Join-Path -Path $base -ChildPath ('shared-deploy-ssh-{0}-{1}' -f $PID, [guid]::NewGuid().ToString('N').Substring(0, 8))
-    # A socket's path holds at most 104 bytes on macOS, and ssh reads a path with a space in
-    # it as two.
-    if ($folder -match '\s' -or $folder.Length -gt 90) {
-        throw "The folder for the SSH connection's socket, $folder, must be under 90 characters, with no spaces. Point XDG_RUNTIME_DIR or TMPDIR at a shorter folder."
+    $name = 'shared-deploy-ssh-{0}-{1}' -f $PID, [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $bases = @(@($env:XDG_RUNTIME_DIR, [System.IO.Path]::GetTempPath(), $(if (-not $IsWindows) { '/tmp' })) |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+    $base = $bases | Where-Object { Test-SshFolderBase -Base $_ -Name $name } | Select-Object -First 1
+    if (-not $base) {
+        throw "No folder can hold the SSH connection's socket: under $($bases -join ', ') its path is too long for a socket, holds a space, a quote, % or `$, or sits where another user can rename it. Point XDG_RUNTIME_DIR or TMPDIR at a short folder of your own."
     }
+    Remove-StaleSshFolder -Ssh $Connection.Ssh -Base $base -Confirm:$false
+    $folder = Join-Path -Path $base -ChildPath $name
     $null = [System.IO.Directory]::CreateDirectory($folder, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
     $Connection.SshFolder = $folder
     if (-not $script:SshConnections.Contains($Connection)) { $script:SshConnections.Add($Connection) }
     $folder
+}
+
+function Test-SshFolderBase {
+    <#
+    .SYNOPSIS
+    True when a folder can hold an OpenSSH connection's folder of this name: the master's socket in it is a path ssh reads as written and a socket can have, and no other user can rename what is in the folder.
+    #>
+    param([string]$Base, [string]$Name)
+    $socket = Join-Path -Path (Join-Path -Path $Base -ChildPath $Name) -ChildPath 'master'
+    # The master binds its socket at <path>.<16 random characters> before renaming it, and a
+    # socket's path holds at most 103 bytes on macOS and 107 on Linux. ssh reads a space as the
+    # path's end, and %, ${ and quotes in it as its own syntax.
+    $limit = if ($IsMacOS) { 103 } else { 107 }
+    if ($socket -match '[\s%$''"]' -or [System.Text.Encoding]::UTF8.GetByteCount($socket) + 17 -gt $limit) { return $false }
+    if ($IsWindows) { return $true }
+    # In a folder others can write, only the sticky bit stops them renaming this user's.
+    $mode = [int][System.IO.File]::GetUnixFileMode($Base)
+    ($mode -band [int][System.IO.UnixFileMode]'GroupWrite, OtherWrite') -eq 0 -or ($mode -band [int][System.IO.UnixFileMode]::StickyBit) -ne 0
 }
 
 function Remove-StaleSshFolder {
@@ -613,9 +634,10 @@ function Remove-StaleSshFolder {
     [CmdletBinding(SupportsShouldProcess)]
     param([string]$Ssh, [string]$Base)
     foreach ($folder in Get-ChildItem -LiteralPath $Base -Directory -Filter 'shared-deploy-ssh-*' -ErrorAction SilentlyContinue) {
-        if ($folder.Name -notmatch '^shared-deploy-ssh-(\d+)-[0-9a-f]{8}\z') { continue }
-        $owner = [int]$Matches[1]
-        if ($owner -eq $PID -or (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
+        if ($folder.Name -notmatch '^shared-deploy-ssh-(\d{1,10})-[0-9a-f]{8}\z') { continue }
+        # A number past a process ID's range names no process, so its folder is left behind.
+        $owner = [long]$Matches[1]
+        if ($owner -eq $PID -or ($owner -le [int]::MaxValue -and (Get-Process -Id $owner -ErrorAction SilentlyContinue))) { continue }
         if (-not $PSCmdlet.ShouldProcess($folder.FullName, 'End the OpenSSH master left there and remove the folder')) { continue }
         $socket = Join-Path -Path $folder.FullName -ChildPath 'master'
         if ($Ssh -and (Test-Path -LiteralPath $socket)) {
@@ -712,6 +734,10 @@ function Get-OpenSshOption {
             'StrictHostKeyChecking=yes'
             'CheckHostIP=no'
             'UpdateHostKeys=no'
+            # Over the user's own config: no key taken on DNS's word, and one TCP connection
+            # a try, as the connection count assumes.
+            'VerifyHostKeyDNS=no'
+            'ConnectionAttempts=1'
             'LogLevel=ERROR'
             "ConnectTimeout=$($Connection.OpenTimeoutSeconds)"
             'ServerAliveInterval=15'
@@ -2068,6 +2094,8 @@ fi
 undo() {
   rc=$?
   trap - EXIT
+  # A step that ends before it finished has failed, even through an exit 0 in a hook.
+  if [ "$rc" -eq 0 ]; then rc=1; fi
   printf '%s undoing %s\n' "${token:-none}" "${swap_had_old:-1}" > "$swap_progress"
   echo "A step after the swap failed (exit $rc); putting the previous folder back." >&2
   swap_back
@@ -4264,6 +4292,8 @@ sb_exit() {
   sb_rc=$?
   trap - EXIT
   if [ -z "$sb_done" ]; then
+    # A step that ends before it finished has failed, even through an exit 0 in a hook.
+    if [ "$sb_rc" -eq 0 ]; then sb_rc=1; fi
     if [ -n "${snapshot_raw:-}" ]; then rm -f "$snapshot_raw" "$snapshot_part"; fi
     if [ -n "$sb_stopped" ]; then
       echo "Rolling back (exit $sb_rc): putting back what this deploy changed." >&2
@@ -5166,6 +5196,8 @@ finish() {
   rc=$?
   trap - EXIT
   if [ -n "$success" ]; then rm -rf "$stage"; exit 0; fi
+  # A step that ends before it finished has failed, even through an exit 0 in a hook.
+  if [ "$rc" -eq 0 ]; then rc=1; fi
   if [ -n "$swapped" ]; then
     printf '%s undoing\n' "${token:-none}" > "$items_progress"
     echo "The deploy failed (exit $rc); putting the previous items back from $backup." >&2

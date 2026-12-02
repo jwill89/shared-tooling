@@ -28,15 +28,16 @@ jobs:
     with:
       shared-path: .
       always: .github/** ci/** Taskfile.yml .editorconfig .gitattributes
-      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh runner/toolchains.sh runner/toolchains.txt'
+      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh runner/toolchains.sh'
       areas: |
         go: lint/go/** test/go/**
         scaler: runner/scaler/** lint/go/** test/go/**
         python: test/python/** lint/python/**
         workflows: .github/**
         web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs
-        # The coverage floor counts every PowerShell file, so a change to any of them runs it.
-        tests: '**/*.ps1' '**/*.psm1' '**/*.psd1' tests/** test/pwsh/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs
+        # The coverage floor counts every PowerShell file, so a change to any of them runs it;
+        # the runner's suite reads runner/toolchains.txt.
+        tests: '**/*.ps1' '**/*.psm1' '**/*.psd1' tests/** test/pwsh/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs runner/toolchains.txt
         deploy: deploy/pwsh/** tests/deploy/** test/pwsh/**
         osv: repo/Invoke-VulnerabilityScan.ps1 repo/Utf8Output.psm1
 

@@ -293,6 +293,14 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         Get-HostValue 'cat "$root/log"' | Should -Be 'onrollback'
     }
 
+    It 'rolls everything back and fails when -BeforeStart ends the step with exit 0' {
+        Initialize-Host
+        $up = Initialize-Upload -Unit $bothRev2
+        $r = Invoke-LinuxHost (Install-ServiceBinary @up @set -BeforeStart 'exit 0' -AsScript)
+        $r.ExitCode | Should -Be 1
+        Get-State | Should -Be $previous
+    }
+
     It 'refuses before anything stops when the binary is a symbolic link' {
         Initialize-Host
         $pid0 = Get-HostValue ('mv "$bin" "$bin.real" && ln -s "$bin.real" "$bin" && ' + $mainPid)

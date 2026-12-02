@@ -46,7 +46,7 @@ Describe 'Assert-SafeRemoteName' {
 
     It 'takes a path inside the folder only with -AllowSlash' {
         { Invoke-InModule { Assert-SafeRemoteName -Value 'deploy/example.service' -What 'Unit' -AllowSlash } } | Should -Not -Throw
-        { Invoke-InModule { Assert-SafeRemoteName -Value 'deploy/example.service' -What 'Item' } } | Should -Throw "Item 'deploy/example.service' must be a plain relative name (letters, digits, . _ - @), not empty, '.' or '..'."
+        { Invoke-InModule { Assert-SafeRemoteName -Value 'deploy/example.service' -What 'Item' } } | Should -Throw "Item 'deploy/example.service' must be a plain relative name (letters, digits, . _ - @), not empty, '.' or '..', and with no part starting with -."
     }
 
     It 'refuses <Name> even with -AllowSlash' -TestCases @(
@@ -59,6 +59,8 @@ Describe 'Assert-SafeRemoteName' {
         @{ Name = 'a quote'; Value = "it's" }
         @{ Name = 'a shell expansion'; Value = '$(id)' }
         @{ Name = 'a glob'; Value = '*.php' }
+        @{ Name = 'an option'; Value = '--remove-files' }
+        @{ Name = 'a part that reads as an option'; Value = 'deploy/-x.service' }
     ) {
         { Invoke-InModule { param($Value) Assert-SafeRemoteName -Value $Value -What 'File' -AllowSlash } $Value } | Should -Throw '*must be a plain relative name (letters, digits, . _ - @ and /)*'
     }
@@ -408,16 +410,21 @@ Describe 'Small helpers' {
     It 'removes the filled templates a PowerShell that has ended left, and keeps this one''s' {
         $temp = [System.IO.Path]::GetTempPath()
         $stale = Join-Path $temp 'shared-deploy-2147483647'
+        # Past a process ID's range, so left behind; and past ten digits, so not this module's.
+        $outOfRange = Join-Path $temp 'shared-deploy-9999999999'
+        $tooLong = Join-Path $temp 'shared-deploy-99999999999'
         $mine = Join-Path $temp "shared-deploy-$PID"
         $other = Join-Path $temp 'shared-deploy-notes'
-        foreach ($folder in $stale, $mine, $other) { $null = New-Item -ItemType Directory -Path (Join-Path $folder 'x') -Force }
+        foreach ($folder in $stale, $outOfRange, $tooLong, $mine, $other) { $null = New-Item -ItemType Directory -Path (Join-Path $folder 'x') -Force }
         try {
             Invoke-InModule { Remove-TemplateFolder -StaleOnly -Confirm:$false }
             Test-Path -LiteralPath $stale | Should -BeFalse
+            Test-Path -LiteralPath $outOfRange | Should -BeFalse
+            Test-Path -LiteralPath $tooLong | Should -BeTrue
             Test-Path -LiteralPath $mine | Should -BeTrue
             Test-Path -LiteralPath $other | Should -BeTrue
         } finally {
-            Remove-Item -LiteralPath $stale, $other -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $stale, $outOfRange, $tooLong, $other -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

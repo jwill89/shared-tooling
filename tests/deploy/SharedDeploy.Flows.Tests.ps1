@@ -408,6 +408,7 @@ Describe 'Switch-RemoteItemSet' {
         @{ Name = 'the root'; Change = @{ Root = '/' }; Message = "Root '/' must be a path*" }
         @{ Name = 'an item below the top'; Change = @{ Item = 'app/Http' }; Message = "Item 'app/Http' must be a plain relative name*" }
         @{ Name = 'the root''s parent as an item'; Change = @{ Item = '..' }; Message = "Item '..' must be a plain relative name*" }
+        @{ Name = 'an item that reads as an option'; Change = @{ Item = '-rf' }; Message = "Item '-rf' must be a plain relative name*" }
         @{ Name = 'a staging folder outside the root'; Change = @{ Staging = '../next' }; Message = "Staging '../next' must be a plain relative name*" }
         @{ Name = 'an absolute backup folder'; Change = @{ Backup = '/tmp/backup' }; Message = "Backup '/tmp/backup' must be a plain relative name*" }
         @{ Name = 'a source outside the upload'; Change = @{ Source = '../x' }; Message = "Source '../x' must be a plain relative name*" }

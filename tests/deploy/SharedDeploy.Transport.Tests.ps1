@@ -60,12 +60,12 @@ BeforeAll {
 }
 
 Describe 'Get-OpenSshOption' {
-    It 'runs every call in batch mode with the key alone, checking the host key strictly, with no forwarding' {
+    It 'runs every call in batch mode with the key alone, checking the host key strictly and never against DNS, one connection a try, with no forwarding' {
         $connection = Get-TestConnection
         $connection.KeyPath = '/home/deploy/.ssh/deploy-key'
         $options = Invoke-InModule { param($Connection) Get-OpenSshOption -Connection $Connection } $connection
         $values = Get-OptionValue -Argument $options
-        foreach ($want in 'BatchMode=yes', 'IdentitiesOnly=yes', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'ConnectTimeout=30',
+        foreach ($want in 'BatchMode=yes', 'IdentitiesOnly=yes', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'VerifyHostKeyDNS=no', 'ConnectionAttempts=1', 'ConnectTimeout=30',
             'ServerAliveInterval=15', 'ServerAliveCountMax=4', 'ForwardAgent=no', 'ForwardX11=no', 'ClearAllForwardings=yes', 'PermitLocalCommand=no') {
             $values | Should -Contain $want
         }

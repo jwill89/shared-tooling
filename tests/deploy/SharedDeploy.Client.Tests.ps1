@@ -292,12 +292,38 @@ exec /bin/sh -c "$last"
             Remove-Item -LiteralPath $mine -Recurse -Force
         }
 
-        It 'refuses a socket folder with a space in its path' {
-            $spaced = Join-Path $TestDrive 'run time'
-            $null = New-Item -ItemType Directory -Path $spaced -Force
-            $env:XDG_RUNTIME_DIR = $spaced
+        It 'leaves a folder named past a process ID''s range to be removed, and one past ten digits alone' {
+            $stale = Join-Path $runtime 'shared-deploy-ssh-9999999999-0123abcd'
+            $other = Join-Path $runtime 'shared-deploy-ssh-99999999999-0123abcd'
+            $null = New-Item -ItemType Directory -Path $stale, $other -Force
+            Invoke-InModule { param($Ssh, $Base) Remove-StaleSshFolder -Ssh $Ssh -Base $Base -Confirm:$false } (Join-Path $bin 'ssh'), $runtime
+            Test-Path -LiteralPath $stale | Should -BeFalse
+            Test-Path -LiteralPath $other | Should -BeTrue
+            Remove-Item -LiteralPath $other -Recurse -Force
+        }
+
+        It 'passes over a runtime folder <Name>, for the temp folder' -ForEach @(
+            @{ Name = 'with a space in its path'; Kind = 'space' }
+            @{ Name = 'whose socket path is too long once ssh adds its 17 bytes'; Kind = 'long' }
+            @{ Name = 'that others can write, with no sticky bit'; Kind = 'open' }
+        ) {
+            $unusable = switch ($Kind) {
+                'space' { Join-Path $TestDrive 'run time' }
+                'open' { Join-Path $TestDrive 'open' }
+                'long' {
+                    # The connection's folder 88 characters long: a socket's path takes it with
+                    # /master after it, but not ssh's temporary name beside that.
+                    $name = 'shared-deploy-ssh-{0}-01234567' -f $PID
+                    Join-Path $TestDrive ('d' * (86 - $TestDrive.Length - $name.Length))
+                }
+            }
+            $null = New-Item -ItemType Directory -Path $unusable -Force
+            if ($Kind -eq 'open') { [System.IO.File]::SetUnixFileMode($unusable, [System.IO.UnixFileMode]511) }
+            $env:XDG_RUNTIME_DIR = $unusable
             try {
-                { Invoke-InModule { param($Connection) Get-SshFolder -Connection $Connection } (Get-ClientConnection) } | Should -Throw '*must be under 90 characters, with no spaces*'
+                $folder = Invoke-InModule { param($Connection) Get-SshFolder -Connection $Connection } (Get-ClientConnection)
+                $folder | Should -BeLike (Join-Path ([System.IO.Path]::GetTempPath()) 'shared-deploy-ssh-*')
+                Remove-Item -LiteralPath $folder -Recurse -Force
             } finally {
                 $env:XDG_RUNTIME_DIR = $runtime
             }

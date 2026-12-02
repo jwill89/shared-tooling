@@ -5,6 +5,7 @@
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../../deploy/pwsh/SharedDeploy.psd1') -Force
     Import-Module (Join-Path $PSScriptRoot 'LinuxHost.psm1') -Function Get-TestConnection -Force
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Function Save-Environment, Restore-Environment, Write-EnvironmentVariable -Force
     Mock -ModuleName SharedDeploy Write-Host { }
 
     # A throwaway host's keys, with their fingerprints as ssh-keygen -l printed them.
@@ -19,16 +20,13 @@ BeforeAll {
     'DEPLOY_SITE_URL', 'DEPLOY_APP_PORT', 'DEPLOY_TRANSPORT', 'DEPLOY_HOST_KEY'
     function Save-DeployEnvironment {
         # Keeps each DEPLOY_ variable the tests touch and clears it.
-        $script:SavedEnvironment = @{}
+        $script:SavedEnvironment = Save-Environment -Name $script:DeployVariable
         foreach ($name in $script:DeployVariable) {
-            $script:SavedEnvironment[$name] = [System.Environment]::GetEnvironmentVariable($name)
-            [System.Environment]::SetEnvironmentVariable($name, $null)
+            Write-EnvironmentVariable -Name $name -Value $null
         }
     }
     function Restore-DeployEnvironment {
-        foreach ($name in $script:SavedEnvironment.Keys) {
-            [System.Environment]::SetEnvironmentVariable($name, $script:SavedEnvironment[$name])
-        }
+        Restore-Environment -Saved $script:SavedEnvironment
     }
     function Clear-DefaultConnection {
         & (Get-Module SharedDeploy) { $script:DefaultConnection = $null }

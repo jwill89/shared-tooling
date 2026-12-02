@@ -13,7 +13,7 @@ Folders are named `<purpose>/<target>`. A project uses only the folders for the 
 | `lint/dotnet` | `analyzers.props` and `.globalconfig`: the .NET analyzers and the C# code style, checked in the build | Every C# project |
 | `lint/pwsh` | `PSScriptAnalyzerSettings.psd1`, and `Invoke-ScriptLint.ps1`, which runs it on every tracked script for `task` and CI alike | Every repo with scripts |
 | `lint/markdown` | `markdownlint.jsonc` | Every repo |
-| [`deploy/pwsh`](deploy/pwsh/README.md) | `SharedDeploy`, the PowerShell module the deploy scripts share: every deploy as one archive and two SSH connections | Every deploy script |
+| [`deploy/pwsh`](deploy/pwsh/README.md) | `SharedDeploy`, the PowerShell module the deploy scripts share: every deploy as one archive over one held SSH connection, through plink on Windows and OpenSSH elsewhere | Every deploy script |
 | `test/web` | `vitest.js`: the Vitest settings, on jsdom in UTC, with a coverage floor, workers for a CI job's share of the CPUs (`CI_CPUS`) and `expect.poll` waiting `waitTimeout`; `wait.js`: `soon()`, which waits `waitTimeout` (5 s) where `vi.waitFor` waits 1 s; `typecheck-specs.mjs`, which checks the specs' `tsconfig.vitest.json` and type-checks them, for `web.yml` and `task shared:web:specs` alike, or with `--fix` writes the file or adds the base to it | Every Vue or React front end |
 | `test/a11y` | `@jwill89/test-a11y`: axe checks for Playwright at WCAG 2.2 AA | Every site with a UI |
 | `test/e2e` | `playwright.js`: the Playwright settings, run in CI by `e2e.yml` | Every site with a UI: each rollout adds a basic suite |
@@ -90,7 +90,7 @@ And per stack (each folder's README has the detail):
 - **PHP:** `includes: [../shared/lint/php/phpstan.neon]` in `phpstan.neon`; `...require` the php-cs-fixer rules; `->withSets([.../rector-set.php])` in `rector.php`.
 - **Python:** `[tool.ruff] extend = "shared/lint/python/ruff.toml"` in `pyproject.toml`, with the project's own rules after it ([code-style.md](standards/code-style.md#python)); `[tool.mypy]` naming the packages, tests included; `[tool.coverage.run] source` and `[tool.coverage.report] fail_under`. The exact Python goes in `.python-version`, and `requirements.txt` and `requirements-dev.txt` are compiled from `.in` files with `uv pip compile --universal --python-version <minor> --generate-hashes` (`standards/packages.md`). `task shared:python:setup` makes `.venv`, and the project's `lint`, `test` and `check` call `shared:python:lint` and `shared:python:test`; CI calls `python.yml`, and `dependabot.yml` takes the `uv` block. Python scripts in a project that isn't a Python project take only the Dependabot block (`uv`, or `pip` for a plain pinned file) and OSV's scan of their requirements: no ruff, mypy or pytest (`standards/packages.md`).
 - **C#:** `<Import Project="$(MSBuildThisFileDirectory)..\shared\lint\dotnet\analyzers.props" />` in the plugins' `Directory.Build.props`.
-- **PowerShell:** `task shared:lint:scripts`, which runs PSScriptAnalyzer with `shared/lint/pwsh/PSScriptAnalyzerSettings.psd1` over every tracked script; deploy scripts `Import-Module` `shared/deploy/pwsh/SharedDeploy.psd1`.
+- **PowerShell:** `task shared:lint:scripts`, which runs PSScriptAnalyzer with `shared/lint/pwsh/PSScriptAnalyzerSettings.psd1` over every tracked script, and `task shared:test:pwsh FLOOR=<floor>` for the Pester suites in `tests/`, with the floor its `pwsh.yml` call's `coverage-floor` holds; deploy scripts `Import-Module` `shared/deploy/pwsh/SharedDeploy.psd1`.
 - **Markdown:** `.markdownlint-cli2.jsonc` with `"config": { "extends": "shared/lint/markdown/markdownlint.jsonc" }` and `shared/**` in its ignores, plus `<dir>/test-results/**` where an end-to-end suite runs, since a failed run leaves Playwright's notes there as Markdown.
 - **Repo files:** put the project marker at the end of `.editorconfig` and `.gitattributes`, move the project's own lines below it, then `pwsh shared/repo/Sync-RepoFiles.ps1`.
 - **CI:** call the workflows by name, pinned to the exact release the submodule holds, plus the project's own jobs. `changes` comes first and names the repo's areas, each job runs when its area changed, and `report` comes last:
@@ -181,7 +181,7 @@ task release -- 1.2.0
 git push origin main v1.2.0
 ```
 
-The release task sets the version in `VERSION`, in `lint/web`'s and `test/a11y`'s `package.json` (so a project's npm always takes the new copy) and in the deploy module's manifest, turns Unreleased into the release's section, writes its compare link, commits, and tags. It pushes nothing.
+The release task sets the version in `VERSION`, in `lint/web`'s and `test/a11y`'s `package.json` and lockfile (so a project's npm always takes the new copy) and in the deploy module's manifest, turns Unreleased into the release's section, writes its compare link, commits, and tags. It pushes nothing.
 
 ### Taking a release in a project
 

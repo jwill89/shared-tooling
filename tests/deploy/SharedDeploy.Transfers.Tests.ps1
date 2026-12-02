@@ -127,6 +127,8 @@ Describe 'Compress-DeployArchive' {
         @{ Name = 'a path out of the archive'; Key = '../escape'; Message = "Archive path '../escape' must be a plain relative name*" }
         @{ Name = 'an absolute path'; Key = '/etc/passwd'; Message = "Archive path '/etc/passwd' must be a plain relative name*" }
         @{ Name = 'a name with a space'; Key = 'my site'; Message = "Archive path 'my site' must be a plain relative name*" }
+        @{ Name = 'a name tar would read as an option'; Key = '--remove-files'; Message = "Archive path '--remove-files' must be a plain relative name*" }
+        @{ Name = 'a part starting with -'; Key = 'site/-x'; Message = "Archive path 'site/-x' must be a plain relative name*" }
     ) {
         $content = [ordered]@{}
         if ($Key) { $content[$Key] = Join-Path $src 'config.php' }

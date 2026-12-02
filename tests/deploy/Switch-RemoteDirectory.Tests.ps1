@@ -92,6 +92,13 @@ Describe 'Switch-RemoteDirectory' -Tag RemoteShell {
         Get-State | Should -Be $restored
     }
 
+    It 'puts the folder back and fails when -AfterSwap ends the step with exit 0' {
+        $r = Invoke-LinuxHost (Get-Swap (Initialize-Site) @{ AfterSwap = "$after; exit 0" })
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'putting the previous folder back'
+        Get-State | Should -Be $restored
+    }
+
     It 'carries on from the staged folder when cut off after staging it' {
         $s = Get-Swap (Initialize-Site)
         $cut = 'if [ -n "$owner" ]; then chown -R'

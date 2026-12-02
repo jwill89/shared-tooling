@@ -14,6 +14,7 @@
 # none of this machine's settings.
 
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Function Save-Environment, Restore-Environment -Force
     $source = Join-Path $PSScriptRoot '../..'
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('new-release-test-{0}' -f [guid]::NewGuid())
     $repo = Join-Path $scratch 'shared-tooling'
@@ -66,11 +67,7 @@ BeforeAll {
         [pscustomobject]@{ Output = ($lines -join "`n") -replace '\x1b\[[0-9;]*m', ''; Thrown = $thrown }
     }
 
-    $names = 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'
-    $saved = @{}
-    foreach ($name in $names) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-    }
+    $saved = Save-Environment -Name 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'
 
     $null = New-Item -ItemType Directory -Path $repo, $hooks
     $env:GIT_CONFIG_GLOBAL = Join-Path $scratch 'gitconfig'
@@ -105,9 +102,7 @@ BeforeAll {
 }
 
 AfterAll {
-    foreach ($name in $names) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name])
-    }
+    Restore-Environment -Saved $saved
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 

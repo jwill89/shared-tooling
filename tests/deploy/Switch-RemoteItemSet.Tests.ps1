@@ -113,6 +113,12 @@ Describe 'Switch-RemoteItemSet' -Tag RemoteShell {
         Get-State | Should -Be 'app=old config=old routes=- storage=keep backup= stage=- progress=- new=routes, log=afterswap,onrestore,'
     }
 
+    It 'puts the items back and fails when -AfterSwap ends the step with exit 0' {
+        $r = Invoke-LinuxHost (Switch-RemoteItemSet @common -AfterSwap ($after + '; exit 0') -AsScript)
+        $r.ExitCode | Should -Be 1
+        Get-State | Should -Be 'app=old config=old routes=- storage=keep backup= stage=- progress=- new=routes, log=afterswap,onrestore,'
+    }
+
     It 'finishes a rollback cut off part way, and fails as that attempt did' {
         $s = Switch-RemoteItemSet @common -AfterSwap ($after + '; exit 7') -AsScript
         $line = '      mv "$backup/$p" "$p"'

@@ -1,12 +1,13 @@
 #Requires -Version 7.4
 # test/go/Invoke-GoCoverage.ps1, run in this process with the real Go on a scratch module whose
 # path holds a space and a letter outside ASCII: one package whose test runs one of its two
-# functions, a quarter of its statements. Where Go isn't on PATH (WSL Ubuntu here) the suite is
-# skipped and CI, whose ubuntu-24.04 has Go, runs it. The race detector, which needs cgo and a
-# C compiler, isn't run here.
+# functions, a quarter of its statements. Where Go isn't on PATH the suite is skipped and CI,
+# whose ubuntu-24.04 has Go, runs it. The race detector's case runs a test with a data race,
+# and is skipped where Go has no C compiler for cgo, which the detector needs.
 
 BeforeDiscovery {
     $noGo = -not (Get-Command go -CommandType Application -ErrorAction SilentlyContinue)
+    $noRace = $noGo -or ((go env CGO_ENABLED) -ne '1')
 }
 
 BeforeAll {
@@ -18,9 +19,11 @@ BeforeAll {
     $env:GOWORK = 'off'
     Write-EnvironmentVariable -Name GOFLAGS -Value $null
 
-    # A module of its own for each case, its tests passing unless -Failing.
+    # A module of its own for each case, its tests passing unless -Failing; with -Racy, one
+    # more test writes a variable from two goroutines, which passes unless the race detector
+    # runs.
     function Initialize-Module {
-        param([switch] $Failing)
+        param([switch] $Failing, [switch] $Racy)
         $folder = Join-Path $scratch ([guid]::NewGuid().ToString('N').Substring(0, 8))
         $files = [ordered]@{
             'go.mod'       = "module example.com/cov`n`ngo 1.21`n"
@@ -29,6 +32,9 @@ BeforeAll {
         }
         if ($Failing) {
             $files['fail_test.go'] = "package cov`n`nimport `"testing`"`n`nfunc TestFails(t *testing.T) {`n`tt.Fatal(`"made to fail`")`n}`n"
+        }
+        if ($Racy) {
+            $files['race_test.go'] = "package cov`n`nimport `"testing`"`n`nfunc TestRace(t *testing.T) {`n`tn := 0`n`tdone := make(chan bool)`n`tgo func() {`n`t`tn++`n`t`tdone <- true`n`t}()`n`tn++`n`t<-done`n`tif n == 0 {`n`t`tt.Fatal(`"no writes`")`n`t}`n}`n"
         }
         Add-ScratchFile -Repo $folder -File $files
         $folder
@@ -99,6 +105,16 @@ Describe 'Invoke-GoCoverage.ps1' -Skip:$noGo {
         $run.Output | Should -BeLikeExactly '*made to fail*'
         $run.Lines[-1] | Should -Be 'The tests failed.'
         Get-Profile | Should -Be $before
+    }
+
+    It 'runs the tests under the race detector with -Race, and without it otherwise' -Skip:$noRace {
+        $module = Initialize-Module -Racy
+        $plain = Invoke-Coverage -Parameters @{ Path = $module; Floor = 0 }
+        $plain.Code | Should -Be 0 -Because $plain.Output
+        $raced = Invoke-Coverage -Parameters @{ Path = $module; Floor = 0; Race = $true }
+        $raced.Code | Should -Be 1
+        $raced.Output | Should -BeLikeExactly '*DATA RACE*'
+        $raced.Lines[-1] | Should -Be 'The tests failed.'
     }
 
     It 'runs in the current folder when no path is given' {
