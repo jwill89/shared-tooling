@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-01
+
 ### Changed
 
 - `Install-ServiceBinary` and `Restore-ServiceBinary` refuse, before anything is sent, a `-Binary` or `-Database` that isn't an absolute path to a file (relative, ending in `/`, or with an empty, `.` or `..` part), a `-SnapshotPrefix` that isn't absolute, and a `-SnapshotSuffix` holding anything but letters, digits and `. _ @ -`.
@@ -725,7 +727,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/jwill89/shared-tooling/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/jwill89/shared-tooling/compare/v2.19.7...v3.0.0
 [2.19.7]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...v2.19.7
 [2.19.6]: https://github.com/jwill89/shared-tooling/compare/v2.19.5...v2.19.6
