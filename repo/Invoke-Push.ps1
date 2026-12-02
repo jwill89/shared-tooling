@@ -179,9 +179,10 @@ try {
     if (Get-GitOutput -Argument 'status', '--porcelain') {
         Exit-Push 'The tree has uncommitted changes. task push pushes commits: commit or stash them first.'
     }
-    $upstream = git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
+    # Branch names read as UTF-8, so one with a letter outside ASCII prints as it is.
+    $upstream = Invoke-Utf8Output { git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null }
     if ($LASTEXITCODE -ne 0 -or -not $upstream) {
-        Exit-Push "$(git branch --show-current) tracks no remote branch. Push it once with git push -u."
+        Exit-Push "$(Invoke-Utf8Output { git branch --show-current }) tracks no remote branch. Push it once with git push -u."
     }
     git fetch --quiet
     if ($LASTEXITCODE -ne 0) { Exit-Push "git fetch failed, so whether $upstream has moved is unknown." }

@@ -120,6 +120,7 @@ The changes a project would notice in shared-tooling, by release. A project take
 - A WSL that doesn't list its distros, or a scaler container left from an earlier run, can no longer hold the runners' start, status or stop forever.
 - The runners' scaler starts a waiting job as soon as a place frees, even between two of its polls; no longer counts a quick job as a failed runner; no longer starts a second runner for a job whose runner exited before GitHub said the job completed; and retires an idle runner an earlier scaler left.
 - `Install-CiRunner` runs the distro's setup script from a file with no input, so nothing in it can read the rest of the script.
+- `task shared:push` names a branch with a letter outside ASCII as it is, in "tracks no remote branch" and in the remote branch it pushes to, where a console that isn't UTF-8 garbled it.
 
 ### Security
 

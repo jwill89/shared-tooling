@@ -46,6 +46,8 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 - **A package version that doesn't move.** npm refreshes a project's copy of `lint/web` or `test/a11y` only when its `version` changes, so the release task sets both to the release's number; nothing else edits them.
 - **A binary in the repo.** `*.exe` and build output are ignored, since a Windows build once shipped inside `lint/go`; the sync tool runs with `go run`.
 - **Pester's `-ForEach` data.** A case table is built at discovery, before `BeforeAll` runs, so a variable `BeforeAll` sets is empty in it: the data holds a placeholder (`{root}`) that the `It` block fills in.
+- **Putting back a variable that wasn't set.** PowerShell hands .NET an empty string for `$null`, so `[Environment]::SetEnvironmentVariable($name, $null)` leaves the variable set and empty, and git then stops on an empty `GIT_DIR` with "The empty string is not a valid path". A suite saves and puts back variables with `tests/Scratch.psm1`'s `Save-Environment` and `Restore-Environment`, which remove one that wasn't set.
+- **A closure in a suite.** A script block made with `GetNewClosure()` runs in a module of its own, so it sees only the variables of the scope that made it: a stand-in's handler that reads the suite's `$fake` or calls its helpers is a plain script block, which finds them when the script under test calls it.
 - **systemd's start limit.** Failed restarts can use it up, and systemd then refuses the rollback's restart and leaves the service down, so every restart in a rollback runs `systemctl reset-failed` first.
 - **A packaged app's AppData.** *(Windows)* A process started from a packaged Windows app (a terminal inside one, an agent's shell) writes to its own copy of AppData, which a scheduled task never sees, so `runner/` keeps its state in `%USERPROFILE%\.ci-runner`.
 - **A pipe from PowerShell into `wsl.exe`.** *(Windows)* Each line arrives with a CR after it, so whatever reads it in the distro drops CRs first, as `runner/CiRunner.psm1` does with `tr -d "\r"` before each script or file it pipes in.
@@ -98,6 +100,7 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 ### Testing a change
 
 - A script under `repo/` or `test/web/` runs on a scratch copy, never on a real project: a throwaway git repo with a made-up origin and tags for `Update-ChangelogLinks.ps1`, a scratch front end with its own `npm install` for `test/web/typecheck-specs.mjs`, a scratch folder for `Sync-RepoFiles.ps1`.
+- A script's suite (`tests/<its folder>/<Name>.Tests.ps1`) runs it in Pester's own process, in a scratch folder from `tests/Scratch.psm1` (`Get-ScratchFolder`, `Initialize-ScratchRepo`, with git kept from this machine's settings by `Enter-ScratchGit`), and fakes only what leaves the machine, or would act on it outside the scratch folder (the "CI runners" task): a stand-in function the suite defines (gh, npm's registry, OSV-Scanner, `Get-ScheduledTask`) or a `Mock`.
 - Changed remote shell is replayed by the `RemoteShell` suites, which `task test` runs as root in WSL Ubuntu and `ci.yml`'s deploy job on GitHub's `ubuntu-24.04`.
 - Then one full `task check`, logged to a file, and the failures read from it.
 
@@ -118,4 +121,4 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 
 ## Not yet meeting the standards
 
-- Since 2026-11-14: these scripts have no Pester suite yet (testing.md, Every stack): in `ci/`, `CiReport.psm1`, `Complete-CiReport.ps1`, `Get-ChangedArea.ps1`, `Get-CiReport.ps1`, `Invoke-CiCheck.ps1`, `Invoke-NpmInstallScript.ps1` and `Merge-CiReport.ps1`; in `repo/`, `Invoke-DependencyCheck.ps1`, `Invoke-Push.ps1`, `Invoke-VulnerabilityScan.ps1`, `Sync-DependabotAlerts.ps1`, `Sync-RepoFiles.ps1` and `Update-ChangelogLinks.ps1`, and `OsvScannerConfig.psm1`, `Utf8Output.psm1` and `Version.psm1`, which other suites run but none tests on its own; and `runner/Invoke-CiRunner.ps1`, `lint/pwsh/Invoke-ScriptLint.ps1` and `test/go`'s two scripts.
+None.

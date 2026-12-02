@@ -13,7 +13,7 @@ vars:
   RUFF_VERSION: 0.17.5
   MYPY_VERSION: 2.4.0
   # The Pester suites' coverage floor, as ci.yml's tests job holds it.
-  PESTER_FLOOR: '43'
+  PESTER_FLOOR: '80'
 
 tasks:
   default:

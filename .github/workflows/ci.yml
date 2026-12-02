@@ -231,7 +231,7 @@ jobs:
       CI_TOOLS: ${{ github.workspace }}/ci
       # As repo/Taskfile.yml's PESTER_VERSION and the Taskfile's PESTER_FLOOR.
       PESTER_VERSION: 5.9.1
-      PESTER_FLOOR: 43
+      PESTER_FLOOR: 80
     steps:
       - uses: actions/checkout@v7
         with:

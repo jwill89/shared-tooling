@@ -1,0 +1,110 @@
+{
+  "total_count": 9,
+  "jobs": [
+    {
+      "id": 101,
+      "run_id": 42,
+      "name": "changes",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/101",
+      "runner_name": "GitHub Actions 1",
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        { "name": "Which areas changed", "status": "completed", "conclusion": "success", "number": 2 }
+      ]
+    },
+    {
+      "id": 102,
+      "run_id": 42,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/102",
+      "runner_name": "runner-a",
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        { "name": "ESLint", "status": "completed", "conclusion": "failure", "number": 2 },
+        { "name": "Upload the CI report", "status": "completed", "conclusion": "failure", "number": 3 }
+      ]
+    },
+    {
+      "id": 103,
+      "run_id": 42,
+      "name": "ci / web (ubuntu-24.04)",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/103",
+      "runner_name": "runner-b",
+      "steps": [
+        { "name": "Vitest", "status": "completed", "conclusion": "failure", "number": 1 }
+      ]
+    },
+    {
+      "id": 104,
+      "run_id": 42,
+      "name": "docs",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/104",
+      "runner_name": "runner-c",
+      "steps": [
+        { "name": "Markdown", "status": "completed", "conclusion": "failure", "number": 1 }
+      ]
+    },
+    {
+      "id": 105,
+      "run_id": 42,
+      "name": "deploy",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/105",
+      "runner_name": "runner-d",
+      "steps": []
+    },
+    {
+      "id": 106,
+      "run_id": 42,
+      "name": "e2e",
+      "status": "completed",
+      "conclusion": "skipped",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/106",
+      "runner_name": null,
+      "steps": []
+    },
+    {
+      "id": 107,
+      "run_id": 42,
+      "name": "report",
+      "status": "in_progress",
+      "conclusion": null,
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/107",
+      "runner_name": "GitHub Actions 2",
+      "steps": []
+    },
+    {
+      "id": 108,
+      "run_id": 42,
+      "name": "build",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/108",
+      "runner_name": "runner-e",
+      "steps": [
+        { "name": "Checkout", "status": "completed", "conclusion": "failure", "number": 1 }
+      ]
+    },
+    {
+      "id": 109,
+      "run_id": 42,
+      "name": "tests",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/owner/app/actions/runs/42/job/109",
+      "runner_name": "runner-f",
+      "steps": [
+        { "name": "Install", "status": "completed", "conclusion": "failure", "number": 1 }
+      ]
+    }
+  ]
+}
