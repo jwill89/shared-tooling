@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-01
+
 A major. A front end drops `@vue/eslint-config-prettier`, `eslint-plugin-prettier` and any `eslint-disable` that names `prettier/prettier`, turns off all three palette rules in its token file, and passes over GHSA-c859-jr93-m5j4 in its `osv-scanner.toml`; a smoke check that relied on following a redirect names the address that answers; and a backup folder already on the host must be its owner's alone (mode 0700).
 
 After the update, `task check` can raise findings from the stricter ESLint, Stylelint and golangci configs, from `TZ=UTC` in the specs, `noUncheckedIndexedAccess` on the Node-side files, `dotnet.yml`'s warnings as errors and the Pester suites `pwsh.yml` now runs; the first deploy shows whether the host has `flock` and a wheel for every Python requirement.
@@ -698,7 +700,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v2.19.7...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/jwill89/shared-tooling/compare/v2.19.7...v3.0.0
 [2.19.7]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...v2.19.7
 [2.19.6]: https://github.com/jwill89/shared-tooling/compare/v2.19.5...v2.19.6
 [2.19.5]: https://github.com/jwill89/shared-tooling/compare/v2.19.4...v2.19.5
