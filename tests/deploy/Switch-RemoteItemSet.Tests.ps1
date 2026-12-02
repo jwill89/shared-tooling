@@ -156,12 +156,26 @@ Describe 'Switch-RemoteItemSet' -Tag RemoteShell {
         Get-State | Should -Be 'app=new config=new routes=new storage=keep backup=- stage=- progress=done new=- log=afterswap,'
     }
 
-    It 'passes over another deploy''s record' {
+    It 'passes over another deploy''s progress that finished' {
         $key = & (Get-Module SharedDeploy) { param($Root) Get-ItemSetKey -Root $Root -Backup '.deploy-backup' } $www
-        $null = Invoke-LinuxHost "mkdir -p `"`$HOME/.shared-deploy/items-$key`" && echo 'other-token undoing' > `"`$HOME/.shared-deploy/items-$key/progress`""
+        $null = Invoke-LinuxHost "mkdir -p `"`$HOME/.shared-deploy/items-$key`" && echo 'other-token done' > `"`$HOME/.shared-deploy/items-$key/progress`""
         $r = Invoke-LinuxHost (Switch-RemoteItemSet @common -AfterSwap $after -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-State | Should -Be $swapped
+    }
+
+    It 'puts back what a deploy cut off after its swap changed before a new deploy swaps, so Restore-RemoteItemSet goes back to the items before both' {
+        $s = Switch-RemoteItemSet @common -AfterSwap ($after + '; ' + (Get-KillOnceLine -Name 'cut-afterswap')) -AsScript
+        (Invoke-LinuxHost $s).ExitCode | Should -Be 137
+        # A new deploy, with its own upload.
+        $null = Invoke-LinuxHost "cp '$root/archive.tgz' `"`$HOME/its.tgz`""
+        $r = Invoke-LinuxHost (Switch-RemoteItemSet @common -AfterSwap $after -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Be ($swapped -replace 'log=afterswap,', 'log=afterswap,onrestore,afterswap,')
+        $r.Output | Should -Match 'was cut off after its swap and never finished'
+        $r = Invoke-LinuxHost (Restore-RemoteItemSet -Root $www -Item 'app', 'config.php', 'routes' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Match '^app=old config=old routes=- storage=keep '
     }
 }
 

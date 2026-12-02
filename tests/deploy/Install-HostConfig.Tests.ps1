@@ -126,7 +126,7 @@ echo "cron=$c worker=$(u sdt-hc-worker.service) tick=$(u sdt-hc-tick.timer) reco
     $workerOnly = $config.Clone()
     $workerOnly.Unit = 'deploy/sdt-hc-worker.service'
     $allRev2 = [ordered]@{ 'sdt-hc-worker.service' = 'rev2'; 'sdt-hc-tick.timer' = 'rev2'; 'sdt-hc-tick.service' = 'rev2' }
-    $installed = 'cron=rev2 worker=rev2/enabled/active tick=rev2/enabled/active record=file changed sdt-hc,file changed sdt-hc-worker.service,file new sdt-hc-tick.timer,file new sdt-hc-tick.service,'
+    $installed = 'cron=rev2 worker=rev2/enabled/active tick=rev2/enabled/active record=file changed sdt-hc,file changed sdt-hc-worker.service,file new sdt-hc-tick.timer,file new sdt-hc-tick.service,done,'
     $previous = 'cron=rev1 worker=rev1/enabled/active tick=-/-/- record=-'
     $workerPid = 'systemctl show -p MainPID --value sdt-hc-worker.service'
     $look = 'echo "$(stat -c %y "$cronfile") $(stat -c %y "$units/sdt-hc-worker.service") $(systemctl show -p ActiveEnterTimestampMonotonic --value sdt-hc-tick.timer)"'
@@ -144,7 +144,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'Active: sdt-hc-worker'
-        Get-State | Should -Be 'cron=rev2 worker=rev2/enabled/active tick=rev2/enabled/active record=file new sdt-hc,file new sdt-hc-worker.service,file new sdt-hc-tick.timer,file new sdt-hc-tick.service,'
+        Get-State | Should -Be 'cron=rev2 worker=rev2/enabled/active tick=rev2/enabled/active record=file new sdt-hc,file new sdt-hc-worker.service,file new sdt-hc-tick.timer,file new sdt-hc-tick.service,done,'
         Get-HostValue 'cron rev2 | cmp - "$cronfile" && stat -c "%U:%G %a" "$cronfile" "$units/sdt-hc-worker.service"' | Should -Be "root:root 644`nroot:root 644"
     }
 
@@ -164,7 +164,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         @($r.Lines -match '^Installed ') | Should -BeNullOrEmpty
-        Get-State | Should -Be 'cron=rev1 worker=rev1/enabled/active tick=rev1/enabled/active record='
+        Get-State | Should -Be 'cron=rev1 worker=rev1/enabled/active tick=rev1/enabled/active record=done,'
         Get-HostValue $look | Should -Be $before
         Get-HostValue $workerPid | Should -Not -Be $pid0 -Because 'the worker restarts on the code now in place'
     }
@@ -175,7 +175,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $up = Initialize-Upload -Cron 'rev1' -Unit ([ordered]@{ 'sdt-hc-worker.service' = 'rev2'; 'sdt-hc-tick.timer' = 'rev2'; 'sdt-hc-tick.service' = 'rev1' })
         $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        Get-State | Should -Be 'cron=rev1 worker=rev2/enabled/active tick=rev2/enabled/active record=file changed sdt-hc-worker.service,file changed sdt-hc-tick.timer,'
+        Get-State | Should -Be 'cron=rev1 worker=rev2/enabled/active tick=rev2/enabled/active record=file changed sdt-hc-worker.service,file changed sdt-hc-tick.timer,done,'
         (Get-HostValue $look -split ' ')[-1] | Should -Not -Be ($before -split ' ')[-1]
     }
 
@@ -221,7 +221,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-HostConfig @up @workerOnly -HealthUrl 'http://{SDT_ADDR}/' -EnvFile "$root/app.env" -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match "sdt-hc-worker answered http://127.0.0.1:$port/"
-        Get-State | Should -Be 'cron=rev2 worker=web/enabled/active tick=-/-/- record=file changed sdt-hc,file changed sdt-hc-worker.service,'
+        Get-State | Should -Be 'cron=rev2 worker=web/enabled/active tick=-/-/- record=file changed sdt-hc,file changed sdt-hc-worker.service,done,'
     }
 
     It 'puts everything back when -HealthUrl does not answer in time' {
@@ -252,7 +252,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $up = Initialize-Upload -Unit $allRev2
         $s = Install-HostConfig @up @config -AsScript
         (Invoke-LinuxHost $s -KillBefore 'svc_restart $cfg_services').ExitCode | Should -Be 137
-        Get-State | Should -Be $installed
+        Get-State | Should -Be ($installed -replace 'done,$', '')
         $r = Invoke-LinuxHost $s -KillBefore 'svc_restart $cfg_services'
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'Removed /etc/systemd/system/sdt-hc-tick.timer \(new in the deploy\)'
@@ -276,6 +276,34 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         Get-State | Should -Be $previous
     }
 
+    It 'puts back what a deploy cut off part way changed before a new deploy installs, keeping the previous copies Restore-HostConfig needs' {
+        Initialize-Host
+        $up = Initialize-Upload -Unit $allRev2
+        (Invoke-LinuxHost (Install-HostConfig @up @config -AsScript) -KillBefore 'svc_restart $cfg_services').ExitCode | Should -Be 137
+        $up = Initialize-Upload -Unit $allRev2
+        $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'An earlier deploy was cut off part way and never finished'
+        Get-State | Should -Be $installed
+        $r = Invoke-LinuxHost (Restore-HostConfig -Name 'sdt-hc' -Service 'sdt-hc-worker' -SettleSeconds 1 -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Be $previous
+    }
+
+    It 'stops a worker that was not running before the deploy when a retry after the step finished fails' {
+        Initialize-Host -Stopped
+        $up = Initialize-Upload -Unit ([ordered]@{ 'sdt-hc-worker.service' = 'rev2' })
+        $s = Install-HostConfig @up @workerOnly -AsScript
+        $at = 'printf ''%s'' "$token" > "$base/$key.step0"'
+        (Invoke-LinuxHost $s -KillBefore $at).ExitCode | Should -Be 137
+        Get-State | Should -BeLike 'cron=rev2 worker=rev2/enabled/active tick=-/-/- record=file changed sdt-hc,file changed sdt-hc-worker.service,*'
+        # The retry meets a worker that no longer starts.
+        $null = Get-HostValue 'unit sdt-hc-worker.service bad > "$(ls -d "$HOME"/.shared-deploy/*.bundle)/deploy/sdt-hc-worker.service"'
+        $r = Invoke-LinuxHost $s -KillBefore $at
+        $r.ExitCode | Should -Be 1
+        Get-State | Should -Match '^cron=rev1 worker=rev1/enabled/(inactive|failed) tick=-/-/- record=-$'
+    }
+
     It 'installs again on a retry cut off after the step finished, ending where the first attempt did' {
         Initialize-Host
         $up = Initialize-Upload -Unit $allRev2
@@ -294,7 +322,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-HostConfig @up @config -NoBackup -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-State | Should -Be ($installed -replace 'record=.*', 'record=-')
-        Get-HostValue 'ls -A /var/lib/shared-deploy/sdt-hc | tr "\n" ,' | Should -BeNullOrEmpty
+        Get-HostValue 'ls -A /var/lib/shared-deploy/sdt-hc | tr "\n" ,' | Should -Be 'active,lock,'
     }
 
     It 'runs as a swap''s -AfterSwap, whose failure puts the files back and then the code, and -OnRestore restarts the worker on it' {
@@ -323,7 +351,7 @@ Describe 'Restore-HostConfig' -Tag RemoteShell {
         $r.Output | Should -Match 'Back up: sdt-hc-worker'
         Get-State | Should -Be $previous
         Get-HostValue $workerPid | Should -Not -Be $pid0
-        Get-HostValue 'ls -A /var/lib/shared-deploy/sdt-hc | tr "\n" ,' | Should -BeNullOrEmpty
+        Get-HostValue 'ls -A /var/lib/shared-deploy/sdt-hc | tr "\n" ,' | Should -Be 'active,lock,'
     }
 
     It 'only restarts the worker when the last deploy changed nothing' {
@@ -348,6 +376,20 @@ Describe 'Restore-HostConfig' -Tag RemoteShell {
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'nothing to put back'
         Get-State | Should -Be 'cron=rev2 worker=rev2/enabled/active tick=-/-/- record=-'
+    }
+
+    It 'waits for a run of the same step that holds the record''s lock' {
+        Initialize-Host
+        $up = Initialize-Upload -Unit $allRev2
+        $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $null = Get-HostValue 'exec 8> "${record%/*}/lock"; flock 8; sleep 3 >/dev/null 2>&1 &'
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-LinuxHost (Restore-HostConfig -Name 'sdt-hc' -Service 'sdt-hc-worker' -SettleSeconds 1 -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'waiting for it to end'
+        $watch.Elapsed.TotalSeconds | Should -BeGreaterThan 2
+        Get-State | Should -Be $previous
     }
 
     It 'fails when a worker does not come back up' {

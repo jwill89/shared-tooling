@@ -156,10 +156,12 @@ Describe 'Resolve-DeployConnection' {
             { Resolve-DeployConnection -VpsHost 'host.example.com' -VpsUser $User -KeyPath $ppk -Transport Plink } | Should -Throw "*VpsUser '$User' is not a user name*"
         }
 
-        It 'refuses the host <Address>, which could read as an option or a second word' -TestCases @(
+        It 'refuses the host <Address>, which could read as an option or a second word, or is no name or address' -TestCases @(
             @{ Address = '-oProxyCommand=id' }
             @{ Address = 'host.example.com;id' }
             @{ Address = 'host example.com' }
+            @{ Address = 'host[1].example.com' }
+            @{ Address = '[host.example.com]' }
         ) {
             { Resolve-DeployConnection -VpsHost $Address -VpsUser 'deploy' -KeyPath $ppk -Transport Plink } | Should -Throw '*is not a host name or address*'
         }
@@ -168,8 +170,23 @@ Describe 'Resolve-DeployConnection' {
             @{ Address = 'host_1.example.com' }
             @{ Address = '203.0.113.5' }
             @{ Address = '[2001:db8::1]' }
+            @{ Address = '2001:db8::1' }
         ) {
             (Resolve-DeployConnection -VpsHost $Address -VpsUser 'deploy' -KeyPath $ppk -Transport Plink).Target | Should -Be "deploy@$Address"
+        }
+
+        It 'hands OpenSSH an IPv6 address without its brackets, which ssh cannot resolve: <Address>' -TestCases @(
+            @{ Address = '[2001:db8::1]' }
+            @{ Address = '2001:db8::1' }
+        ) {
+            $connection = Resolve-DeployConnection -VpsHost $Address -VpsUser 'deploy' -KeyPath $openKey -Transport OpenSSH
+            $connection.Target | Should -Be 'deploy@2001:db8::1'
+            $connection.VpsHost | Should -Be $Address
+        }
+
+        It 'notes which OpenSSH the connection runs' {
+            Mock -ModuleName SharedDeploy Get-OpenSshVersion { [version]'9.6' }
+            (Resolve-DeployConnection -VpsHost 'host.example.com' -VpsUser 'deploy' -KeyPath $openKey -Transport OpenSSH).SshVersion | Should -Be ([version]'9.6')
         }
 
         It 'chooses <Expected> from -Transport <Given> and DEPLOY_TRANSPORT <FromEnvironment>' -TestCases @(

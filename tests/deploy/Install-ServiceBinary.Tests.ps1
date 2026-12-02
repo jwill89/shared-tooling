@@ -156,7 +156,7 @@ echo "snaps=$snaps snap=$snap db=$(stat -c '%U:%G %a' "$db") $(sqlite3 "$db" 'se
     $bothRev2 = [ordered]@{ 'sdt-sb-main.service' = 'rev2'; 'sdt-sb-worker.service' = 'rev2' }
     $withDatabase = @{ Database = $db; SnapshotPrefix = $prefix; SnapshotSuffix = '.sqlite' }
     $migrate = 'sqlite3 "$db" "update t set v=''migrated''"'
-    $updated = 'bin=v2 old=v1 main=rev2/enabled/active worker=rev2/enabled/active record=file changed sdt-sb-main.service,file changed sdt-sb-worker.service,binary changed sdt-sb-main,'
+    $updated = 'bin=v2 old=v1 main=rev2/enabled/active worker=rev2/enabled/active record=file changed sdt-sb-main.service,file changed sdt-sb-worker.service,binary changed sdt-sb-main,done,'
     $previous = 'bin=v1 old=v1 main=rev1/enabled/active worker=rev1/enabled/active record=-'
     $mainPid = 'systemctl show -p MainPID --value sdt-sb-main.service'
 }
@@ -173,7 +173,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-ServiceBinary @up -ServiceName 'sdt-sb-main' -Binary $bin -Unit 'units/sdt-sb-main.service' -SettleSeconds 1 -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'Active: sdt-sb-main'
-        Get-State | Should -Be 'bin=v2 old=- main=rev2/enabled/active worker=-/-/- record=file new sdt-sb-main.service,enabled sdt-sb-main.service,binary new sdt-sb-main,'
+        Get-State | Should -Be 'bin=v2 old=- main=rev2/enabled/active worker=-/-/- record=file new sdt-sb-main.service,enabled sdt-sb-main.service,binary new sdt-sb-main,done,'
     }
 
     It 'replaces the binary and the units of a set with its owner and mode, keeping the previous copies for root alone' {
@@ -182,7 +182,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-ServiceBinary @up @set -Owner 'daemon' -Mode '750' -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-State | Should -Be $updated
-        Get-HostValue 'stat -c "%U:%G %a" "$bin"; stat -c %a "${record%/*}"; ls "${record%/*}" | tr "\n" ,' | Should -Be "daemon:daemon 750`n700`n_etc_systemd_system_sdt-sb-main.service.old,_etc_systemd_system_sdt-sb-worker.service.old,rollback,"
+        Get-HostValue 'stat -c "%U:%G %a" "$bin"; stat -c %a "${record%/*}"; ls "${record%/*}" | tr "\n" ,' | Should -Be "daemon:daemon 750`n700`n_etc_systemd_system_sdt-sb-main.service.old,_etc_systemd_system_sdt-sb-worker.service.old,lock,rollback,"
     }
 
     It 'installs only the units that differ, a CRLF copy of the live one counting as the same, and restarts a timer only when its unit changed' {
@@ -197,7 +197,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-ServiceBinary @up @tick -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         @($r.Lines -match '^Installed ') | Should -Be @('Installed /etc/systemd/system/sdt-sb-tick.timer.')
-        Get-State | Should -Be 'bin=v2 old=v1 main=rev1/enabled/active worker=rev1/enabled/active record=file changed sdt-sb-tick.timer,binary changed sdt-sb-main,'
+        Get-State | Should -Be 'bin=v2 old=v1 main=rev1/enabled/active worker=rev1/enabled/active record=file changed sdt-sb-tick.timer,binary changed sdt-sb-main,done,'
         $first = Get-HostValue $look
         ($first -split ' ')[-1] | Should -Not -Be ($before -split ' ')[-1] -Because 'the changed timer is restarted'
         ($first -split ' ')[0..2] -join ' ' | Should -Be (($before -split ' ')[0..2] -join ' ') -Because 'the unchanged unit is left as it was'
@@ -206,7 +206,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-ServiceBinary @up @tick -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         @($r.Lines -match '^Installed ') | Should -BeNullOrEmpty
-        Get-State | Should -Be 'bin=v2 old=v2 main=rev1/enabled/active worker=rev1/enabled/active record=binary changed sdt-sb-main,'
+        Get-State | Should -Be 'bin=v2 old=v2 main=rev1/enabled/active worker=rev1/enabled/active record=binary changed sdt-sb-main,done,'
         Get-HostValue $look | Should -Be $first -Because 'a deploy whose units match restarts no timer'
     }
 
@@ -281,7 +281,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost $s
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match "sdt-sb-main answered http://127.0.0.1:$port/"
-        Get-State | Should -Be 'bin=web old=v1 main=rev2/enabled/active worker=-/-/- record=file changed sdt-sb-main.service,binary changed sdt-sb-main,'
+        Get-State | Should -Be 'bin=web old=v1 main=rev2/enabled/active worker=-/-/- record=file changed sdt-sb-main.service,binary changed sdt-sb-main,done,'
     }
 
     It 'rolls everything back and runs -OnRollback when -BeforeStart fails' {
@@ -374,7 +374,7 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         $up = Initialize-Upload -Unit $bothRev2
         $s = Install-ServiceBinary @up @set -AsScript
         (Invoke-LinuxHost $s -KillBefore 'sb_installed=1').ExitCode | Should -Be 137
-        Get-State | Should -Be ($updated -replace 'active', 'inactive')
+        Get-State | Should -Be (($updated -replace 'active', 'inactive') -replace 'done,$', '')
         $r = Invoke-LinuxHost $s -KillBefore 'sb_installed=1'
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match ([regex]::Escape("Put back $bin from $bin.old"))
@@ -410,6 +410,31 @@ Describe 'Install-ServiceBinary' -Tag RemoteShell {
         Get-State | Should -Be 'bin=v1 old=v1 main=rev1/enabled/active worker=-/-/- record=-'
     }
 
+    It 'puts back what a deploy cut off part way changed before a new deploy installs, so the binary''s .old copy stays the one before both' {
+        Initialize-Host
+        $up = Initialize-Upload -Unit $bothRev2
+        (Invoke-LinuxHost (Install-ServiceBinary @up @set -AsScript) -KillBefore 'sb_installed=1').ExitCode | Should -Be 137
+        $up = Initialize-Upload -Binary 'v3' -Unit $bothRev2
+        $r = Invoke-LinuxHost (Install-ServiceBinary @up @set -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'An earlier deploy was cut off part way and never finished'
+        Get-State | Should -Be ($updated -replace 'bin=v2', 'bin=v3')
+    }
+
+    It 'keeps the snapshot a deploy cut off part way took, of the database before it, for the new deploy' {
+        Initialize-Host -Database
+        $up = Initialize-Upload -Unit $bothRev2
+        $s = Install-ServiceBinary @up @set @withDatabase -BeforeStart ($migrate + "`n" + (Get-KillOnceLine -Name 'cut-migrated')) -AsScript
+        (Invoke-LinuxHost $s).ExitCode | Should -Be 137
+        Start-Sleep -Seconds 1
+        $up = Initialize-Upload -Binary 'bad' -Unit $bothRev2
+        $r = Invoke-LinuxHost (Install-ServiceBinary @up @set @withDatabase -RestoreDatabaseOnRollback -AsScript)
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Keeping the snapshot an earlier deploy cut off part way took before it installed anything'
+        Get-Snapshot | Should -Be 'snaps=app-pre-19990102-000000.sqlite,app-pre-19990103-000000.sqlite.gz,app-pre-notes.txt,new.sqlite.gz, snap=daemon:daemon 600 before db=daemon:daemon 640 before'
+        Get-State | Should -Be $previous
+    }
+
     It 'installs again on a retry cut off after the step finished, ending on the new binary' {
         Initialize-Host
         $up = Initialize-Upload -Unit $bothRev2
@@ -441,7 +466,7 @@ Describe 'Restore-ServiceBinary' -Tag RemoteShell {
         $up = Initialize-Upload -Unit $bothRev2
         $r = Invoke-LinuxHost (Install-ServiceBinary @up @set -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        Get-State | Should -Be 'bin=v2 old=v1 main=rev2/enabled/active worker=rev2/enabled/active record=file changed sdt-sb-main.service,file new sdt-sb-worker.service,enabled sdt-sb-worker.service,binary changed sdt-sb-main,'
+        Get-State | Should -Be 'bin=v2 old=v1 main=rev2/enabled/active worker=rev2/enabled/active record=file changed sdt-sb-main.service,file new sdt-sb-worker.service,enabled sdt-sb-worker.service,binary changed sdt-sb-main,done,'
         $r = Invoke-LinuxHost (Restore-ServiceBinary -ServiceName 'sdt-sb-main', 'sdt-sb-worker' -Binary $bin -SettleSeconds 1 -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'Back on the previous binary: sdt-sb-main$'
@@ -469,6 +494,20 @@ Describe 'Restore-ServiceBinary' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Restore-ServiceBinary -ServiceName 'sdt-sb-main', 'sdt-sb-worker' -Binary $bin -SettleSeconds 1 -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-Snapshot | Should -Match 'db=daemon:daemon 640 migrated$'
+        Get-State | Should -Be $previous
+    }
+
+    It 'waits for a run of the same service''s step that holds the record''s lock' {
+        Initialize-Host
+        $up = Initialize-Upload -Unit $bothRev2
+        $r = Invoke-LinuxHost (Install-ServiceBinary @up @set -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $null = Get-HostValue 'exec 8> "${record%/*}/lock"; flock 8; sleep 3 >/dev/null 2>&1 &'
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-LinuxHost (Restore-ServiceBinary -ServiceName 'sdt-sb-main', 'sdt-sb-worker' -Binary $bin -SettleSeconds 1 -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'waiting for it to end'
+        $watch.Elapsed.TotalSeconds | Should -BeGreaterThan 2
         Get-State | Should -Be $previous
     }
 

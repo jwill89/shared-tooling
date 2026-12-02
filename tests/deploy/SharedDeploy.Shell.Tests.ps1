@@ -201,6 +201,21 @@ Describe 'Expand-DeployTemplate' {
         $first.StartsWith($folder) | Should -BeTrue
         [System.IO.File]::ReadAllText($other) | Should -Match 'example\.org'
     }
+
+    It 'writes into a folder of this process''s own with a name no one can guess, which no other user can open, never one already there' {
+        $guessed = Join-Path ([System.IO.Path]::GetTempPath()) "shared-deploy-$PID"
+        $null = New-Item -ItemType Directory -Path $guessed -Force
+        try {
+            $out = Expand-DeployTemplate -Path $template -Value @{ USER = 'www-data'; WEB_ROOT = '/var/www/example.net' }
+            $folder = Invoke-InModule { $script:TemplateFolder }
+            $out.StartsWith($guessed + [System.IO.Path]::DirectorySeparatorChar) | Should -BeFalse
+            Split-Path -Path $folder -Parent | Should -Be ([System.IO.Path]::GetTempPath().TrimEnd([System.IO.Path]::DirectorySeparatorChar))
+            Split-Path -Path $folder -Leaf | Should -Match "^shared-deploy-$PID-[0-9a-f]{16}`$"
+            if (-not $IsWindows) { [System.IO.File]::GetUnixFileMode($folder) | Should -Be ([System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
+        } finally {
+            Remove-Item -LiteralPath $guessed -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 Describe 'ConvertTo-HealthScript' {
@@ -409,22 +424,25 @@ Describe 'Small helpers' {
 
     It 'removes the filled templates a PowerShell that has ended left, and keeps this one''s' {
         $temp = [System.IO.Path]::GetTempPath()
-        $stale = Join-Path $temp 'shared-deploy-2147483647'
+        $stale = Join-Path $temp 'shared-deploy-2147483647-0123456789abcdef'
+        # An earlier release's name, with no random part.
+        $staleBare = Join-Path $temp 'shared-deploy-2147483646'
         # Past a process ID's range, so left behind; and past ten digits, so not this module's.
-        $outOfRange = Join-Path $temp 'shared-deploy-9999999999'
-        $tooLong = Join-Path $temp 'shared-deploy-99999999999'
-        $mine = Join-Path $temp "shared-deploy-$PID"
+        $outOfRange = Join-Path $temp 'shared-deploy-9999999999-0123456789abcdef'
+        $tooLong = Join-Path $temp 'shared-deploy-99999999999-0123456789abcdef'
+        $mine = Join-Path $temp "shared-deploy-$PID-0123456789abcdef"
         $other = Join-Path $temp 'shared-deploy-notes'
-        foreach ($folder in $stale, $outOfRange, $tooLong, $mine, $other) { $null = New-Item -ItemType Directory -Path (Join-Path $folder 'x') -Force }
+        foreach ($folder in $stale, $staleBare, $outOfRange, $tooLong, $mine, $other) { $null = New-Item -ItemType Directory -Path (Join-Path $folder 'x') -Force }
         try {
             Invoke-InModule { Remove-TemplateFolder -StaleOnly -Confirm:$false }
             Test-Path -LiteralPath $stale | Should -BeFalse
+            Test-Path -LiteralPath $staleBare | Should -BeFalse
             Test-Path -LiteralPath $outOfRange | Should -BeFalse
             Test-Path -LiteralPath $tooLong | Should -BeTrue
             Test-Path -LiteralPath $mine | Should -BeTrue
             Test-Path -LiteralPath $other | Should -BeTrue
         } finally {
-            Remove-Item -LiteralPath $stale, $outOfRange, $tooLong, $other -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $stale, $staleBare, $outOfRange, $tooLong, $mine, $other -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

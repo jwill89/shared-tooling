@@ -198,7 +198,10 @@ Describe 'Install-ServiceBinary' {
     }
 
     It 'refuses <Name>' -TestCases @(
-        @{ Name = 'the root as the binary'; Change = @{ Binary = '/' }; Message = "Binary '/' must be a path on one line*" }
+        @{ Name = 'the root as the binary'; Change = @{ Binary = '/' }; Message = "Binary '/' must be an absolute path to a file*" }
+        @{ Name = 'a relative binary'; Change = @{ Binary = 'opt/example/example' }; Message = "Binary 'opt/example/example' must be an absolute path to a file*" }
+        @{ Name = 'a binary that ends in /'; Change = @{ Binary = '/opt/example/' }; Message = "Binary '/opt/example/' must be an absolute path to a file*" }
+        @{ Name = 'a binary with a .. part'; Change = @{ Binary = '/opt/example/../example' }; Message = "Binary '/opt/example/../example' must be an absolute path to a file*" }
         @{ Name = 'a source outside the upload'; Change = @{ Source = '../example' }; Message = "Source '../example' must be a plain relative name*" }
         @{ Name = 'a unit outside the upload'; Change = @{ Unit = 'deploy/../x.service' }; Message = "Unit 'deploy/../x.service' must be a plain relative name*" }
         @{ Name = 'two units of one name'; Change = @{ Unit = 'a/example.service', 'b/example.service' }; Message = 'Two -Unit files have the same name.' }
@@ -208,8 +211,14 @@ Describe 'Install-ServiceBinary' {
         @{ Name = 'a health URL with settings and no env file'; Change = @{ HealthUrl = 'http://{EXAMPLE_ADDR}/healthz' }; Message = '*-EnvFile must say where they are*' }
         @{ Name = 'an env file path on two lines'; Change = @{ EnvFile = "/etc/example`n.env" }; Message = 'EnvFile*must be a path on one line*' }
         @{ Name = 'an owner that is not a user'; Change = @{ Owner = 'example user' }; Message = "Owner 'example user' is not a user or user:group." }
-        @{ Name = 'the root as the database'; Change = @{ Database = '/' }; Message = "Database '/' must be a path on one line*" }
+        @{ Name = 'the root as the database'; Change = @{ Database = '/' }; Message = "Database '/' must be an absolute path to a file*" }
+        @{ Name = 'a relative database'; Change = @{ Database = 'data/example.sqlite' }; Message = "Database 'data/example.sqlite' must be an absolute path to a file*" }
+        @{ Name = 'a database that ends in /'; Change = @{ Database = '/opt/example/data/' }; Message = "Database '/opt/example/data/' must be an absolute path to a file*" }
         @{ Name = 'a snapshot path with a quote'; Change = @{ Database = '/opt/example/example.db'; SnapshotPrefix = "/opt/it's/pre-" }; Message = '*cannot hold a single quote*' }
+        @{ Name = 'a relative snapshot prefix'; Change = @{ Database = '/opt/example/example.db'; SnapshotPrefix = 'backups/pre-' }; Message = "SnapshotPrefix 'backups/pre-' must be an absolute path*" }
+        @{ Name = 'a snapshot prefix with a .. part'; Change = @{ Database = '/opt/example/example.db'; SnapshotPrefix = '/opt/example/../pre-' }; Message = "SnapshotPrefix '/opt/example/../pre-' must be an absolute path*" }
+        @{ Name = 'a snapshot prefix on two lines'; Change = @{ Database = '/opt/example/example.db'; SnapshotPrefix = "/opt/example`n/pre-" }; Message = 'SnapshotPrefix*must be an absolute path*' }
+        @{ Name = 'a snapshot suffix with a slash'; Change = @{ Database = '/opt/example/example.db'; SnapshotSuffix = '.d/x' }; Message = '*SnapshotSuffix*' }
         @{ Name = 'a service name that reads as an option'; Change = @{ ServiceName = '-example' }; Message = '*is not a service name*' }
         @{ Name = 'a reload service that reads as an option'; Change = @{ ReloadService = '-apache2' }; Message = '*is not a service name*' }
         @{ Name = 'a mode that is not octal'; Change = @{ Mode = '789' }; Message = '*Mode*' }
@@ -257,11 +266,16 @@ Describe 'Restore-ServiceBinary' {
     }
 
     It 'refuses <Name>' -TestCases @(
-        @{ Name = 'the root as the binary'; Change = @{ Binary = '/' }; Message = "Binary '/' must be a path*" }
+        @{ Name = 'the root as the binary'; Change = @{ Binary = '/' }; Message = "Binary '/' must be an absolute path to a file*" }
+        @{ Name = 'a relative binary'; Change = @{ Binary = 'example' }; Message = "Binary 'example' must be an absolute path to a file*" }
+        @{ Name = 'a binary that ends in /'; Change = @{ Binary = '/opt/example/' }; Message = "Binary '/opt/example/' must be an absolute path to a file*" }
         @{ Name = 'a unit outside the upload'; Change = @{ Unit = '../x.service' }; Message = "Unit '../x.service' must be a plain relative name*" }
         @{ Name = 'a vhost outside sites-available'; Change = @{ VhostPath = '/etc/example.conf' }; Message = '*must be a .conf file directly in*' }
         @{ Name = 'an owner that is not a user'; Change = @{ Owner = 'a b' }; Message = "Owner 'a b' is not a user or user:group." }
-        @{ Name = 'the root as the database'; Change = @{ Database = '/' }; Message = "Database '/' must be a path*" }
+        @{ Name = 'the root as the database'; Change = @{ Database = '/' }; Message = "Database '/' must be an absolute path to a file*" }
+        @{ Name = 'a relative database'; Change = @{ Database = 'example.sqlite' }; Message = "Database 'example.sqlite' must be an absolute path to a file*" }
+        @{ Name = 'a relative snapshot prefix'; Change = @{ Database = '/opt/example/example.db'; SnapshotPrefix = 'pre-' }; Message = "SnapshotPrefix 'pre-' must be an absolute path*" }
+        @{ Name = 'a snapshot suffix with a slash'; Change = @{ Database = '/opt/example/example.db'; SnapshotSuffix = '/x' }; Message = '*SnapshotSuffix*' }
         @{ Name = 'a service named like an option'; Change = @{ ServiceName = '-x' }; Message = '*is not a service name*' }
     ) {
         $call = @{ ServiceName = 'example'; Binary = '/opt/example/example' }
@@ -725,6 +739,14 @@ Describe 'Install-BackupTimer' {
         $service | Should -Match '(?m)^WorkingDirectory=/opt/example$'
         $service | Should -Match '(?m)^ReadWritePaths=/opt/example$'
         $service | Should -Match '(?m)^Description=example backup$'
+    }
+
+    It 'waits for another run''s lock longer than that run''s first run of the job may take' {
+        $script = Install-BackupTimer -Name 'example' -Database '/var/lib/example/x.db' -Owner 'example' -AsScript
+        (Get-ShellValue $script 'service_text') -match '(?m)^TimeoutStartSec=(\d+)min$' | Should -BeTrue
+        $firstRun = [int]$Matches[1] * 60
+        $script -match '(?m)^\s*(?:if ! flock -w|cfg_lock) (\d+)\b' | Should -BeTrue
+        [int]$Matches[1] | Should -BeGreaterThan $firstRun
     }
 
     It 'gives each run a token of its own, for its record' {

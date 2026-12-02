@@ -40,16 +40,26 @@
 #                  scratch tag and checked with no network before it takes its tag and
 #                  the alias; one that fails its check is removed and the alias stays; one
 #                  built already is only aliased
-#   Read-CiToolchain, Join-CiToolchain, Get-CiToolchainArgument, Test-CiToolchainDue
+#   Read-CiToolchain, Join-CiToolchain, Get-CiToolchainArgument
 #                  runner/toolchains.txt reads clean; each malformed line is refused,
 #                  naming the file and line; a found release is baked beside the recorded
 #                  versions only where newer, of a line still recorded; each kind is a
-#                  build argument of its own; the refresh is due after a week
+#                  build argument of its own
 #   Find-CiNewestToolchain, Find-CiToolchain, Get-CiToolchain, Update-CiToolchain
 #                  with the publishers' answers mocked: each tool's newest release of its
 #                  line and the sum for the Linux x64 archive, a .NET SDK's SHA-512
 #                  checked on its download, a pinned line asking nothing; the refresh
-#                  writes what it found only after the image is built, and notes what moved
+#                  writes what it found only after the image is built, and notes what
+#                  moved
+#   Get-CiUpkeepSchedule
+#                  the upkeep six hours after the last, the refresh at once with no
+#                  record, a week after one that passed, and six hours after an upkeep
+#                  that failed anywhere, the refresh among it
+#   Start-CiRunner's loop
+#                  with everything it calls mocked and a clock each pass moves on: an
+#                  upkeep that fails before a due refresh tries neither again for six
+#                  hours, a refresh that fails is tried again six hours later, and one
+#                  that passes isn't tried again that week
 #
 # Nothing here starts WSL, Docker or gh, and gh need not be installed: the module's calls to
 # it reach a function in the module's scope, which the tests that make them mock.
@@ -881,17 +891,6 @@ Describe 'The toolchains' {
         }
     }
 
-    Context 'Test-CiToolchainDue' {
-        It 'is due <Name>' -ForEach @(
-            @{ Name = 'when the refresh never ran'; DaysAgo = $null; Due = $true }
-            @{ Name = 'a week after the refresh'; DaysAgo = 7.1; Due = $true }
-            @{ Name = 'not a day after the refresh'; DaysAgo = 1; Due = $false }
-        ) {
-            $refreshed = if ($null -ne $DaysAgo) { (Get-Date).AddDays(-$DaysAgo) }
-            InModuleScope CiRunner -Parameters @{ Refreshed = $refreshed } { Test-CiToolchainDue -Refreshed $Refreshed } | Should -Be $Due
-        }
-    }
-
     Context 'Find-CiNewestToolchain, with the publishers mocked' {
         BeforeAll {
             $web = @{}
@@ -1123,6 +1122,184 @@ Describe 'The toolchains' {
             $toolchain = InModuleScope CiRunner { Get-CiToolchain } 6>$null
             Format-Entry $toolchain.Baked | Should -Be 'go 1.27.4, node 26.14.0'
             (Get-Content -LiteralPath $log -Raw) | Should -Match 'Passing over the toolchains the last refresh found'
+        }
+    }
+}
+
+Describe 'The upkeep''s schedule' {
+    BeforeAll {
+        # The last upkeep began at $t0, and each case's times are hours after it.
+        $t0 = [datetime]::new(2026, 12, 1, 9, 0, 0)
+    }
+
+    Context 'Get-CiUpkeepSchedule' {
+        It '<Name>' -ForEach @(
+            @{
+                Name = 'a start with no record refreshes at once, with the first upkeep'
+                Refreshed = $null; Failed = $false; At = 0
+                Want = @{ Upkeep = $true; Refresh = $true; RefreshAt = 0 }
+            }
+            @{
+                Name = 'a start a week after the last refresh refreshes at once'
+                Refreshed = -170; Failed = $false; At = 0
+                Want = @{ Upkeep = $true; Refresh = $true; RefreshAt = -2 }
+            }
+            @{
+                Name = 'a start a day after the last refresh waits six hours for the upkeep and six days for the refresh'
+                Refreshed = -24; Failed = $false; At = 0
+                Want = @{ Upkeep = $false; Refresh = $false; UpkeepAt = 6; RefreshAt = 144 }
+            }
+            @{
+                Name = 'the next upkeep comes six hours after the last, without the refresh'
+                Refreshed = -24; Failed = $false; At = 6
+                Want = @{ Upkeep = $true; Refresh = $false }
+            }
+            @{
+                Name = 'a refresh that comes due between two upkeeps brings one'
+                Refreshed = -166; Failed = $false; At = 2
+                Want = @{ Upkeep = $true; Refresh = $true; UpkeepAt = 2; RefreshAt = 2 }
+            }
+            @{
+                Name = 'a refresh that passed moves to the next week'
+                Refreshed = 0.5; Failed = $false; At = 6
+                Want = @{ Upkeep = $true; Refresh = $false; RefreshAt = 168.5 }
+            }
+            @{
+                Name = 'a refresh that passed moves to the next week, though the upkeep failed after it'
+                Refreshed = 0.5; Failed = $true; At = 6
+                Want = @{ Upkeep = $true; Refresh = $false; RefreshAt = 168.5 }
+            }
+            @{
+                Name = 'a refresh that failed waits six hours, not a week'
+                Refreshed = -200; Failed = $true; At = 5.9
+                Want = @{ Upkeep = $false; Refresh = $false; UpkeepAt = 6; RefreshAt = 6 }
+            }
+            @{
+                Name = 'a refresh that failed is tried again six hours later'
+                Refreshed = -200; Failed = $true; At = 6
+                Want = @{ Upkeep = $true; Refresh = $true }
+            }
+            @{
+                Name = 'a first run whose upkeep failed before the refresh tries neither again within six hours'
+                Refreshed = $null; Failed = $true; At = 0.01
+                Want = @{ Upkeep = $false; Refresh = $false; UpkeepAt = 6; RefreshAt = 6 }
+            }
+            @{
+                Name = 'an upkeep that failed holds back a refresh that comes due before the next'
+                Refreshed = -166; Failed = $true; At = 2
+                Want = @{ Upkeep = $false; Refresh = $false; RefreshAt = 6 }
+            }
+        ) {
+            $refreshedAt = if ($null -ne $Refreshed) { $t0.AddHours($Refreshed) }
+            $schedule = InModuleScope CiRunner -Parameters @{ Now = $t0.AddHours($At); LastUpkeep = $t0; RefreshedAt = $refreshedAt; Failed = $Failed } {
+                Get-CiUpkeepSchedule -Now $Now -LastUpkeep $LastUpkeep -Refreshed $RefreshedAt -Failed:$Failed
+            }
+            $got = @{
+                Upkeep    = $schedule.Upkeep
+                Refresh   = $schedule.Refresh
+                UpkeepAt  = ($schedule.UpkeepAt - $t0).TotalHours
+                RefreshAt = ($schedule.RefreshAt - $t0).TotalHours
+            }
+            $keys = $Want.Keys | Sort-Object
+            ($keys | ForEach-Object { "$_=$($got[$_])" }) -join ' ' | Should -Be (($keys | ForEach-Object { "$_=$($Want[$_])" }) -join ' ')
+        }
+    }
+
+    Context 'Start-CiRunner''s loop, with everything it calls mocked and a clock each pass moves on' {
+        BeforeAll {
+            $loopConfig = Join-Path $scratch 'loop-runners.psd1'
+            Set-Content -LiteralPath $loopConfig -Value "@{`n    Owner = 'owner'`n    Repos = @('app')`n    IdleMinutes = 10`n}"
+            $log = Join-Path $logDir 'supervisor.log'
+            $clock = @{ Now = $t0 }
+            $scene = @{ Refreshed = $null; Until = $t0; CacheFails = $false; RefreshFails = $false }
+            $upkeeps = [System.Collections.Generic.List[datetime]]::new()
+            $refreshes = [System.Collections.Generic.List[datetime]]::new()
+            $loopImages = [pscustomobject]@{ Job = 'ci-runner:2.0-abc'; Scaler = 'ci-scaler:def' }
+
+            # The clock stands still within a pass and moves ten minutes on with the sleep
+            # after it. A job runs until the scene's Until, and the loop stops itself ten idle
+            # minutes later.
+            Mock Get-Date -ModuleName CiRunner { $clock.Now }
+            Mock Start-Sleep -ModuleName CiRunner { $clock.Now = $clock.Now.AddMinutes(10) }
+            Mock Test-CiJobRunning -ModuleName CiRunner { $clock.Now -lt $scene.Until }
+            # The start and each upkeep begin with Limit-CiCache; with CacheFails, every
+            # upkeep fails there, but not the start.
+            Mock Limit-CiCache -ModuleName CiRunner {
+                $upkeeps.Add($clock.Now)
+                if ($scene.CacheFails -and $upkeeps.Count -gt 1) {
+                    throw 'du timed out.'
+                }
+            }
+            Mock Update-CiToolchain -ModuleName CiRunner {
+                $refreshes.Add($clock.Now)
+                if ($scene.RefreshFails) {
+                    throw 'go.dev didn''t answer.'
+                }
+                [pscustomobject]@{ Toolchain = [pscustomobject]@{ Baked = @('go 1.27.5'); Refreshed = $clock.Now }; Images = $loopImages }
+            }
+            Mock Get-CiToolchain -ModuleName CiRunner { [pscustomobject]@{ Baked = @('go 1.27.4'); Refreshed = $scene.Refreshed } }
+            Mock Get-CiRunnerRelease -ModuleName CiRunner { [pscustomobject]@{ Version = '2.0'; Sha256 = 'a' * 64 } }
+            Mock Update-CiImage -ModuleName CiRunner { $loopImages }
+            Mock Set-CiLimit -ModuleName CiRunner { [pscustomobject]@{ MaxJobs = 1; Cpus = 2; AllowedCpus = '0-1'; Memory = 2GB; JobCpus = 2 } }
+            Mock Start-ThreadJob -ModuleName CiRunner { [pscustomobject]@{ State = 'Running' } }
+            Mock Remove-Job -ModuleName CiRunner -RemoveParameterType Job { }
+            foreach ($name in 'Get-CiLoop', 'Get-CiUnsafeRepo', 'Wait-CiDocker', 'Remove-CiGitHubRunner', 'Get-CiScalerSetting', 'Invoke-CiDistro', 'Limit-CiPageCache', 'Stop-CiScaler', 'Stop-CiStack') {
+                Mock $name -ModuleName CiRunner { }
+            }
+
+            # Runs the loop from $t0, with a job running until -Until hours, until it stops
+            # itself; returns the hours at which each upkeep after the start's own and each
+            # refresh began, and what supervisor.log took.
+            function Invoke-Loop {
+                param([double] $Until, [AllowNull()] $Refreshed, [switch] $CacheFails, [switch] $RefreshFails)
+                $clock.Now = $t0
+                $scene.Until = $t0.AddHours($Until)
+                $scene.Refreshed = if ($null -ne $Refreshed) { $t0.AddHours($Refreshed) }
+                $scene.CacheFails = [bool] $CacheFails
+                $scene.RefreshFails = [bool] $RefreshFails
+                $upkeeps.Clear()
+                $refreshes.Clear()
+                Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+                # The loop sets the console's output encoding, for the scaler's log.
+                $encoding = [Console]::OutputEncoding
+                try {
+                    Start-CiRunner -ConfigPath $loopConfig 6>$null
+                } finally {
+                    [Console]::OutputEncoding = $encoding
+                }
+                $hours = { param($Times) @($Times | ForEach-Object { ($_ - $t0).TotalHours }) -join ', ' }
+                [pscustomobject]@{
+                    Upkeeps   = & $hours @($upkeeps | Select-Object -Skip 1)
+                    Refreshes = & $hours $refreshes
+                    Noted     = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join ' | '
+                }
+            }
+        }
+
+        It 'tries neither again for six hours after an upkeep that failed before a due refresh' {
+            $run = Invoke-Loop -Until 12.1 -CacheFails
+            $run.Upkeeps | Should -Be '0, 6, 12'
+            $run.Refreshes | Should -BeNullOrEmpty
+            $run.Noted | Should -Match 'Upkeep failed, trying again in six hours: du timed out'
+        }
+
+        It 'tries a refresh that failed again six hours later' {
+            $run = Invoke-Loop -Until 12.1 -RefreshFails
+            $run.Refreshes | Should -Be '0, 6, 12'
+            $run.Upkeeps | Should -Be '0, 6, 12'
+            $run.Noted | Should -Match 'The toolchain refresh failed, so the image keeps the toolchains it has; trying again in six hours: go\.dev'
+        }
+
+        It 'refreshes once that week, with an upkeep every six hours' {
+            $run = Invoke-Loop -Until 12.1
+            $run.Refreshes | Should -Be '0'
+            $run.Upkeeps | Should -Be '0, 6, 12'
+        }
+
+        It 'brings an upkeep with a refresh that comes due between two' {
+            $run = Invoke-Loop -Until 12.1 -Refreshed (3 - 168)
+            $run.Refreshes | Should -Be '3'
+            $run.Upkeeps | Should -Be '3, 9'
         }
     }
 }

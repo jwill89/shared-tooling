@@ -18,7 +18,8 @@ BeforeAll {
 
     $clean = @"
 systemctl disable --now sdt-vhost.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/sdt-vhost.service
+systemctl stop sdt-vhost-reload.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/sdt-vhost.service /etc/systemd/system/sdt-vhost-reload.service '$root/loaded' '$root/fail'
 systemctl daemon-reload
 systemctl reset-failed sdt-vhost.service >/dev/null 2>&1 || true
 rm -rf /var/lib/shared-deploy/sdt-vhost.service
@@ -63,9 +64,25 @@ sha256sum "`$HOME/svc.tgz" | cut -d' ' -f1
         $r.Lines[-1]
     }
     function Get-Install {
-        param([string]$Sha256)
-        Install-ServiceBinary -Archive 'svc.tgz' -Sha256 $Sha256 -ExpectedFileCount 3 -ServiceName 'sdt-vhost' -Binary $bin -Unit 'sdt-vhost.service' -Vhost 'site.conf' -SettleSeconds 2 -AsScript
+        param([string]$Sha256, [hashtable]$Extra = @{})
+        Install-ServiceBinary -Archive 'svc.tgz' -Sha256 $Sha256 -ExpectedFileCount 3 -ServiceName 'sdt-vhost' -Binary $bin -Unit 'sdt-vhost.service' -Vhost 'site.conf' -SettleSeconds 2 @Extra -AsScript
     }
+    # A service standing in for Apache, whose reload notes the sites enabled at that moment:
+    # what Apache would serve after it.
+    $reloader = @"
+set -e
+cat > /etc/systemd/system/sdt-vhost-reload.service <<'UNIT'
+[Unit]
+Description=sdt-vhost-reload
+[Service]
+ExecStart=/bin/sleep infinity
+ExecReload=/bin/sh -c 'ls /etc/apache2/sites-enabled | tr "\n" , > $root/loaded'
+UNIT
+systemctl daemon-reload
+systemctl restart sdt-vhost-reload.service
+systemctl reload sdt-vhost-reload.service
+"@
+    $enabledNow = "ls /etc/apache2/sites-enabled | tr '\n' ,"
     $state = "echo `"svc=`$(systemctl is-active sdt-vhost.service) bin=`$(sed -n 2p '$bin' | cut -c3-) new=`$(test -f '$sites/sdt-vhost.conf' && echo yes || echo -) on=`$(test -L '$enabled/sdt-vhost.conf' && echo yes || echo -) old=`$(test -L '$enabled/old-vh.conf' && echo on || echo off)`""
     function Get-State { (Invoke-LinuxHost $state).Output.Trim() }
     $before = 'svc=active bin=v1 new=- on=- old=on'
@@ -109,6 +126,33 @@ Describe 'Install-ServiceBinary with a vhost' -Tag RemoteShell {
         $r = Invoke-LinuxHost $s -KillBefore $cut
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-State | Should -Be $installed
+    }
+
+    It 'puts back what a deploy cut off part way changed in Apache before a new deploy, so Restore-ServiceBinary still brings the older site back' {
+        $s = Get-Install (Initialize-Upload)
+        (Invoke-LinuxHost $s -KillBefore 'sb_stopped=1').ExitCode | Should -Be 137
+        $r = Invoke-LinuxHost (Get-Install (Initialize-Upload))
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'An earlier deploy was cut off after changing Apache and never finished'
+        Get-State | Should -Be $installed
+        $r = Invoke-LinuxHost (Restore-ServiceBinary -ServiceName 'sdt-vhost' -Binary $bin -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Be $before
+    }
+
+    It 'leaves Apache on the previous vhost when a retry fails after its cut-off attempt had Apache take the new one' {
+        $r = Invoke-LinuxHost $reloader
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $s = Get-Install (Initialize-Upload) @{ ReloadService = 'sdt-vhost-reload'; BeforeStart = "if [ -e '$root/fail' ]; then exit 7; fi" }
+        $cut = 'for name in $sb_changed_units; do'
+        (Invoke-LinuxHost $s -KillBefore $cut).ExitCode | Should -Be 137
+        Get-State | Should -Be $installed
+        (Invoke-LinuxHost "cat '$root/loaded'").Output.Trim() | Should -Match 'sdt-vhost\.conf'
+        $null = Invoke-LinuxHost "touch '$root/fail'"
+        $r = Invoke-LinuxHost $s -KillBefore $cut
+        $r.ExitCode | Should -Be 7
+        Get-State | Should -Be $before
+        (Invoke-LinuxHost "cat '$root/loaded'").Output.Trim() | Should -Be (Invoke-LinuxHost $enabledNow).Output.Trim()
     }
 
     It 'puts the binary, the vhost and the older site back on Restore-ServiceBinary' {

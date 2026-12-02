@@ -111,15 +111,29 @@ Describe 'Compress-DeployArchive' {
         Get-ArchiveFile -Path $archive.Path | Should -Be @('app/lib/x.py', 'app/main.py')
     }
 
-    It 'writes a new file in the temp folder when no destination is given' {
+    It 'writes a new file in a folder of this process''s own under the temp folder, which no other user can open, when no destination is given' {
         $archive = Compress-DeployArchive -Content @{ 'config.php' = Join-Path $src 'config.php' }
         try {
-            Split-Path -Path $archive.Path -Parent | Should -Be ([System.IO.Path]::GetTempPath().TrimEnd([System.IO.Path]::DirectorySeparatorChar))
+            $folder = Split-Path -Path $archive.Path -Parent
+            Split-Path -Path $folder -Parent | Should -Be ([System.IO.Path]::GetTempPath().TrimEnd([System.IO.Path]::DirectorySeparatorChar))
+            Split-Path -Path $folder -Leaf | Should -Match "^shared-deploy-$PID-[0-9a-f]{16}`$"
             Split-Path -Path $archive.Path -Leaf | Should -Match '^deploy-[0-9a-f-]{36}\.tgz$'
+            if (-not $IsWindows) { [System.IO.File]::GetUnixFileMode($folder) | Should -Be ([System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
             $archive.FileCount | Should -Be 1
         } finally {
             Remove-Item -LiteralPath $archive.Path -Force -ErrorAction SilentlyContinue
         }
+    }
+
+    It 'refuses the -Item <Item>, as -Content refuses its names' -TestCases @(
+        @{ Item = '--remove-files' }
+        @{ Item = 'deploy/-x' }
+        @{ Item = '../escape' }
+        @{ Item = '/etc' }
+        @{ Item = 'my site' }
+    ) {
+        { Compress-DeployArchive -Destination (Join-Path $TestDrive 'item.tgz') -Root $src -Item 'config.php', $Item } | Should -Throw "Item '$Item' must be a plain relative name*"
+        Test-Path -LiteralPath (Join-Path $TestDrive 'item.tgz') | Should -BeFalse
     }
 
     It 'refuses <Name>' -TestCases @(

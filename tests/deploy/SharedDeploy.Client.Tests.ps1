@@ -194,6 +194,14 @@ exec /bin/sh -c "$last"
             $result.Err | Should -Match 'No such file or directory'
         }
 
+        It 'fails an upload the client stopped taking part way, though the command ended well' {
+            $target = Join-Path $TestDrive 'truncated.bin'
+            $result = Invoke-Stream @{ Command = "head -c 10 > '$target'"; InputFile = $source }
+            $result.Ok | Should -BeFalse
+            $result.Err | Should -Match 'stopped taking the file part way'
+            (Get-Item -LiteralPath $target).Length | Should -Be 10
+        }
+
         It 'stops a transfer that runs past its time' {
             $result = Invoke-Stream @{ Command = 'exec sleep 20'; TimeoutSeconds = 1 }
             $result.Ok | Should -BeFalse

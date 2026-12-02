@@ -8,6 +8,31 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `Install-ServiceBinary` and `Restore-ServiceBinary` refuse, before anything is sent, a `-Binary` or `-Database` that isn't an absolute path to a file (relative, ending in `/`, or with an empty, `.` or `..` part), a `-SnapshotPrefix` that isn't absolute, and a `-SnapshotSuffix` holding anything but letters, digits and `. _ @ -`.
+- `Compress-DeployArchive -Item` refuses a name `-Content` refuses, such as one with a part starting with `-`, which tar read as an option.
+- `Resolve-DeployConnection` and `Open-DeployConnection` refuse a `VpsHost` in brackets unless it is an IPv6 address.
+- `Compress-DeployArchive` writes its archive, unless given `-Destination`, into the folder of the PowerShell process's own that holds `Expand-DeployTemplate`'s copies, and it goes with them, where it was left in the temp folder.
+- `standards/deploy-and-ops.md`'s retry rule covers a run that never finished: the next deploy puts back what that run changed before it changes anything.
+
+### Fixed
+
+- A deploy after one that was cut off and never retried (the reconnect failed, or it ran with `-NoRetry`) took what that run had left for the state to roll back to. `Install-ServiceBinary`, `Install-HostConfig` and a vhost now put back what that run changed first, so `<Binary>.old`, the kept units and cron file, and the vhost's previous copy and the sites it replaced are those from before it, and `Install-ServiceBinary` keeps the snapshot that run took, the database before it.
+- `Switch-RemoteDirectory`, `Publish-PluginRepository` and `Switch-RemoteItemSet` do the same for another deploy cut off after its swap: its previous folder or items go back first, with the files and vhost it changed, and `-OnRestore` runs, so the copy kept for a rollback is from before it.
+- A retry of `Switch-RemoteDirectory` or `Publish-PluginRepository` after a swap that had finished failed with "The upload has no folder"; it succeeds, changing nothing.
+- `Restore-ServiceBinary` and `Restore-HostConfig` could run beside a deploy of the same service still running on the host after its connection dropped; they wait for it, up to 30 minutes.
+- A retry of `Install-HostConfig` after its step had finished took the workers it had started for those that ran before the deploy, so a failure then left every `-Service` running; it starts only those that ran before.
+- When a cut-off attempt had Apache take its new vhost and the retry then failed, the vhost's file and sites went back but Apache stayed on the new one until its next reload; it reloads onto the previous one.
+- `Install-BackupTimer` gave up after 10 minutes waiting for another run's lock, which a first run of the job can hold for 30; it waits 35. The line it prints from the job's first run is that run's own, never an earlier run's.
+- A host name the SSH client can't resolve fails at once, saying so; OpenSSH's was waited out as the rate limit and tried again. A `VpsHost` that is an IPv6 address in brackets connects on OpenSSH, and a `HostKey` that is the key itself is no longer widened by a `KnownHostsCommand` in the user's own ssh config (OpenSSH 8.5 or later).
+- `Send-File` and `Invoke-Upload` could report an upload as done when the SSH client stopped taking the file part way; they fail.
+- The self-hosted runners' loop (`task shared:runner:start`) ran its upkeep on every 30-second pass when a toolchain refresh was due and something before it failed, such as emptying a cache or asking GitHub for the runner's release. An upkeep that fails anywhere, the refresh included, is tried again six hours later, and `supervisor.log` says why.
+
+### Security
+
+- On a Linux or macOS machine another user could read `Expand-DeployTemplate`'s filled copies, through a folder named for the process ID that they could make first, and the deploy archive `Compress-DeployArchive` left in the temp folder. Both now go in a folder of the process's own under a name no one can guess, open to its user alone.
+
 ## [3.0.0] - 2026-12-01
 
 A major. A front end drops `@vue/eslint-config-prettier`, `eslint-plugin-prettier` and any `eslint-disable` that names `prettier/prettier`, turns off all three palette rules in its token file, and passes over GHSA-c859-jr93-m5j4 in its `osv-scanner.toml`; a smoke check that relied on following a redirect names the address that answers; and a backup folder already on the host must be its owner's alone (mode 0700).

@@ -120,6 +120,24 @@ Describe 'Install-BackupTimer for a database' -Tag RemoteShell {
         $r.Output | Should -Match 'Backup: .*sdt-bt-db-\d{4}-\d{2}-\d{2}\.sqlite\.gz \(.* compressed, .* uncompressed\); 0 older removed\.'
     }
 
+    It 'prints the first run''s own log line, never an earlier run''s' {
+        $command = @{ Name = 'sdt-bt-db'; ReadWritePath = "$root/db"; Owner = 'daemon' }
+        $r = Invoke-LinuxHost (Install-BackupTimer @command -Command '/bin/echo sdt-earlier-run' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        # The earlier run's line is in the journal, the newest under the job's name.
+        $newest = ''
+        foreach ($try in 1..10) {
+            $newest = Get-HostValue 'journalctl -t sdt-bt-db-backup -n 1 -o cat --no-pager'
+            if ($newest -eq 'sdt-earlier-run') { break }
+            Start-Sleep -Milliseconds 500
+        }
+        $newest | Should -Be 'sdt-earlier-run'
+        $r = Invoke-LinuxHost (Install-BackupTimer @command -Command '/bin/true' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'Running sdt-bt-db-backup once to check it'
+        $r.Output | Should -Not -Match 'sdt-earlier-run'
+    }
+
     It 'changes nothing and runs nothing when the units and the job match the live ones' {
         $r = Invoke-LinuxHost (Install-BackupTimer @database -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
@@ -191,7 +209,7 @@ chown daemon:daemon *
         Get-State | Should -Be 'service=root:root 644 timer=root:root 644/disabled/inactive job=root:root 755 dir=daemon:daemon 700 copies= record=first-run pending,file new /etc/systemd/system/sdt-bt-db-backup.service,file new /etc/systemd/system/sdt-bt-db-backup.timer,file new /usr/local/libexec/shared-deploy/sdt-bt-db-backup,'
         $r = Invoke-LinuxHost (Install-BackupTimer @database -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        $r.Output | Should -Match 'An earlier attempt was cut off part way'
+        $r.Output | Should -Match 'An earlier deploy was cut off part way and never finished'
         $r.Output | Should -Match 'Running sdt-bt-db-backup once to check it'
         $r.Output | Should -Match 'Backup timer sdt-bt-db-backup: installed'
         Get-State | Should -Be $installed

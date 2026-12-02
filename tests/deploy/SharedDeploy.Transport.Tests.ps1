@@ -105,6 +105,21 @@ Describe 'Get-OpenSshOption' {
         $null = Invoke-InModule { param($Connection) Get-OpenSshOption -Connection $Connection } $connection
         [System.IO.File]::ReadAllText($file) | Should -BeExactly "kept`n"
     }
+
+    It 'turns off a KnownHostsCommand of the user''s own for a pinned key on OpenSSH <Version>: <Expected>' -TestCases @(
+        @{ Version = '9.6'; Expected = $true }
+        @{ Version = '8.5'; Expected = $true }
+        @{ Version = '8.4'; Expected = $false }
+    ) {
+        $folder = Join-Path $TestDrive 'ssh-version'
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        Mock -ModuleName SharedDeploy Get-SshFolder { $folder }
+        $connection = Get-PinnedConnection -Pin $edKey
+        $connection | Add-Member -NotePropertyName SshVersion -NotePropertyValue ([version]$Version) -Force
+        $values = Get-OptionValue -Argument (Invoke-InModule { param($Connection) Get-OpenSshOption -Connection $Connection } $connection)
+        ($values -contains 'KnownHostsCommand=none') | Should -Be $Expected
+        @($values | Where-Object { $_ -like 'KnownHostsCommand=*' -and $_ -ne 'KnownHostsCommand=none' }).Count | Should -Be 0
+    }
 }
 
 Describe 'Get-SshArgument' {
@@ -257,9 +272,16 @@ Describe 'Test-ConnectionDropped' {
         @{ Name = 'lost master'; Text = 'mux_client_request_session: read from master failed: Broken pipe' }
         @{ Name = 'guard''s message'; Text = 'shared-deploy: the held SSH connection is gone, so nothing was sent' }
         @{ Name = 'server not responding'; Text = 'Timeout, server host.example.com not responding.' }
-        @{ Name = 'unknown host'; Text = 'ssh: Could not resolve hostname host.example.com: Name or service not known' }
     ) {
         Invoke-InModule { param($Connection, $Text) Test-ConnectionDropped -Connection $Connection -ClientError $Text } (Get-TestConnection), $Text | Should -BeTrue
+    }
+
+    It 'never takes a host name the client could not resolve for a dropped connection: <Text>' -TestCases @(
+        @{ Text = 'ssh: Could not resolve hostname host.example.com: Name or service not known' }
+        @{ Text = 'ssh: Could not resolve hostname host.example.com: Temporary failure in name resolution' }
+        @{ Text = 'FATAL ERROR: Host does not exist' }
+    ) {
+        Invoke-InModule { param($Connection, $Text) Test-ConnectionDropped -Connection $Connection -ClientError $Text } (Get-TestConnection), $Text | Should -BeFalse
     }
 
     It 'never takes a refused host key for a dropped connection, even with the master gone' {
@@ -453,6 +475,14 @@ Describe 'Connect-SharedUpstream' {
         $connection.Opened | Should -BeFalse
     }
 
+    It 'fails at once, saying so, when the client cannot resolve the host''s name' {
+        $script:Tries.Enqueue((Get-TryResult -Refused -Message 'ssh: Could not resolve hostname host.example.com: Name or service not known'))
+        { Invoke-InModule { param($Connection) Connect-SharedUpstream -Connection $Connection } (Get-TestConnection) } |
+            Should -Throw '*could not resolve the host name host.example.com*Name or service not known*VpsHost*'
+        Should -Invoke Start-Sleep -ModuleName SharedDeploy -Times 0
+        Should -Invoke Connect-UpstreamOnce -ModuleName SharedDeploy -Times 1 -Exactly
+    }
+
     It 'does not wait when the failure was not a refusal' {
         $script:Tries.Enqueue((Get-TryResult -Message 'No shared connection after 30s.'))
         { Invoke-InModule { param($Connection) Connect-SharedUpstream -Connection $Connection } (Get-TestConnection) } | Should -Throw '*No shared connection after 30s.*'
@@ -481,6 +511,13 @@ Describe 'Invoke-StreamWithRetry' {
         (Invoke-Stream -Connection (Get-PlinkConnection) -Own).Ok | Should -BeTrue
         Should -Invoke Start-Sleep -ModuleName SharedDeploy -Times 1 -Exactly -ParameterFilter { $Seconds -eq 35 }
         Should -Invoke Confirm-SharedUpstream -ModuleName SharedDeploy -Times 0
+    }
+
+    It 'does not retry a transfer on a connection of its own whose host name did not resolve' {
+        $script:Streams.Enqueue((Get-StreamResult -Failed -Err 'ssh: Could not resolve hostname host.example.com: Temporary failure in name resolution'))
+        (Invoke-Stream -Connection (Get-PlinkConnection) -Own).Ok | Should -BeFalse
+        Should -Invoke Start-Sleep -ModuleName SharedDeploy -Times 0
+        Should -Invoke Invoke-SshStream -ModuleName SharedDeploy -Times 1 -Exactly
     }
 
     It 'does not retry a transfer that failed on the host' {

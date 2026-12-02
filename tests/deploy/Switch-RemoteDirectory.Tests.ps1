@@ -54,7 +54,7 @@ echo "`$s"
         foreach ($name in $Extra.Keys) { $swap[$name] = $Extra[$name] }
         Switch-RemoteDirectory @swap -AsScript
     }
-    $swapped = 'dist=new old=old new=- link=- h=new-h conf=conf progress=- log=afterswap,'
+    $swapped = 'dist=new old=old new=- link=- h=new-h conf=conf progress=done log=afterswap,'
     $restored = 'dist=old old=- new=- link=- h=old-h conf=- progress=- log=afterswap,onrestore,'
 }
 
@@ -76,7 +76,7 @@ Describe 'Switch-RemoteDirectory' -Tag RemoteShell {
         $null = Invoke-LinuxHost "rm -rf '$live'"
         $r = Invoke-LinuxHost (Get-Swap $sha)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        Get-State | Should -Be 'dist=new old=- new=- link=- h=new-h conf=conf progress=- log=afterswap,'
+        Get-State | Should -Be 'dist=new old=- new=- link=- h=new-h conf=conf progress=done log=afterswap,'
     }
 
     It 'leaves the live folder untouched when -BeforeSwap fails' {
@@ -129,6 +129,16 @@ Describe 'Switch-RemoteDirectory' -Tag RemoteShell {
         Get-State | Should -Be ($swapped -replace 'log=afterswap,', 'log=afterswap,afterswap,')
     }
 
+    It 'swaps nothing on a retry cut off after the step finished, keeping the previous folder' {
+        $s = Get-Swap (Initialize-Site)
+        $at = 'printf ''%s'' "$token" > "$base/$key.step0"'
+        (Invoke-LinuxHost $s -KillBefore $at).ExitCode | Should -Be 137
+        $r = Invoke-LinuxHost $s -KillBefore $at
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'already swapped'
+        Get-State | Should -Be $swapped
+    }
+
     It 'finishes a rollback cut off part way, and fails as that attempt did' {
         $s = Get-Swap (Initialize-Site) @{ AfterSwap = "$after; exit 7" }
         $cut = '    mv "$old" "$live"'
@@ -140,13 +150,27 @@ Describe 'Switch-RemoteDirectory' -Tag RemoteShell {
         Get-State | Should -Be $restored
     }
 
-    It 'passes over another deploy''s record' {
+    It 'passes over another deploy''s progress that never reached its swap' {
         $sha = Initialize-Site
         $key = & (Get-Module SharedDeploy) { param($Path) Get-PathKey -Value $Path } $live
-        $null = Invoke-LinuxHost "mkdir -p `"`$HOME/.shared-deploy/swap-$key`" && echo 'other-token undoing 1' > `"`$HOME/.shared-deploy/swap-$key/progress`""
+        $null = Invoke-LinuxHost "mkdir -p `"`$HOME/.shared-deploy/swap-$key`" && echo 'other-token staged' > `"`$HOME/.shared-deploy/swap-$key/progress`""
         $r = Invoke-LinuxHost (Get-Swap $sha)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         Get-State | Should -Be $swapped
+    }
+
+    It 'puts back what a deploy cut off after its swap changed before a new deploy swaps, so Restore-RemoteDirectory goes back to the folder before both' {
+        $s = Get-Swap (Initialize-Site) @{ AfterSwap = "$after; " + (Get-KillOnceLine -Name 'cut-afterswap') }
+        (Invoke-LinuxHost $s).ExitCode | Should -Be 137
+        # A new deploy, of a newer folder.
+        $sha = (Invoke-LinuxHost "echo newer > '$root/up/dist/index.html' && cd '$root/up' && tar -czf `"`$HOME/site.tgz`" dist .htaccess conf.txt && sha256sum `"`$HOME/site.tgz`" | cut -d' ' -f1").Lines[-1]
+        $r = Invoke-LinuxHost (Get-Swap $sha)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Be 'dist=newer old=old new=- link=- h=new-h conf=conf progress=done log=afterswap,onrestore,afterswap,'
+        $r.Output | Should -Match 'was cut off after its swap and never finished'
+        $r = Invoke-LinuxHost (Restore-RemoteDirectory -Live $live -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Be 'dist=old old=- new=- link=- h=old-h conf=- progress=done log=afterswap,onrestore,afterswap,'
     }
 
     It 'stops before anything changes when the upload lacks the folder' {
@@ -159,7 +183,7 @@ Describe 'Switch-RemoteDirectory' -Tag RemoteShell {
     It 'drops the previous folder and the record with -NoBackup' {
         $r = Invoke-LinuxHost (Get-Swap (Initialize-Site) @{ NoBackup = $true })
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        Get-State | Should -Be 'dist=new old=- new=- link=- h=new-h conf=conf progress=- log=afterswap,'
+        Get-State | Should -Be 'dist=new old=- new=- link=- h=new-h conf=conf progress=done log=afterswap,'
     }
 
     It 'gives the new folder and files to -Owner before the swap' {
@@ -187,7 +211,7 @@ Describe 'Restore-RemoteDirectory' -Tag RemoteShell {
         $null = Invoke-LinuxHost (Get-Swap (Initialize-Site))
         $r = Invoke-LinuxHost (Restore-RemoteDirectory -Live $live -OnRestore $onRestore -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        Get-State | Should -Be $restored
+        Get-State | Should -Be ($restored -replace 'progress=-', 'progress=done')
     }
 
     It 'fails, changing nothing, with no previous folder to put back' {

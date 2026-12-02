@@ -43,6 +43,9 @@ $script:TimeoutExit = 124
 $script:ToolchainPath = Join-Path $PSScriptRoot 'toolchains.txt'
 $script:FoundPath = Join-Path $script:StateDir 'toolchains.txt'
 $script:RefreshDays = 7
+# How many hours pass from one of the loop's upkeeps to the next, whether it passed or
+# failed, the refresh's failure included (Get-CiUpkeepSchedule).
+$script:UpkeepHours = 6
 # Where toolchains.sh is in the job image, which checks a new image before any job gets it.
 $script:ToolchainScript = '/opt/ci-runner/toolchains.sh'
 
@@ -528,10 +531,31 @@ function Get-CiToolchain {
     }
 }
 
-function Test-CiToolchainDue {
-    # Whether the refresh is due: it never ran, or last ran -RefreshDays or more ago.
-    param([AllowNull()] [Nullable[datetime]] $Refreshed)
-    return -not $Refreshed -or ((Get-Date) - $Refreshed).TotalDays -ge $script:RefreshDays
+function Get-CiUpkeepSchedule {
+    # When the loop's upkeep and the toolchain refresh run next, and whether each is due at
+    # -Now. The upkeep comes UpkeepHours after the last began (-LastUpkeep; a start's own
+    # steps count as one). The refresh comes RefreshDays after the last that passed
+    # (-Refreshed), at once when none has, and brings an upkeep with it. After an upkeep
+    # that -Failed anywhere, the refresh among it, neither comes before the next upkeep,
+    # so a failure ahead of a due refresh doesn't bring it back on every pass.
+    param(
+        [Parameter(Mandatory)] [datetime] $Now,
+        [Parameter(Mandatory)] [datetime] $LastUpkeep,
+        [AllowNull()] [Nullable[datetime]] $Refreshed,
+        [switch] $Failed
+    )
+    $next = $LastUpkeep.AddHours($script:UpkeepHours)
+    $refreshAt = if ($Refreshed) { $Refreshed.AddDays($script:RefreshDays) } else { $Now }
+    if ($Failed -and $refreshAt -lt $next) {
+        $refreshAt = $next
+    }
+    $upkeepAt = if ($refreshAt -lt $next) { $refreshAt } else { $next }
+    return [pscustomobject]@{
+        Upkeep    = $Now -ge $upkeepAt
+        Refresh   = $Now -ge $refreshAt
+        UpkeepAt  = $upkeepAt
+        RefreshAt = $refreshAt
+    }
 }
 
 function Find-CiNewestToolchain {
@@ -1403,7 +1427,9 @@ function Install-CiRunner {
        ends its jobs, restarts once none is running, then the older runner is removed.
        Once a week (with the first upkeep, when a start finds the last refresh a week
        old), finds the newest release of each toolchain line and rebuilds the job image
-       with them (Update-CiToolchain); supervisor.log says what moved.
+       with them (Update-CiToolchain); supervisor.log says what moved. An upkeep that
+       fails anywhere, the refresh among it, is noted there and tried again six hours
+       later (Get-CiUpkeepSchedule).
     7. Once no job has run for IdleMinutes (60), stops everything Stop-CiRunner stops and
        returns, which ends the task; IdleMinutes = 0 leaves the runners running.
     Ctrl+C, or Stop-CiRunner, ends it. Logs go to %USERPROFILE%\.ci-runner\logs:
@@ -1495,10 +1521,10 @@ function Start-CiRunner {
                 Write-CiLog "The runners stop themselves once no job has run for $($config.IdleMinutes) minutes."
             }
 
+            # The start's steps count as the first upkeep. A refresh that is due comes with
+            # the loop's first pass, once the scaler is started, so a start never waits on it.
             $lastUpkeep = Get-Date
-            # A refresh that is due comes with the loop's first upkeep, once the scaler is
-            # up, so a start never waits on it.
-            $refreshAt = if (Test-CiToolchainDue -Refreshed $toolchain.Refreshed) { Get-Date } else { $toolchain.Refreshed.AddDays($script:RefreshDays) }
+            $upkeepFailed = $false
             $lastJob = Get-Date
             $cacheRefused = $false
             while ($true) {
@@ -1540,21 +1566,23 @@ function Start-CiRunner {
                         $scaler.NextStart = (Get-Date).AddSeconds($scaler.Delay)
                     }
                 }
-                if (((Get-Date) - $lastUpkeep).TotalHours -ge 6 -or (Get-Date) -ge $refreshAt) {
+                $schedule = Get-CiUpkeepSchedule -Now (Get-Date) -LastUpkeep $lastUpkeep -Refreshed $toolchain.Refreshed -Failed:$upkeepFailed
+                if ($schedule.Upkeep) {
                     $lastUpkeep = Get-Date
+                    $upkeepFailed = $false
                     try {
                         Limit-CiCache -Config $config
                         $release = Get-CiRunnerRelease
                         $newer = $null
-                        if ((Get-Date) -ge $refreshAt) {
-                            # One that fails tries again with the next upkeep.
-                            $refreshAt = (Get-Date).AddHours(6)
+                        if ($schedule.Refresh) {
                             try {
                                 $refreshed = Update-CiToolchain -Distro $config.Distro -Release $release -Current $toolchain
                                 $toolchain = $refreshed.Toolchain
                                 $newer = $refreshed.Images
-                                $refreshAt = (Get-Date).AddDays($script:RefreshDays)
                             } catch {
+                                # The rest of the upkeep goes on, and the refresh is tried
+                                # again with the next one.
+                                $upkeepFailed = $true
                                 Write-CiLog "The toolchain refresh failed, so the image keeps the toolchains it has; trying again in six hours: $_"
                             }
                         }
@@ -1581,6 +1609,7 @@ function Start-CiRunner {
                             }
                         }
                     } catch {
+                        $upkeepFailed = $true
                         Write-CiLog "Upkeep failed, trying again in six hours: $_"
                     }
                 }
