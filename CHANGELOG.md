@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-07
+
 ### Changed
 
 - `repo/osv-scanner.example.toml`'s entries for GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 name the minimatch 10.2 copy that remains, through editorconfig 3 (js-beautify, through `@vue/test-utils`), which only js-beautify's command line loads.
@@ -735,7 +737,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/jwill89/shared-tooling/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/jwill89/shared-tooling/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/jwill89/shared-tooling/compare/v2.19.7...v3.0.0
 [2.19.7]: https://github.com/jwill89/shared-tooling/compare/v2.19.6...v2.19.7
