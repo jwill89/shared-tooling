@@ -8,6 +8,14 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `repo/osv-scanner.example.toml`'s entries for GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 name the minimatch 10.2 copy that remains, through editorconfig 3 (js-beautify, through `@vue/test-utils`), which only js-beautify's command line loads.
+
+### Security
+
+- `@jwill89/lint-web` requires `eslint-plugin-jsx-a11y-x` `^0.2.1`, which no longer depends on minimatch, so the React config stops bringing minimatch 10.2.6, the copy GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 affect, into a front end. Where nothing else holds a minimatch 10, OSV-Scanner lists those two `osv-scanner.toml` entries as unused; `@vue/test-utils` still brings one.
+
 ## [3.0.1] - 2026-12-01
 
 ### Changed
