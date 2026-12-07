@@ -89,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       # uv's cache keeps the tools' downloads, by their versions, on GitHub's runners.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: 0.13.5
           cache-dependency-glob: lint/python/ruff.toml
