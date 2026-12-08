@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Removed
+
+- `repo/osv-scanner.example.toml` no longer holds an entry for GHSA-fc5q-39xc-vjpf, picomatch's extglob advisory, which was withdrawn as not a security issue. OSV-Scanner no longer reports it, and lists a project's `osv-scanner.toml` entry for it as unused.
+
 ## [3.0.2] - 2026-12-07
 
 ### Changed
