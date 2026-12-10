@@ -3,7 +3,7 @@
 # certificates it needs to reach GitHub. CiRunner.psm1 builds it from this folder, and
 # runs it with the distro's Docker socket mounted.
 
-FROM golang:1.27.4 AS build
+FROM golang:1.27.5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

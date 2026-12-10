@@ -1,8 +1,9 @@
 name: Vulnerabilities
 
-# One OSV-Scanner pass over every lockfile the repo tracks (npm, Go, Composer, pip, NuGet),
-# through the script `task shared:vuln` runs, so CI and a local check scan with the same
-# scanner at the same version. Go modules keep govulncheck too (go.yml), since it checks
+# OSV-Scanner over every lockfile the repo tracks (npm, Go, Composer, pip, NuGet), through
+# the script `task shared:vuln` runs, so CI and a local check scan with the same scanner at
+# the same version. Each go.mod is scanned on its own, with the release of Go it requires
+# as well as its modules. Go modules keep govulncheck too (go.yml), since it checks
 # whether the vulnerable code is actually called.
 #
 # An advisory in lint, test or build tooling whose fix no dependent's range takes is

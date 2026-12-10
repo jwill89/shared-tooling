@@ -70,7 +70,7 @@ The job image holds the toolchains the shared workflows set up, each where its s
 
 | Tool | Baked | Where its setup step finds it |
 | --- | --- | --- |
-| Go | 1.27.4 | `setup-go`: `/opt/hostedtoolcache/go/1.27.4/x64`, beside `x64.complete` |
+| Go | 1.27.5 | `setup-go`: `/opt/hostedtoolcache/go/1.27.5/x64`, beside `x64.complete` |
 | Node | 26.14.0 | `setup-node`: `/opt/hostedtoolcache/node/26.14.0/x64`, beside `x64.complete` |
 | uv | 0.13.5 | `setup-uv`: `/opt/hostedtoolcache/uv/0.13.5/x86_64`, beside `x86_64.complete` |
 | Python | 3.14.9 | `uv venv --managed-python`: `~/.local/share/uv/python`, where `setup-uv` points `UV_PYTHON_INSTALL_DIR` on a self-hosted runner |

@@ -12,7 +12,7 @@
 # with those. A Python comes from the list of the uv here, which installs it.
 #
 # tool                  line    version   sha256                                                            url
-go                      1.27    1.27.4    7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+go                      1.27    1.27.5    174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
 node                    26      26.14.0   9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1  https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
 uv                      0.13.5  0.13.5    f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz
 python                  3.14    3.14.9    561e91c1cadf30e84aec94d1917384ae3267e5f3e6e135e51fd1578bb19f4064  https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.14.9%2B20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz

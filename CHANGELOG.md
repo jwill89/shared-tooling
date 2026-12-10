@@ -8,6 +8,20 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `lint/go` requires Go 1.27.5, which fixes six advisories in Go's standard library (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052). `osv.yml` sets up the Go that `lint/go/go.mod` names, under `GOTOOLCHAIN=local`, to check whether a Go advisory's code is called; on 1.27.4 that check couldn't load a project whose `go.mod` asks for 1.27.5, and counted every Go advisory as called.
+- `task shared:vuln` and `osv.yml` (`repo/Invoke-VulnerabilityScan.ps1`) run OSV-Scanner v2.7.1, which was v2.2.4. From v2.4.0 the scanner looks up the release of Go a `go.mod` requires only when its config sets `ScanGoModVersion`, and a config applies only to the lockfile in its own folder, so the script now scans each `go.mod` on its own, with a copy of the `osv-scanner.toml` beside it, or of none, that sets `ScanGoModVersion = true` unless the file sets it itself. A project changes nothing: an advisory against its Go release still fails the scan, and its `osv-scanner.toml` files, `ignoreUntil` included, are read as before. The other lockfiles are scanned together as before, so a repo with a `go.mod` sees one table of results for them and one for each `go.mod`; of these scans, one that went wrong decides the exit code, then one that found an advisory.
+- `runner/toolchains.txt` records Go 1.27.5 in place of 1.27.4, so the job image bakes 1.27.5 once the runners are stopped and started. A project whose `go.mod` still asks for 1.27.4 downloads it in each job until it raises it.
+
+### Fixed
+
+- On Linux, `task shared:vuln` and `osv.yml` stopped with exit 2 and `panic: unexpected expr: *ast.KeyValueExpr` whenever they found a Go advisory to check, in place of listing it: OSV-Scanner v2.2.4's check of whether Go code is called (golang.org/x/tools v0.37.0) can't read Go 1.27's sources. v2.7.1 reads them, and lists the advisory.
+
+### Security
+
+- The runners' scaler is built with Go 1.27.5 (`runner/scaler/go.mod`, and `golang:1.27.5` in its `Dockerfile`), which fixes the four of those advisories its code reaches: GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052. Stopping and starting the runners builds it.
+
 ## [3.0.3] - 2026-12-10
 
 ### Fixed
