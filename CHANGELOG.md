@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- A test's click could do nothing when the machine's clock stepped back, as a CI runner's virtual machine's does when it is set to its host's time: Vue Test Utils stamps an event with `Date.now() + 1`, and Vue drops an event stamped no later than when its listener was attached. `vitestDefaults` now loads `test/web/clock.js` in every test worker before Vitest starts (`execArgv: ['--import', ...]`), giving `Date.now` Node's monotonic clock, counted on from the wall clock's time when the worker started. `new Date()` still reads the wall clock, and fake timers still replace both. It holds in Vitest's forks pool, the default, and its threads pool, not in vmForks or vmThreads, which give each test file a `Date` of its own. A project whose own setup file sets the same clock can drop it.
+
 ### Removed
 
 - `repo/osv-scanner.example.toml` no longer holds an entry for GHSA-fc5q-39xc-vjpf, picomatch's extglob advisory, which was withdrawn as not a security issue. OSV-Scanner no longer reports it, and lists a project's `osv-scanner.toml` entry for it as unused.

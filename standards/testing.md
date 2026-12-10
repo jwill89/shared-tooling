@@ -54,7 +54,7 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 
 - Specs live in `src/__tests__/`, named `*.spec.ts` (`*.spec.tsx` for a React component), never beside the code. [review]
 - The Vitest config lives inside `vite.config.ts`, as `test: vitestDefaults({ ... })` from the shared `test/web` preset, and adds only the include, the floor and a setup file. [review]
-- The preset sets jsdom, runs every spec with `TZ=UTC`, puts mocks and stubbed globals back after each test, measures v8 coverage over all of `src`, runs a worker for each CPU but one of a CI job's share when `CI_CPUS` gives it, and makes `waitTimeout` `expect.poll`'s default, so a project doesn't restate any of that. [CI]
+- The preset sets jsdom, runs every spec with `TZ=UTC` and with a `Date.now` that never steps back (`test/web/clock.js`, loaded in every test worker), since Vue drops a test's click stamped from a wall clock that has stepped back since the listener was attached, puts mocks and stubbed globals back after each test, measures v8 coverage over all of `src`, runs a worker for each CPU but one of a CI job's share when `CI_CPUS` gives it, and makes `waitTimeout` `expect.poll`'s default, so a project doesn't restate any of that. [CI]
 - A spec waits for what the app does in its own time (a list opening, a request answered, a route followed) with `soon()` from `test/web/wait.js` or with `expect.poll`, both at `waitTimeout`; a `vi.waitFor` or `vi.waitUntil` names its own timeout. [lint: ESLint no-restricted-syntax]
 - Tests that need a DOM run on jsdom, the preset's default; a suite with no DOM test passes `environment: 'node'`. [review]
 - The setup file stands in only for browser APIs jsdom lacks. [review]

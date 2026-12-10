@@ -23,6 +23,8 @@ export declare function vitestDefaults(options?: VitestDefaultsOptions): {
   environment: 'jsdom' | 'node'
   include: string[]
   setupFiles: string[]
+  /** Loads clock.js, which gives Date.now a clock that never steps back, in every test worker. */
+  execArgv: string[]
   /** TZ is UTC in every test worker. */
   env: { TZ: 'UTC' }
   testTimeout: number

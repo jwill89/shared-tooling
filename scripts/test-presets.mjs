@@ -40,6 +40,32 @@ function vitestWith(m, cpus) {
   }
 }
 
+/** The module the Vitest preset loads in every test worker for its clock. */
+const clockFile = path.join(root, 'test', 'web', 'clock.js')
+
+/**
+ * What is wrong with Date.now once clock.js has run, read in a process of its own so this
+ * one keeps the wall clock: it must have left the wall clock for the monotonic one.
+ */
+async function clockProblems() {
+  const { execFileSync } = await import('node:child_process')
+  const script = `
+    const wall = Date.now
+    await import(${JSON.stringify(pathToFileURL(clockFile).href)})
+    const { performance } = await import('node:perf_hooks')
+    const problems = []
+    if (Date.now === wall) {
+      problems.push('Date.now still reads the wall clock')
+    }
+    const gap = Date.now() - (performance.timeOrigin + performance.now())
+    if (gap > 0 || gap <= -2) {
+      problems.push('Date.now is ' + gap + ' ms from the monotonic clock')
+    }
+    console.log(JSON.stringify(problems))
+  `
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }))
+}
+
 /** Whether an ESLint config's spec overrides hold the shared wait rule. */
 function specsWait(m) {
   const rule = m.specWaitRules?.['no-restricted-syntax']
@@ -66,15 +92,18 @@ const loads = [
   ['test/a11y/index.js', (m) => typeof m.axeViolations === 'function' && m.WCAG_22_AA.length > 0],
   [
     'test/web/vitest.js',
-    // The floor; expect.poll's wait; the clock in UTC; specs in .ts and .tsx; one worker
-    // for each CPU a job is told it has but one, at least one; and Vitest's own count
-    // when CI_CPUS is unset or not a whole number.
+    // The floor; expect.poll's wait; the clock in UTC; specs in .ts and .tsx; clock.js
+    // loaded in every worker, the project's setup files left as they are; one worker for
+    // each CPU a job is told it has but one, at least one; and Vitest's own count when
+    // CI_CPUS is unset or not a whole number.
     (m) =>
       vitestWith(m).coverage.thresholds.lines === 1 &&
       vitestWith(m).expect.poll.timeout === m.waitTimeout &&
       m.waitTimeout >= 5000 &&
       vitestWith(m).env.TZ === 'UTC' &&
       vitestWith(m).include.includes('src/**/*.{test,spec}.{ts,tsx}') &&
+      vitestWith(m).execArgv.join(' ') === `--import ${pathToFileURL(clockFile).href}` &&
+      m.vitestDefaults({ setupFiles: ['src/setup.ts'] }).setupFiles.join('|') === 'src/setup.ts' &&
       vitestWith(m, '3').maxWorkers === 2 &&
       vitestWith(m, '1').maxWorkers === 1 &&
       !('maxWorkers' in vitestWith(m)) &&
@@ -283,5 +312,6 @@ for (const dir of ['lint/web', 'test/a11y']) {
   await check(`${dir} ships every file it exports or imports`, () => unshipped(dir))
 }
 await check('lint/web type declarations, from fixtures/types', typeErrors)
+await check('test/web/clock.js gives Date.now the monotonic clock', clockProblems)
 
 process.exit(failed ? 1 : 0)

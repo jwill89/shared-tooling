@@ -1,4 +1,11 @@
 /**
+ * The module that gives Date.now a clock that never steps back (clock.js), as Node's
+ * --import takes it. Each test worker loads it before Vitest starts, outside Vite, which
+ * would refuse a setup file from outside the project's own folder.
+ */
+const clock = new URL('./clock.js', import.meta.url).href
+
+/**
  * How long a test waits for what the app does in its own time, in milliseconds: soon()'s
  * timeout (wait.js) and expect.poll's. A wait passes as soon as what it checks holds, so
  * the budget costs a passing test nothing, and it covers a CI job whose thread gets far
@@ -20,8 +27,9 @@ function ciCpus() {
 }
 
 /**
- * The shared Vitest settings: jsdom for tests that need a DOM, the clock in UTC, mocks
- * and stubbed globals put back after each test, v8 coverage over all of src with a floor that only
+ * The shared Vitest settings: jsdom for tests that need a DOM, the clock in UTC, a Date.now
+ * that never steps back (clock.js, loaded in every test worker), mocks and stubbed globals
+ * put back after each test, v8 coverage over all of src with a floor that only
  * rises, workers for the CPUs a CI job has, and waitTimeout for expect.poll.
  *
  *   // vite.config.ts
@@ -51,6 +59,7 @@ export function vitestDefaults({
     environment,
     include,
     setupFiles,
+    execArgv: ['--import', clock],
     // Every spec reads the clock in UTC, so a date's day and hour come out the same on any
     // desk and in CI. A spec whose window crosses a DST change pins a zone of its own.
     env: { TZ: 'UTC' },
