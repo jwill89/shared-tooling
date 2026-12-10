@@ -1,6 +1,6 @@
 {
   "name": "@jwill89/test-a11y",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "axe accessibility checks for Playwright tests, at WCAG 2.2 AA.",
   "type": "module",
   "license": "MIT",
