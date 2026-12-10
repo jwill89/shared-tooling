@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-10
+
 ### Changed
 
 - `lint/go` requires Go 1.27.5, which fixes six advisories in Go's standard library (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052). `osv.yml` sets up the Go that `lint/go/go.mod` names, under `GOTOOLCHAIN=local`, to check whether a Go advisory's code is called; on 1.27.4 that check couldn't load a project whose `go.mod` asks for 1.27.5, and counted every Go advisory as called.
@@ -761,7 +763,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v3.0.3...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/jwill89/shared-tooling/compare/v3.0.3...v4.0.0
 [3.0.3]: https://github.com/jwill89/shared-tooling/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/jwill89/shared-tooling/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/jwill89/shared-tooling/compare/v3.0.0...v3.0.1
