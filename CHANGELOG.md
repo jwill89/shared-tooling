@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-11
+
 ### Fixed
 
 - A job on the self-hosted runners could see the clock go back by up to a second or so, several times an hour, and fail a test that compares two readings of it: Ubuntu's `systemd-timesyncd` set the distro's clock to an NTP server's time while WSL set it to Windows'. `runner/setup-host.sh` now masks timesyncd, so the clock follows Windows' alone. A distro set up before takes it the next time `task runner:install` runs.
@@ -767,7 +769,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...HEAD
+[4.0.1]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/jwill89/shared-tooling/compare/v3.0.3...v4.0.0
 [3.0.3]: https://github.com/jwill89/shared-tooling/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/jwill89/shared-tooling/compare/v3.0.1...v3.0.2
