@@ -23,6 +23,14 @@ appendWindowsPath=false
 default=root
 EOF
 
+# The clock follows Windows' alone. WSL keeps steering it onto Windows' time, and steps it
+# forward when it has fallen behind after Windows sleeps, so Ubuntu's systemd-timesyncd,
+# which pulls the same clock toward an NTP server, only fights it: once Windows' clock is
+# more than 0.4 s ahead of the server's, timesyncd steps the clock back at each poll, and
+# a test that reads it twice can see time go backwards. Masked, so nothing starts it
+# again, a query from timedatectl included.
+systemctl mask --now systemd-timesyncd
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends ca-certificates curl

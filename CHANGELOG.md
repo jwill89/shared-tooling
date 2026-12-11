@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- A job on the self-hosted runners could see the clock go back by up to a second or so, several times an hour, and fail a test that compares two readings of it: Ubuntu's `systemd-timesyncd` set the distro's clock to an NTP server's time while WSL set it to Windows'. `runner/setup-host.sh` now masks timesyncd, so the clock follows Windows' alone. A distro set up before takes it the next time `task runner:install` runs.
+
 ## [4.0.0] - 2026-12-10
 
 ### Changed
