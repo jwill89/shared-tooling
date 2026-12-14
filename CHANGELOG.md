@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-13
+
 ### Added
 
 - `task shared:runs-on:check`, which `task shared:docs:check` and `docs.yml` run too, fails a job in a repo's `.github/workflows` whose `runs-on` reads `CI_RUNNER` on any line but the two 3.0.0 gave (README.md, Self-hosted runners; runner/README.md, Windows jobs), naming its file and line. A project's own jobs on an older line still run Dependabot's branches, and a pull request from a fork since deleted, on the self-hosted runners, a Windows job as the machine's user.
@@ -776,7 +778,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/jwill89/shared-tooling/compare/v3.0.3...v4.0.0
 [3.0.3]: https://github.com/jwill89/shared-tooling/compare/v3.0.2...v3.0.3
