@@ -8,6 +8,12 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `@jwill89/lint-web` needs typescript-eslint 8.75 and eslint-config-prettier 10.2 or newer, which a project's install brings in when it takes the release. Its presets report the same findings as before.
+- `python.yml` and `e2e.yml` set uv up with `astral-sh/setup-uv@v10.4.2`, a bug-fix release. uv itself stays at the version their `uv-version` input names.
+- The self-hosted runners' scaler talks to Docker through moby's client 0.6.4, a patch release. The runners build it at their next start.
+
 ## [4.3.0] - 2026-12-14
 
 ### Added

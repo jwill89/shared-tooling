@@ -41,7 +41,7 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 const [name, ...rest] = process.argv.slice(2)
 const option = (key) => (rest.includes(key) ? rest[rest.indexOf(key) + 1] : undefined)
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
-console.log(`start ${name} café`)
+console.log(`start ${name} caf\u00e9`)
 writeFileSync(`${name}.here`, '')
 if (option('--meet')) {
   const until = Date.now() + 30000
