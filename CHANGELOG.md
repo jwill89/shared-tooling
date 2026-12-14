@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-14
+
 ### Changed
 
 - `@jwill89/lint-web` needs typescript-eslint 8.75 and eslint-config-prettier 10.2 or newer, which a project's install brings in when it takes the release. Its presets report the same findings as before.
@@ -815,7 +817,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...HEAD
+[4.3.1]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...v4.1.0
