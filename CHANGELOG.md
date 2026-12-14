@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-14
+
 ### Added
 
 - `@jwill89/lint-web/tsconfig.app.json` turns on vue-tsc's `checkUnknownProps`: a template that gives a component a name it doesn't declare, such as a misspelled optional prop, fails the type-check, where the prop was dropped with no word of it. An HTML attribute a component passes on to its root element is still allowed. A project's type-check can raise findings when it takes the release, most of all at a wrapper that passes props on to another component without typing them, and everywhere in a config that sets `files` of its own; its own `vueCompilerOptions` can turn the check off (`lint/web/README.md`, What vue-tsc checks in a template).
@@ -827,7 +829,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.4.0...HEAD
+[4.4.0]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...v4.2.0
