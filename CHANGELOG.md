@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-13
+
 ### Added
 
 - `@jwill89/lint-web/tsconfig.app.json` turns on three of vue-tsc's template checks, which Vue's checker for TypeScript 7.1 always makes: `strictVModel` reports a component's `v-model` bound to a ref that can't hold everything it hands back, such as a field that empties to `undefined` on a ref typed `number`, and `checkUnknownComponents` and `checkUnknownDirectives` report a component or directive a template names that is neither imported nor declared in Vue's `GlobalComponents` or `GlobalDirectives`. A project's type-check can raise findings when it takes the release, most of all where it registers a component for every template without declaring it; its own `vueCompilerOptions` can turn any of the three off (`lint/web/README.md`, What vue-tsc checks in a template).
@@ -787,7 +789,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/jwill89/shared-tooling/compare/v3.0.3...v4.0.0
