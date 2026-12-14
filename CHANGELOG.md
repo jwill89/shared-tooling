@@ -8,6 +8,14 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `repo/dependabot.example.yml` and `standards/packages.md` no longer hold vue-tsc at 3.3.13: 3.4.1 checks a template with a `//` in a static attribute, which 3.3.14 stopped checking. A project on 3.4.1 can drop its own skip of 3.3.14.
+
+### Fixed
+
+- `dotnet.yml` builds with the SDK its `dotnet-version` input names on GitHub's runners too. Their image holds newer ones, and the newest was used, so a Dependabot branch was checked by .NET 11's analyzers and could fail on a warning no other run reports.
+
 ## [4.2.0] - 2026-12-13
 
 ### Added

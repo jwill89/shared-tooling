@@ -22,7 +22,7 @@ on:
         type: string
         default: ''
       dotnet-version:
-        description: The .NET SDK.
+        description: The .NET SDK to build with, whatever newer ones the runner holds.
         type: string
         default: 10.0.x
       dalamud:
@@ -55,7 +55,12 @@ jobs:
           submodules: true
           persist-credentials: false
 
+      # `dotnet` builds with the newest SDK in its own folder, and GitHub's image holds newer
+      # ones than this asks for, so there the SDK goes in a folder of its own. A self-hosted
+      # runner's image holds the one asked for where the action looks, so nothing is set.
       - uses: actions/setup-dotnet@v6
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/dotnet', runner.temp) || '' }}
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 

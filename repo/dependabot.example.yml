@@ -35,12 +35,6 @@ updates:
       # support TypeScript 7.1 (typescript-eslint's peer range ends below 6.1.0).
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
-      # vue-tsc 3.3.14 turns a `//` in a static attribute (placeholder="https://") into
-      # broken virtual code, which stops it checking the rest of that template
-      # (vuejs/language-tools#6322). Each Vue project pins vue-tsc at 3.3.13 and skips
-      # only 3.3.14, so the fix comes through; drop this once it has.
-      - dependency-name: vue-tsc
-        versions: ['3.3.14']
       # The tools shared-tooling's lint/web owns move to a new major once, in
       # shared-tooling, with the plugins and configs that must match, and reach here with
       # `task shared:update`; a project's own plugin for one moves with it. Minors and

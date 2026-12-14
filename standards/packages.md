@@ -30,7 +30,6 @@ Which packages each stack uses and avoids, and how dependencies are added, pinne
 | The shared `lint/web` package (ESLint, Prettier, Stylelint, the base tsconfig), installed from the submodule | Per-project lint configs; the old eslint-config submodule | One shared set, with only the project's own rules after it | [review] |
 | `eslint-plugin-jsx-a11y-x` for a React app, through `lint/web`'s React config | `eslint-plugin-jsx-a11y` | The original supports ESLint only up to 9 | [review] |
 | TypeScript `~6.0`, inside `lint/web`'s peer range | TypeScript 7, for now | typescript-eslint supports TypeScript below 6.1, and vue-tsc can't run on 7 yet, though its peer range doesn't say so; the hold ends when both support 7.1 | [review] |
-| vue-tsc 3.3.13 | vue-tsc 3.3.14 | 3.3.14 misreads a `//` in a static attribute and stops checking that template; Dependabot skips only 3.3.14, so the fix still comes through | [review] |
 | knip, listing only the entry points it can't infer | | It fails on unused files, exports and dependencies | [review] |
 | Vitest on jsdom, with `@vue/test-utils` and `@vitest/coverage-v8` | happy-dom | jsdom behaves more like a real browser | [review] |
 | Playwright, with axe through the shared `test/a11y` package | Puppeteer, Cypress | | [review] |
