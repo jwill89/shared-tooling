@@ -15,6 +15,10 @@ Add-Type -AssemblyName System.Formats.Tar
 $script:StateDir = Join-Path $env:USERPROFILE '.ci-runner'
 $script:DefaultConfigPath = Join-Path $script:StateDir 'runners.psd1'
 $script:PidPath = Join-Path $script:StateDir 'supervisor.pid'
+# Written by each start asked for while the runners run (Wait-CiIdleStop), whose time the
+# loop counts as a job's; and there while the loop is stopping itself for want of jobs.
+$script:WantedPath = Join-Path $script:StateDir 'supervisor.wanted'
+$script:StoppingPath = Join-Path $script:StateDir 'supervisor.stopping'
 # The limits the last start set (Set-CiLimit), which task shared:ci:share reads.
 $script:LimitsPath = Join-Path $script:StateDir 'limits.json'
 $script:LogDir = Join-Path $script:StateDir 'logs'
@@ -1430,8 +1434,9 @@ function Install-CiRunner {
        with them (Update-CiToolchain); supervisor.log says what moved. An upkeep that
        fails anywhere, the refresh among it, is noted there and tried again six hours
        later (Get-CiUpkeepSchedule).
-    7. Once no job has run for IdleMinutes (60), stops everything Stop-CiRunner stops and
-       returns, which ends the task; IdleMinutes = 0 leaves the runners running.
+    7. Once no job has run for IdleMinutes (60), and no start has been asked for either
+       (Wait-CiIdleStop), stops everything Stop-CiRunner stops and returns, which ends the
+       task; IdleMinutes = 0 leaves the runners running.
     Ctrl+C, or Stop-CiRunner, ends it. Logs go to %USERPROFILE%\.ci-runner\logs:
     supervisor.log for this loop, scaler.log and scaler-windows.log for the scalers.
 
@@ -1460,6 +1465,8 @@ function Start-CiRunner {
             return
         }
         Set-Content -LiteralPath $script:PidPath -Value $PID
+        # Left by a loop that was killed as it stopped; gone only once this one's id is there.
+        Remove-Item -LiteralPath $script:StoppingPath -ErrorAction SilentlyContinue
         Write-CiLog "The runner loop is starting, as process $PID."
         # The scaler writes UTF-8, which its log keeps as it is.
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -1631,9 +1638,18 @@ function Start-CiRunner {
                 if (Test-CiJobRunning -Config $config) {
                     $lastJob = Get-Date
                 } elseif ($config.IdleMinutes -and ((Get-Date) - $lastJob).TotalMinutes -ge $config.IdleMinutes) {
-                    Write-CiLog "No job has run for $($config.IdleMinutes) minutes, so the runners are stopping; task shared:runner:start starts them again."
-                    $idle = $true
-                    break
+                    # The mark comes before the look. A start writes its time before it looks
+                    # for the mark, so one asked for now is seen here, or it sees the mark.
+                    Set-Content -LiteralPath $script:StoppingPath -Value $PID
+                    $wanted = Get-Item -LiteralPath $script:WantedPath -ErrorAction SilentlyContinue
+                    if ($wanted -and $wanted.LastWriteTime -gt $lastJob) {
+                        $lastJob = $wanted.LastWriteTime
+                        Remove-Item -LiteralPath $script:StoppingPath
+                    } else {
+                        Write-CiLog "No job has run for $($config.IdleMinutes) minutes, so the runners are stopping; task shared:runner:start starts them again."
+                        $idle = $true
+                        break
+                    }
                 }
                 Start-Sleep -Seconds 30
             }
@@ -1662,7 +1678,9 @@ function Start-CiRunner {
                     Write-CiLog "Couldn't stop everything: $_"
                 }
             }
+            # The id first: once the mark is gone too, no loop's id says it has stopped.
             Remove-Item -LiteralPath $script:PidPath -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $script:StoppingPath -ErrorAction SilentlyContinue
         }
     } catch {
         Write-CiLog "The runner loop stopped on an error: $_`n$($_.ScriptStackTrace)"
@@ -1704,8 +1722,61 @@ function Stop-CiRunner {
     if ($loop -and $PSCmdlet.ShouldProcess("process $($loop.Id)", 'Stop the runner loop')) {
         $loop | Stop-Process -Force
     }
-    Remove-Item -LiteralPath $script:PidPath -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $script:PidPath, $script:StoppingPath -ErrorAction SilentlyContinue
     Stop-CiStack -Config $config
+}
+
+<#
+.SYNOPSIS
+    Keeps runners that are up from stopping for want of jobs, and waits out a stop that has
+    begun; returns whether they are still running.
+
+.DESCRIPTION
+    For a start asked for while the "CI runners" task runs. The loop stops itself once no
+    job has run for IdleMinutes, and takes a while over it, through which the task still
+    says it is running: jobs pushed then would wait for runners that are going away. This
+    first writes the time, which the loop counts as a job's, so runners that are up stay up
+    for another IdleMinutes. If the loop is stopping already, it waits until that is done
+    and the task has ended, and returns $false: the runners are to be started again.
+
+    Throws when the stop hasn't ended within -TimeoutSeconds.
+
+.PARAMETER TimeoutSeconds
+    How long to wait for a stop to end; three minutes by default.
+
+.EXAMPLE
+    if (-not (Wait-CiIdleStop)) { Start-ScheduledTask -TaskName 'CI runners'; Wait-CiRunner }
+#>
+function Wait-CiIdleStop {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([int] $TimeoutSeconds = 180)
+    try {
+        Set-Content -LiteralPath $script:WantedPath -Value $PID
+    } catch [IO.IOException] {
+        # Another start has the file open, writing the same time to it.
+        Write-Verbose "Another start is being asked for: $_"
+    }
+    if (-not (Test-Path -LiteralPath $script:StoppingPath)) {
+        return $true
+    }
+    Write-Host 'The runners are stopping for want of jobs; waiting for that to end.'
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $stopped = $false
+    while (-not $stopped) {
+        if ((Get-Date) -ge $deadline) {
+            throw "The runners were still stopping after $TimeoutSeconds s; task shared:runner:stop ends them, and task shared:runner:start then starts them afresh."
+        }
+        Start-Sleep -Seconds 1
+        if (-not (Test-Path -LiteralPath $script:StoppingPath)) {
+            # The loop saw this start in time and stays up, or a new one has begun.
+            if (Get-CiLoop) {
+                return $true
+            }
+            $stopped = (Get-ScheduledTask -TaskName $script:TaskName).State -ne 'Running'
+        }
+    }
+    return $false
 }
 
 <#
@@ -1832,4 +1903,4 @@ function Get-CiRunnerStatus {
 
 #endregion
 
-Export-ModuleMember -Function Install-CiRunner, Start-CiRunner, Stop-CiRunner, Wait-CiRunner, Get-CiRunnerStatus
+Export-ModuleMember -Function Install-CiRunner, Start-CiRunner, Stop-CiRunner, Wait-CiRunner, Wait-CiIdleStop, Get-CiRunnerStatus

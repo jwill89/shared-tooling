@@ -12,7 +12,7 @@ BeforeAll {
     $null = New-Item -ItemType Directory -Path $scratch
     $module = Join-Path $scratch 'CiRunner.StandIn.psm1'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../fixtures/runner/CiRunner.StandIn.psm1') -Destination $module
-    $saved = Save-Environment -Name 'CI_RUNNER_STANDIN_LOG'
+    $saved = Save-Environment -Name 'CI_RUNNER_STANDIN_LOG', 'CI_RUNNER_STANDIN_STOPPING'
     $log = Join-Path $scratch 'calls.log'
     $env:CI_RUNNER_STANDIN_LOG = $log
 
@@ -68,6 +68,7 @@ Describe 'Invoke-CiRunner.ps1' {
     BeforeEach {
         $fake.Task = Get-Task
         $fake.Started.Clear()
+        Write-EnvironmentVariable -Name CI_RUNNER_STANDIN_STOPPING -Value $null
     }
 
     It 'starts the task, waits for the runners, then shows them' {
@@ -84,7 +85,16 @@ Describe 'Invoke-CiRunner.ps1' {
         $run = Invoke-Runner -Action Start
         $run.Lines | Should -Be 'The runners are running already.'
         $fake.Started | Should -HaveCount 0
-        $run.Calls | Should -HaveCount 0
+        $run.Calls | Should -Be 'Wait-CiIdleStop'
+    }
+
+    It 'starts runners that were stopping for want of jobs again, once they have stopped' {
+        $fake.Task = Get-Task -State 'Running'
+        $env:CI_RUNNER_STANDIN_STOPPING = '1'
+        $run = Invoke-Runner -Action Start
+        $run.Thrown | Should -BeNullOrEmpty -Because $run.Output
+        $fake.Started | Should -Be 'CI runners'
+        $run.Calls | Should -Be @('Wait-CiIdleStop', 'Wait-CiRunner', 'Get-CiRunnerStatus')
     }
 
     It 'stops the runners through the module the task names' {

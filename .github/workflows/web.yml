@@ -2,15 +2,15 @@ name: Web
 
 # The front-end job every repo with a front end calls: install (with the Font Awesome
 # Pro registry when the app uses it), audit, then the npm scripts the caller lists, in
-# order. An app with Vitest specs then has them type-checked under its
-# tsconfig.vitest.json, which must extend lint/web's (test/web/typecheck-specs.mjs).
-# PHP is set up first when a script needs it (php-version).
+# order, those joined by + at once (ci/Invoke-NpmScript.ps1). An app with Vitest specs
+# then has them type-checked under its tsconfig.vitest.json, which must extend lint/web's
+# (test/web/typecheck-specs.mjs). PHP is set up first when a script needs it (php-version).
 #
 #   web:
 #     uses: jwill89/shared-tooling/.github/workflows/web.yml@v1.0.0
 #     with:
 #       dir: web
-#       scripts: lint typecheck format:check test build
+#       scripts: lint+typecheck+format:check test build
 #       fontawesome: true
 #       artifact-path: web/dist
 #     secrets:
@@ -28,9 +28,11 @@ on:
         type: string
         default: ''
       scripts:
-        description: npm scripts to run, in order, separated by spaces or newlines.
+        description: >-
+          npm scripts to run, in order, separated by spaces or newlines. Those joined by +
+          run at once, so none of them may write a file another reads.
         type: string
-        default: lint typecheck format:check test build
+        default: lint+typecheck+format:check test build
       fontawesome:
         description: Install from the Font Awesome Pro registry (needs the FONTAWESOME_TOKEN secret, which callers pass from their FONTAWESOME_NPM_TOKEN).
         type: boolean
@@ -111,11 +113,7 @@ jobs:
         env:
           SCRIPTS: ${{ inputs.scripts }}
         run: |
-          foreach ($script in -split $env:SCRIPTS) {
-            $env:SCRIPT = $script
-            & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "npm run $script" -Command 'npm run "$SCRIPT"' -Group
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          & "$env:CI_TOOLS/Invoke-NpmScript.ps1" -Script $env:SCRIPTS
 
       # After the scripts, so a spec that imports generated code finds it.
       - name: Specs type-check

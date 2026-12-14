@@ -31,7 +31,8 @@ BeforeAll {
             'api repos/owner/app/dependabot/alerts*' { }
             'variable get CI_RUNNER' { if ($fake.Runner) { $fake.Runner } else { $global:LASTEXITCODE = 1 } }
             'run list --commit *' { $answer = Get-Next -Key 'RunList'; $global:LASTEXITCODE = $answer.Code; $answer.Text }
-            'run view * --json*' { Get-Next -Key 'RunView' }
+            # An answer that is a script block does something first: a push from elsewhere, say.
+            'run view * --json*' { $answer = Get-Next -Key 'RunView'; if ($answer -is [scriptblock]) { & $answer } else { $answer } }
             'run view * --log-failed' { $fake.FailedLog }
             default { throw "gh $call wasn't expected" }
         }
@@ -122,14 +123,23 @@ BeforeAll {
         [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines.ToArray(); Output = ($lines + $fake.Hosted) -join "`n"; Thrown = $thrown }
     }
 
+    # Pushes one more commit to a repo's origin from another clone of it.
+    function Push-FromElsewhere {
+        param([pscustomobject] $Made)
+        $other = Join-Path $Made.Root 'other'
+        Invoke-Checked { git clone --quiet $Made.Origin $other 2>&1 }
+        Invoke-Checked { git -C $other commit --quiet --allow-empty -m 'Pushed from elsewhere' }
+        Invoke-Checked { git -C $other push --quiet 2>&1 }
+    }
+
     # A run as gh run list gives it, and as gh run view gives it.
     $runs = @{ Code = 0; Text = '[{ "databaseId": 11, "workflowName": "CI", "url": "https://github.com/owner/app/actions/runs/11" }]' }
     function Get-View {
-        param([string] $Status = 'completed', [string] $Conclusion = 'success')
+        param([string] $Status = 'completed', [string] $Conclusion = 'success', [string] $Job = $Conclusion)
         @{
             status     = $Status
             conclusion = $Conclusion
-            jobs       = @(@{ databaseId = 1; name = 'lint'; status = 'completed'; conclusion = $Conclusion; startedAt = '2026-12-01T10:00:00Z'; completedAt = '2026-12-01T10:00:12Z' })
+            jobs       = @(@{ databaseId = 1; name = 'lint'; status = 'completed'; conclusion = $Job; startedAt = '2026-12-01T10:00:00Z'; completedAt = '2026-12-01T10:00:12Z' })
         } | ConvertTo-Json -Depth 4
     }
 }
@@ -244,10 +254,7 @@ Describe 'Invoke-Push.ps1' {
 
     It 'stops on a branch behind its remote' {
         $made = Initialize-Pushable
-        $other = Join-Path $made.Root 'other'
-        Invoke-Checked { git clone --quiet $made.Origin $other 2>&1 }
-        Invoke-Checked { git -C $other commit --quiet --allow-empty -m 'Pushed from elsewhere' }
-        Invoke-Checked { git -C $other push --quiet 2>&1 }
+        Push-FromElsewhere -Made $made
         $run = Invoke-Push -Repo $made.Repo
         $run.Code | Should -Be 1
         $run.Lines | Should -Contain 'The branch is 1 commit(s) behind origin/main. Pull first.'
@@ -380,6 +387,34 @@ Describe 'Invoke-Push.ps1' {
             $run.Lines | Should -Contain '  failure   lint (12 s)'
             $run.Lines | Should -Contain 'CI failed (failure): https://github.com/owner/app/actions/runs/11'
             $fake.Hosted | Should -Contain 'lint  Run eslint  error  boom'
+            $run.Lines | Should -Contain 'CI failed on the pushed commit.'
+        }
+
+        It 'says a canceled run was replaced, not failed, once a newer push has moved the branch' {
+            $made = Initialize-Pushable
+            $fake.RunView = { Push-FromElsewhere -Made $made; Get-View -Conclusion 'cancelled' }
+            $run = Invoke-Push -Repo $made.Repo
+            $run.Thrown | Should -BeNullOrEmpty
+            $run.Code | Should -Be 0 -Because $run.Output
+            $run.Lines[-1] | Should -Be 'CI was replaced: a newer push to origin/main canceled this run, and its own run checks these commits too.'
+            $run.Output | Should -Not -BeLikeExactly '*CI failed*'
+            $run.Output | Should -Not -BeLikeExactly '*CI passed*'
+        }
+
+        It 'fails on a canceled run when the branch has not moved' {
+            $fake.RunView = @(Get-View -Conclusion 'cancelled')
+            $made = Initialize-Pushable
+            $run = Invoke-Push -Repo $made.Repo
+            $run.Code | Should -Be 1
+            $run.Lines | Should -Contain 'CI failed (cancelled): https://github.com/owner/app/actions/runs/11'
+        }
+
+        It 'fails on a replaced run whose job had failed before it was canceled' {
+            $made = Initialize-Pushable
+            $fake.RunView = { Push-FromElsewhere -Made $made; Get-View -Conclusion 'cancelled' -Job 'failure' }
+            $run = Invoke-Push -Repo $made.Repo
+            $run.Code | Should -Be 1
+            $run.Lines | Should -Contain '  failure   lint (12 s)'
             $run.Lines | Should -Contain 'CI failed on the pushed commit.'
         }
 

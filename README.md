@@ -23,7 +23,7 @@ Folders are named `<purpose>/<target>`. A project uses only the folders for the 
 | `test/pwsh` | `Invoke-PesterSuite.ps1`, which runs the repo's Pester suites (every `*.Tests.ps1`) on a pinned Pester and holds them to a coverage floor, for `pwsh.yml` and `task shared:test:pwsh` alike | Every repo with PowerShell suites |
 | `repo` | `editorconfig` and `gitattributes`, copied in by `Sync-RepoFiles.ps1`, which also holds `CLAUDE.md` to its standard form; `Taskfile.yml`, the tasks every repo includes; `Update-SharedTooling.ps1` and `Test-SharedVersion.ps1`, which move a project to a release and check it stayed there; `Sync-RunsOn.ps1`, which writes and checks the `runs-on` lines that keep other repos' pull requests and Dependabot's branches off the self-hosted runners; `Test-ArtifactRetention.ps1`, which fails an artifact upload that doesn't say how long GitHub keeps it; `Update-ChangelogLinks.ps1`, which writes and checks the CHANGELOG's compare links; `Invoke-NpmAudit.ps1`, the npm audit of what a front end ships, honoring the `osv-scanner.toml` beside its lockfile, for `web.yml` and `task shared:web:audit` alike; `Invoke-VulnerabilityScan.ps1`, which scans every lockfile with OSV-Scanner, for `osv.yml` and `task shared:vuln` alike; `Invoke-DependencyCheck.ps1`, which lists the updates Dependabot would open and takes the in-range ones (`task shared:deps`, `task shared:deps:update`), raising npm's ranges with `npm-take-updates.mjs`; `Sync-DependabotAlerts.ps1`, which holds Dependabot's alerts to the `osv-scanner.toml` files (`task shared:deps:alerts`); `Invoke-Push.ps1`, which takes those updates, pushes and follows CI to its verdict (`task shared:push`); the modules the scripts share: `Utf8Output.psm1`, which reads git's, gh's and npm's output as UTF-8, `Version.psm1`, which compares versions, reads npm ranges and finds the shared workflow refs, and `OsvScannerConfig.psm1`, which reads an `osv-scanner.toml`'s entries; `dependabot.example.yml` and `osv-scanner.example.toml` | Every repo |
 | [`runner`](runner/README.md) | Self-hosted Actions runners on a Windows machine: `CiRunner.psm1` runs the scaler (`scaler/`), which starts a fresh container (`Dockerfile`) for each job GitHub assigns a repo, side by side up to a limit, in a WSL distro of its own (`setup-host.sh`) | The repos whose `CI_RUNNER` variable is set |
-| `ci` | What the workflows share: `Invoke-CiCheck.ps1`, which runs each check and records it for the run's report; `Complete-CiReport.ps1` and `Merge-CiReport.ps1`, which build that report; `Get-CiReport.ps1`, which prints a run's report (`task shared:ci:report`); `Get-ChangedArea.ps1`, which says which of a repo's areas a change touches (`changes.yml`, `task shared:ci:changes`); `Invoke-NpmInstallScript.ps1`, which runs the install scripts an install with the Font Awesome token left out, once the token is gone; and `Invoke-CiShare.ps1`, which runs a command with the CPUs a job on the self-hosted runners has (`task shared:ci:share`) | Every repo's CI |
+| `ci` | What the workflows share: `Invoke-CiCheck.ps1`, which runs each check and records it for the run's report; `Complete-CiReport.ps1` and `Merge-CiReport.ps1`, which build that report; `Get-CiReport.ps1`, which prints a run's report (`task shared:ci:report`); `Get-ChangedArea.ps1`, which says which of a repo's areas a change touches (`changes.yml`, `task shared:ci:changes`); `Invoke-NpmScript.ps1`, which runs a front end's npm scripts for `web.yml`, those joined by `+` at once; `Invoke-NpmInstallScript.ps1`, which runs the install scripts an install with the Font Awesome token left out, once the token is gone; and `Invoke-CiShare.ps1`, which runs a command with the CPUs a job on the self-hosted runners has (`task shared:ci:share`) | Every repo's CI |
 | `.github/workflows` | Reusable workflows: `changes.yml`, `web.yml`, `e2e.yml`, `go.yml`, `php.yml`, `python.yml`, `dotnet.yml`, `pwsh.yml`, `docs.yml`, `osv.yml`, `report.yml`; and in `.github/actions`, `node-install`, the front end's install `web.yml` and `e2e.yml` share | Every repo's CI |
 | [`standards`](standards/README.md) | The rules every project follows, by area, each marked with how it is checked; `README.md` is the index | Every repo's `CLAUDE.md` imports `@shared/standards/README.md` |
 
@@ -102,23 +102,24 @@ And per stack (each folder's README has the detail):
       permissions: { contents: read, actions: read }
       with:
         areas: |
-          app: web/** !web/**/*.md **/*.go go.mod go.sum
+          web: web/** !web/**/*.md
+          go: '**/*.go' go.mod go.sum web/index.html
     web:
       needs: changes
-      if: fromJSON(needs.changes.outputs.areas).app
+      if: fromJSON(needs.changes.outputs.areas).web
       uses: jwill89/shared-tooling/.github/workflows/web.yml@v1.0.0
       with:
         dir: web
+        scripts: lint+typecheck+format:check test:coverage build
         fontawesome: true
-        artifact-path: web/dist
       secrets:
         FONTAWESOME_TOKEN: ${{ secrets.FONTAWESOME_NPM_TOKEN }}
     go:
-      needs: [changes, web]
-      if: fromJSON(needs.changes.outputs.areas).app
+      needs: changes
+      if: fromJSON(needs.changes.outputs.areas).go
       uses: jwill89/shared-tooling/.github/workflows/go.yml@v1.0.0
       with:
-        download-artifact: web-dist
+        embed-stand-in: web/index.html
     scripts:
       needs: changes
       if: fromJSON(needs.changes.outputs.areas).scripts
@@ -136,7 +137,17 @@ And per stack (each folder's README has the detail):
       permissions: { contents: read, actions: read }
   ```
 
-  - **Areas:** an area is a name and the globs of its files (`**` any folders, `*` within one name, `!` to take files out). A push is compared with the newest commit of the branch whose CI passed, so what a failed or canceled run changed is checked by the next; a pull request with its base. Every job runs when CI's own files, `shared`, the Taskfile or the editor settings change, when a changed file matches no area and isn't one `ignore` passes over (Markdown, the license), and on any other event. `scripts` (PowerShell files) and `lockfiles` come with every repo; `docs` always runs. A job whose `if:` asks for an area the list doesn't have fails the `changes` job, rather than never running. A binary that embeds the front end's build puts both in one area, as above. `task shared:ci:changes` prints which jobs a push of the working tree would run.
+  - **Areas:** an area is a name and the globs of its files (`**` any folders, `*` within one name, `!` to take files out). A push is compared with the newest commit of the branch whose CI passed, so what a failed or canceled run changed is checked by the next; a pull request with its base. Every job runs when CI's own files, `shared`, the Taskfile or the editor settings change, when a changed file matches no area and isn't one `ignore` passes over (Markdown, the license), and on any other event. `scripts` (PowerShell files) and `lockfiles` come with every repo; `docs` always runs. A job whose `if:` asks for an area the list doesn't have fails the `changes` job, rather than never running. `task shared:ci:changes` prints which jobs a push of the working tree would run.
+  - **At once:** `web.yml` runs the `scripts` in order, and those joined by `+` at the same time, each one's output printed whole as it ends; when one fails the rest of its set still finish, and nothing after the set runs. Join only checks that read the source, not one that writes a file another reads.
+  - **A Go server that embeds the front end** needn't wait for the web job, as above: `embed-stand-in` puts one file where the build would go, which is enough to lint, test and compile the server. Each side is then an area of its own, with that file in the Go one, and an end-to-end suite, which builds the front end and runs the server with it, needs both. A Go test that reads what the build makes keeps `needs: [changes, web]` and `download-artifact: web-dist`, with both sides in one area.
+  - **A Go package the race detector makes slow** for nothing, since its tests do one thing at a time, goes in `go.yml`'s `race-except`, with the tests that do several things at once, which stay under the detector ([testing.md](standards/testing.md#go)):
+
+    ```yaml
+    race-except: |
+      # Each test migrates an empty database; this one alone has two connections at once.
+      ./internal/db TestTwoWriters
+    ```
+
   - **A job after a job that may be skipped**, such as a release job or an end-to-end suite after the apps it tests, says how it runs, since a skipped need skips it otherwise: `if: ${{ !failure() && !cancelled() && github.event_name == 'push' }}`, or `!failure() && !cancelled() && (fromJSON(needs.changes.outputs.areas).web || fromJSON(needs.changes.outputs.areas).api)`.
   - **The report:** every shared workflow runs its checks through `ci/Invoke-CiCheck.ps1`, which marks the lines a failing check names and writes the failure to the job's summary. `report.yml` merges a run's failures into one report at the head of the run's page and in its `ci-report` artifact: each failed job, the step it stopped at, each failed check with the files and lines it names, the values of the variables its command used that the shared workflows set, and its last lines of output, with each failed check's whole log beside it; a URL's user and password show as `***`, since anyone who can read a public repo can download the artifact. `task shared:ci:report` prints the branch's latest report, the first thing to read when CI fails. A project's own job runs its checks the same way: `env: { CI_TOOLS: ${{ github.workspace }}/shared/ci }`, each check as `& "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name '<name>' -Command '<command>'` in a `pwsh` step, adding `-Variable NAME` for each variable of its own whose value the report may hold, and the two report steps the shared workflows end with.
 

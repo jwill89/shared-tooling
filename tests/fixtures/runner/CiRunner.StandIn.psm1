@@ -22,6 +22,16 @@ function Wait-CiRunner {
     Write-StandInCall -Name 'Wait-CiRunner'
 }
 
+function Wait-CiIdleStop {
+    <#
+    .SYNOPSIS
+    Writes its name to the log, as waiting out an idle stop, and says the runners are still
+    running unless CI_RUNNER_STANDIN_STOPPING is set.
+    #>
+    Write-StandInCall -Name 'Wait-CiIdleStop'
+    -not $env:CI_RUNNER_STANDIN_STOPPING
+}
+
 function Get-CiRunnerStatus {
     <#
     .SYNOPSIS
@@ -43,4 +53,4 @@ function Stop-CiRunner {
     }
 }
 
-Export-ModuleMember -Function Wait-CiRunner, Get-CiRunnerStatus, Stop-CiRunner
+Export-ModuleMember -Function Wait-CiRunner, Wait-CiIdleStop, Get-CiRunnerStatus, Stop-CiRunner

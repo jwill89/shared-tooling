@@ -8,12 +8,22 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `go.yml` takes `race-except`, for a package the race detector makes slow for nothing: its tests run without the detector, then those its line names, the ones that do several things at once, run under it. The coverage floor counts every run. A package that isn't in the module or a pattern that matches no test fails, so a rename can't leave a test unchecked. A database package whose tests each migrate an empty file went from 256 s to 21 s, with the same coverage. `standards/testing.md` says which packages may be in it; the rest stay under the detector.
+- `go.yml` takes `embed-stand-in`, a file such as `web/index.html` put where the front end's build would go, so the Go job of a server that embeds its front end needn't wait for the web job, and the two sides can be separate areas. README.md's CI example shows both.
+- `web.yml`'s `scripts` runs the scripts joined by `+` at the same time (`lint+typecheck+format:check test:coverage build`), each one's output printed whole as it ends. When one fails, the rest of its set still finish and report. A list without a `+` runs as before.
+
 ### Changed
 
+- The golangci template sets `run.allow-parallel-runners`, so `task check` in one repo no longer fails with "parallel golangci-lint is running" while another repo's runs. `task shared:update` rewrites each module's `.golangci.yml` with it.
+- `web.yml` runs `lint`, `typecheck` and `format:check` at the same time for a project that leaves `scripts` out.
 - `repo/dependabot.example.yml` and `standards/packages.md` no longer hold vue-tsc at 3.3.13: 3.4.1 checks a template with a `//` in a static attribute, which 3.3.14 stopped checking. A project on 3.4.1 can drop its own skip of 3.3.14.
 
 ### Fixed
 
+- `task push` no longer says CI failed when a newer push to the branch canceled the run it was following: it says the run was replaced, and that the newer one checks these commits too. A run canceled by hand, or with a job that had already failed, still fails.
+- `task shared:runner:start`, and `task push` before it pushes, start the runners again when they were just stopping for want of jobs. They said the runners were running, and the pushed jobs then waited for runners that had gone. A start asked for while they run also keeps them up for another `IdleMinutes`.
 - `dotnet.yml` builds with the SDK its `dotnet-version` input names on GitHub's runners too. Their image holds newer ones, and the newest was used, so a Dependabot branch was checked by .NET 11's analyzers and could fail on a warning no other run reports.
 
 ## [4.2.0] - 2026-12-13

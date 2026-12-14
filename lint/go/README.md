@@ -36,6 +36,10 @@ linters:
 
 How it merges: mappings merge key by key, lists append what they don't already hold (exclusion rules always append), and any other value replaces the template's. `linters.disable` takes those linters out of the template's `enable` list, since golangci-lint refuses one that is both, and a linter it names that the template doesn't enable, one of golangci-lint's standard set such as `errcheck`, stays in `disable`, which turns it off.
 
+## Side by side
+
+The template turns on `run.allow-parallel-runners`, since golangci-lint otherwise takes one lock for the whole machine and a second run gives up after a few seconds with "parallel golangci-lint is running". So `task check` can run in two repos at once.
+
 ## The tool itself
 
 `main.go` is its own Go module (with `gopkg.in/yaml.v3`), so a project's `go test ./...` and `golangci-lint run ./...` skip it. It's linted with its own template: `go run . -dir .` writes the `.golangci.yml` here.

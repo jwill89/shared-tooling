@@ -29,9 +29,11 @@
          don't wait in the queue.
       5. git push.
       6. Follows each workflow run the pushed commit started, printing each job as it
-         ends, and fails if a run fails, with the failed steps' log. A run still going
-         after -WaitMinutes is left to finish on its own, and runs gh can't list are said
-         to be unknown, never passed.
+         ends, and fails if a run fails, with the failed steps' log. A run canceled with
+         none of its jobs failed, once a newer push has moved the branch on, is said to be
+         replaced, not failed: the newer push's run checks these commits too. A run still
+         going after -WaitMinutes is left to finish on its own, and runs gh can't list are
+         said to be unknown, never passed.
 
     Majors are only listed at the end: Dependabot opens each alone, to be read first.
 
@@ -97,12 +99,27 @@ function Start-CiRunnerIfUsed {
     }
 }
 
+function Test-BranchMoved {
+    # Whether the remote branch is at another commit than $Sha. The fetch brings in a push
+    # made from elsewhere; one made from this repo has moved the tracking branch already, so
+    # a fetch that fails still leaves that answer.
+    param(
+        [Parameter(Mandatory)] [string] $Upstream,
+        [Parameter(Mandatory)] [string] $Sha
+    )
+    git fetch --quiet 2>$null
+    $now = Invoke-Utf8Output -ArgumentList $Upstream -ScriptBlock { param($Name) git rev-parse --verify --quiet $Name }
+    return $LASTEXITCODE -eq 0 -and $now -ne $Sha
+}
+
 function Wait-CiRun {
     # Follows the workflow runs commit $Sha started, printing each job as it ends to the
     # host; returns only whether every run passed, or $null when CI started none, gh
-    # couldn't list them, or a run was still going at the end.
+    # couldn't list them, a newer push to $Upstream replaced them, or a run was still going
+    # at the end.
     param(
         [Parameter(Mandatory)] [string] $Sha,
+        [Parameter(Mandatory)] [string] $Upstream,
         [Parameter(Mandatory)] [int] $Minutes
     )
     $deadline = (Get-Date).AddMinutes($Minutes)
@@ -142,6 +159,7 @@ function Wait-CiRun {
 
     $reported = @{}
     $done = @{}
+    $jobFailed = @{}
     while ($done.Count -lt $runs.Count -and (Get-Date) -lt $deadline) {
         foreach ($run in $runs | Where-Object { -not $done.ContainsKey($_.databaseId) }) {
             $view = gh run view $run.databaseId --json 'status,conclusion,jobs' 2>$null | ConvertFrom-Json
@@ -152,6 +170,9 @@ function Wait-CiRun {
                 $reported[$job.databaseId] = $true
                 $took = if ($job.startedAt -and $job.completedAt) { ' ({0:N0} s)' -f ([datetime] $job.completedAt - [datetime] $job.startedAt).TotalSeconds } else { '' }
                 Write-Host ('  {0,-9} {1}{2}' -f $job.conclusion, $job.name, $took)
+                if ($job.conclusion -notin 'success', 'skipped', 'neutral', 'cancelled') {
+                    $jobFailed[$run.databaseId] = $true
+                }
             }
             if ($view.status -eq 'completed') {
                 $done[$run.databaseId] = $view.conclusion
@@ -166,6 +187,16 @@ function Wait-CiRun {
         return $null
     }
     $failed = @($runs | Where-Object { $done[$_.databaseId] -notin 'success', 'skipped', 'neutral' })
+    # A workflow that keeps one run a branch cancels the older when a newer commit is pushed.
+    # A run canceled by hand, or by a job's time limit, leaves the branch where it was.
+    $canceled = @($failed | Where-Object { $done[$_.databaseId] -eq 'cancelled' -and -not $jobFailed[$_.databaseId] })
+    if ($canceled -and (Test-BranchMoved -Upstream $Upstream -Sha $Sha)) {
+        $canceled | ForEach-Object { Write-Host "$($_.workflowName) was replaced: a newer push to $Upstream canceled this run, and its own run checks these commits too." }
+        $failed = @($failed | Where-Object { $_ -notin $canceled })
+        if (-not $failed) {
+            return $null
+        }
+    }
     foreach ($run in $failed) {
         Write-Host "`n$($run.workflowName) failed ($($done[$run.databaseId])): $($run.url)"
         gh run view $run.databaseId --log-failed 2>$null | Select-Object -Last 60 | Out-Host
@@ -268,7 +299,7 @@ try {
     # 6. CI's verdict.
     if (-not $NoWait) {
         Write-Step 'Following CI...'
-        $passed = Wait-CiRun -Sha $sha -Minutes $WaitMinutes
+        $passed = Wait-CiRun -Sha $sha -Upstream $upstream -Minutes $WaitMinutes
         if ($passed -eq $false) {
             $hint = if ($committedUpdates) { ' If the chore(deps) commit is the cause, git revert it and push.' } else { '' }
             Exit-Push "CI failed on the pushed commit.$hint"

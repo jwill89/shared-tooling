@@ -7,6 +7,11 @@
 # the project's own .golangci.local.yml on top. Edit that file, not the generated one.
 version: "2"
 
+run:
+  # golangci-lint otherwise holds one lock for the whole machine, so a run in one module
+  # fails ("parallel golangci-lint is running") while another module's goes on.
+  allow-parallel-runners: true
+
 linters:
   enable:
     - bodyclose # a response body left open leaks the connection

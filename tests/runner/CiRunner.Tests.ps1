@@ -58,8 +58,13 @@
 #   Start-CiRunner's loop
 #                  with everything it calls mocked and a clock each pass moves on: an
 #                  upkeep that fails before a due refresh tries neither again for six
-#                  hours, a refresh that fails is tried again six hours later, and one
-#                  that passes isn't tried again that week
+#                  hours, a refresh that fails is tried again six hours later, one that
+#                  passes isn't tried again that week, and a start asked for while it runs
+#                  keeps it up another IdleMinutes
+#   Wait-CiIdleStop
+#                  with the loop's files written by hand and the task mocked: runners that
+#                  are up stay up, a stop that has begun is waited out until its task ends,
+#                  one called off counts as running, and one that never ends fails
 #
 # Nothing here starts WSL, Docker or gh, and gh need not be installed: the module's calls to
 # it reach a function in the module's scope, which the tests that make them mock.
@@ -1210,6 +1215,8 @@ Describe 'The upkeep''s schedule' {
             $loopConfig = Join-Path $scratch 'loop-runners.psd1'
             Set-Content -LiteralPath $loopConfig -Value "@{`n    Owner = 'owner'`n    Repos = @('app')`n    IdleMinutes = 10`n}"
             $log = Join-Path $logDir 'supervisor.log'
+            $wantedFile = & $module { $script:WantedPath }
+            $stopping = & $module { $script:StoppingPath }
             $clock = @{ Now = $t0 }
             $scene = @{ Refreshed = $null; Until = $t0; CacheFails = $false; RefreshFails = $false }
             $upkeeps = [System.Collections.Generic.List[datetime]]::new()
@@ -1243,15 +1250,20 @@ Describe 'The upkeep''s schedule' {
             Mock Set-CiLimit -ModuleName CiRunner { [pscustomobject]@{ MaxJobs = 1; Cpus = 2; AllowedCpus = '0-1'; Memory = 2GB; JobCpus = 2 } }
             Mock Start-ThreadJob -ModuleName CiRunner { [pscustomobject]@{ State = 'Running' } }
             Mock Remove-Job -ModuleName CiRunner -RemoveParameterType Job { }
-            foreach ($name in 'Get-CiLoop', 'Get-CiUnsafeRepo', 'Wait-CiDocker', 'Remove-CiGitHubRunner', 'Get-CiScalerSetting', 'Invoke-CiDistro', 'Limit-CiPageCache', 'Stop-CiScaler', 'Stop-CiStack') {
+            foreach ($name in 'Get-CiLoop', 'Get-CiUnsafeRepo', 'Wait-CiDocker', 'Remove-CiGitHubRunner', 'Get-CiScalerSetting', 'Invoke-CiDistro', 'Limit-CiPageCache', 'Stop-CiScaler') {
                 Mock $name -ModuleName CiRunner { }
             }
 
-            # Runs the loop from $t0, with a job running until -Until hours, until it stops
-            # itself; returns the hours at which each upkeep after the start's own and each
-            # refresh began, and what supervisor.log took.
+            # Whether the mark of an idle stop was there as the stop ran.
+            $marked = [System.Collections.Generic.List[bool]]::new()
+            Mock Stop-CiStack -ModuleName CiRunner { $marked.Add((Test-Path -LiteralPath $stopping)) }
+
+            # Runs the loop from $t0, with a job running until -Until hours and a start asked
+            # for at -Wanted, until it stops itself; returns the hours at which each upkeep
+            # after the start's own and each refresh began, the hour it ended, and what
+            # supervisor.log took.
             function Invoke-Loop {
-                param([double] $Until, [AllowNull()] $Refreshed, [switch] $CacheFails, [switch] $RefreshFails)
+                param([double] $Until, [AllowNull()] $Refreshed, [switch] $CacheFails, [switch] $RefreshFails, [AllowNull()] $Wanted)
                 $clock.Now = $t0
                 $scene.Until = $t0.AddHours($Until)
                 $scene.Refreshed = if ($null -ne $Refreshed) { $t0.AddHours($Refreshed) }
@@ -1259,7 +1271,12 @@ Describe 'The upkeep''s schedule' {
                 $scene.RefreshFails = [bool] $RefreshFails
                 $upkeeps.Clear()
                 $refreshes.Clear()
-                Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+                $marked.Clear()
+                Remove-Item -LiteralPath $log, $wantedFile -ErrorAction SilentlyContinue
+                if ($null -ne $Wanted) {
+                    Set-Content -LiteralPath $wantedFile -Value 'a start'
+                    (Get-Item -LiteralPath $wantedFile).LastWriteTime = $t0.AddHours($Wanted)
+                }
                 # The loop sets the console's output encoding, for the scaler's log.
                 $encoding = [Console]::OutputEncoding
                 try {
@@ -1271,6 +1288,7 @@ Describe 'The upkeep''s schedule' {
                 [pscustomobject]@{
                     Upkeeps   = & $hours @($upkeeps | Select-Object -Skip 1)
                     Refreshes = & $hours $refreshes
+                    Ended     = [math]::Round(($clock.Now - $t0).TotalHours, 2)
                     Noted     = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join ' | '
                 }
             }
@@ -1301,5 +1319,83 @@ Describe 'The upkeep''s schedule' {
             $run.Refreshes | Should -Be '3'
             $run.Upkeeps | Should -Be '3, 9'
         }
+
+        It 'stops itself ten idle minutes after the last job, marking the stop while it runs' {
+            # A mark a killed loop left is cleared as this one starts.
+            Set-Content -LiteralPath $stopping -Value '1'
+            $run = Invoke-Loop -Until 1
+            $run.Ended | Should -Be 1
+            $run.Noted | Should -Match 'No job has run for 10 minutes, so the runners are stopping'
+            $marked | Should -Be $true
+            Test-Path -LiteralPath $stopping | Should -BeFalse
+        }
+
+        It 'stays up another ten minutes after a start asked for while it runs' {
+            (Invoke-Loop -Until 1 -Wanted 2).Ended | Should -Be 2.17
+        }
+
+        It 'passes over a start asked for before the last job' {
+            (Invoke-Loop -Until 1 -Wanted 0.5).Ended | Should -Be 1
+        }
+    }
+}
+
+Describe 'Wait-CiIdleStop' {
+    BeforeAll {
+        # The task is never this machine's own, and Linux has no such command to mock.
+        & $module { function script:Get-ScheduledTask { throw 'Get-ScheduledTask has no mock here.' } }
+        $wantedFile = & $module { $script:WantedPath }
+        $stopping = & $module { $script:StoppingPath }
+        # What each second waited does, in turn: the last answer holds for every one after.
+        $scene = @{ Steps = @(); At = 0; Now = [datetime]::new(2026, 12, 1, 10, 0, 0); Loop = $null; Task = 'Running' }
+        Mock Get-Date -ModuleName CiRunner { $scene.Now }
+        Mock Start-Sleep -ModuleName CiRunner {
+            $scene.Now = $scene.Now.AddSeconds($Seconds)
+            if ($scene.At -lt $scene.Steps.Count) {
+                & $scene.Steps[$scene.At]
+            }
+            $scene.At++
+        }
+        Mock Get-CiLoop -ModuleName CiRunner { $scene.Loop }
+        Mock Get-ScheduledTask -ModuleName CiRunner { [pscustomobject]@{ State = $scene.Task } }
+    }
+
+    BeforeEach {
+        Remove-Item -LiteralPath $wantedFile, $stopping -ErrorAction SilentlyContinue
+        $scene.Steps = @()
+        $scene.At = 0
+        $scene.Loop = [pscustomobject]@{ Id = 1 }
+        $scene.Task = 'Running'
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $wantedFile, $stopping -ErrorAction SilentlyContinue
+        & $module { Remove-Item -LiteralPath Function:script:Get-ScheduledTask -ErrorAction SilentlyContinue }
+    }
+
+    It 'notes the start and says the runners are running, waiting for nothing' {
+        Wait-CiIdleStop | Should -BeTrue
+        Test-Path -LiteralPath $wantedFile | Should -BeTrue
+        $scene.At | Should -Be 0
+    }
+
+    It 'waits out a stop that has begun until its task has ended, and says they stopped' {
+        Set-Content -LiteralPath $stopping -Value '1'
+        $scene.Steps = { }, { $scene.Loop = $null; Remove-Item -LiteralPath $stopping }, { $scene.Task = 'Ready' }
+        Wait-CiIdleStop 6>$null | Should -BeFalse
+        $scene.At | Should -Be 3
+    }
+
+    It 'says they are running when the loop calls the stop off' {
+        Set-Content -LiteralPath $stopping -Value '1'
+        $scene.Steps = , { Remove-Item -LiteralPath $stopping }
+        Wait-CiIdleStop 6>$null | Should -BeTrue
+        $scene.At | Should -Be 1
+    }
+
+    It 'fails when the stop never ends' {
+        Set-Content -LiteralPath $stopping -Value '1'
+        { Wait-CiIdleStop -TimeoutSeconds 5 6>$null } | Should -Throw 'The runners were still stopping after 5 s; task shared:runner:stop ends them*'
+        $scene.At | Should -Be 5
     }
 }

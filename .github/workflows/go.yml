@@ -6,10 +6,11 @@ name: Go
 # which `task shared:go:coverage` runs), and an optional build.
 #
 #   go:
-#     needs: web   # when the binary embeds the front end's build
 #     uses: jwill89/shared-tooling/.github/workflows/go.yml@v1.0.0
 #     with:
-#       download-artifact: web-dist
+#       # When the binary embeds the front end's build; or, to wait for the real one,
+#       # needs: web, with download-artifact: web-dist.
+#       embed-stand-in: web/index.html
 #       download-path: web/dist
 #       coverage-floor: 62.5
 #       coverage-exclude: /internal/db/
@@ -45,6 +46,16 @@ on:
         description: Run the tests under the race detector.
         type: boolean
         default: true
+      # A package of tests that do one thing at a time has no race to find, and a database
+      # driver written in Go runs many times slower under the detector.
+      race-except:
+        description: >-
+          Packages whose tests run without the race detector, one per line, each followed by
+          go test's -run pattern for its tests that stay under it, those that do several
+          things at once (./internal/db TestTwoWriters). A line starting with # is a comment,
+          which says why the package is here.
+        type: string
+        default: ''
       coverage-floor:
         description: The lowest statement coverage allowed, in percent. 0 reports without failing.
         type: number
@@ -70,9 +81,17 @@ on:
         type: string
         default: ''
       download-path:
-        description: Where the artifact goes, relative to the repo.
+        description: Where the artifact, or embed-stand-in's file, goes, relative to the repo.
         type: string
         default: web/dist
+      embed-stand-in:
+        description: >-
+          A file put in download-path in place of the front end's build that the binary
+          embeds, when no artifact is downloaded, so this job needn't wait for the web job
+          (web/index.html, for tests that read the page). What the build input makes then
+          embeds only that file, which shows that it compiles; nothing may ship it.
+        type: string
+        default: ''
       build:
         description: A build command to run last, in the module's folder.
         type: string
@@ -112,6 +131,17 @@ jobs:
         with:
           name: ${{ inputs.download-artifact }}
           path: ${{ inputs.download-path }}
+
+      - name: Stand-in for the front end's build
+        if: inputs.embed-stand-in != '' && inputs.download-artifact == ''
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        env:
+          STAND_IN: ${{ inputs.embed-stand-in }}
+          EMBED_PATH: ${{ inputs.download-path }}
+        run: |
+          mkdir -p "$EMBED_PATH"
+          cp "$STAND_IN" "$EMBED_PATH/"
 
       - name: Ubuntu packages
         if: inputs.apt-packages != ''
@@ -172,12 +202,13 @@ jobs:
         shell: pwsh
         env:
           RACE: ${{ inputs.race && '-Race' || '' }}
+          RACE_EXCEPT: ${{ inputs.race-except }}
           COVERPKG: ${{ inputs.coverpkg }}
           FLOOR: ${{ inputs.coverage-floor }}
           EXCLUDE: ${{ inputs.coverage-exclude }}
           COVERAGE_SCRIPT: ${{ github.workspace }}/${{ inputs.shared-path }}/test/go/Invoke-GoCoverage.ps1
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Tests and coverage floor' -Command 'pwsh -NoProfile -File "$COVERAGE_SCRIPT" -Path . -Floor "$FLOOR" -Exclude "$EXCLUDE" -CoverPkg "$COVERPKG" $RACE'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Tests and coverage floor' -Command 'pwsh -NoProfile -File "$COVERAGE_SCRIPT" -Path . -Floor "$FLOOR" -Exclude "$EXCLUDE" -CoverPkg "$COVERPKG" -RaceExcept "$RACE_EXCEPT" $RACE'
 
       - name: Build
         if: inputs.build != ''

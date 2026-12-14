@@ -73,6 +73,8 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 ## Go
 
 - CI runs `go test -race -shuffle=on ./...` with a coverage profile and the floor, through `go.yml`. [CI]
+- The race detector stays on for every package that serves requests, runs goroutines or holds shared state: it finds two goroutines touching the same data, which a test without it passes over. [review]
+- Only a package whose tests do one thing at a time, and which the detector makes slow, such as a database package that migrates an empty file for each test, goes in `go.yml`'s `race-except`, with a comment there saying why. Its line names the package's tests that do several things at once, which stay under the detector; a new test of that kind is added to the line in the same change. [review]
 - On the self-hosted runners a job's `GOMAXPROCS` is its share of the CPUs, so `go test` runs that many packages at once, and each package that many parallel tests; a project sets neither `-p` nor `-parallel` above it. [review]
 - Locally `go test ./...` is enough, since the race detector needs gcc. [review]
 - Decisions ("what should happen") live in pure functions, apart from the code that carries them out, so they test without the outside service; test them table-driven. [review]

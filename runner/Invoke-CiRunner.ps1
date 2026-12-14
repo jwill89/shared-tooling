@@ -12,9 +12,10 @@
     one set of runners with the same code, whatever release the repo is on.
 
     Start runs the task, which starts the WSL distro, Docker and the scaler, and waits until
-    the scaler is up; with the runners running already, it only says so. Stop stops the
-    scaler, removes every job container and shuts the distro down, which gives its memory
-    back to Windows. Status shows them.
+    the scaler is up. With the runners running already, it says so and keeps them up for
+    another IdleMinutes; if they are just stopping for want of jobs, it waits for that to
+    end and starts them again. Stop stops the scaler, removes every job container and shuts
+    the distro down, which gives its memory back to Windows. Status shows them.
 
 .PARAMETER Action
     Start, Stop or Status.
@@ -46,7 +47,7 @@ Import-Module -Name $Matches[1]
 
 switch ($Action) {
     'Start' {
-        if ($task.State -eq 'Running') {
+        if ($task.State -eq 'Running' -and (Wait-CiIdleStop)) {
             Write-Host 'The runners are running already.'
             return
         }
