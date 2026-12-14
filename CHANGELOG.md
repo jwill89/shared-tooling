@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-14
+
 ### Added
 
 - `go.yml` takes `race-except`, for a package the race detector makes slow for nothing: its tests run without the detector, then those its line names, the ones that do several things at once, run under it. The coverage floor counts every run. A package that isn't in the module or a pattern that matches no test fails, so a rename can't leave a test unchecked. A database package whose tests each migrate an empty file went from 256 s to 21 s, with the same coverage. `standards/testing.md` says which packages may be in it; the rest stay under the detector.
@@ -807,7 +809,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...HEAD
+[4.3.0]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/jwill89/shared-tooling/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/jwill89/shared-tooling/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/jwill89/shared-tooling/compare/v4.0.0...v4.0.1
