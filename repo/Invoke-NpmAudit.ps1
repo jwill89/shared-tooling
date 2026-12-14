@@ -14,7 +14,7 @@
     over for both.
 
     An [[IgnoredVulns]] entry passes an advisory over when its id is the advisory's GHSA id,
-    exactly as written, and its ignoreUntil is unset or still ahead. As in OSV-Scanner, a
+    exactly as written, and its effectiveUntil is unset or still ahead. As in OSV-Scanner, a
     date with no time runs out at the start of that day, local time, and an entry that has
     run out passes nothing over. Each advisory passed over is printed with the entry's
     reason, as OSV-Scanner prints each one it filters out. Only [[IgnoredVulns]] entries

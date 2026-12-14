@@ -8,6 +8,15 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `@jwill89/lint-web/tsconfig.app.json` turns on three of vue-tsc's template checks, which Vue's checker for TypeScript 7.1 always makes: `strictVModel` reports a component's `v-model` bound to a ref that can't hold everything it hands back, such as a field that empties to `undefined` on a ref typed `number`, and `checkUnknownComponents` and `checkUnknownDirectives` report a component or directive a template names that is neither imported nor declared in Vue's `GlobalComponents` or `GlobalDirectives`. A project's type-check can raise findings when it takes the release, most of all where it registers a component for every template without declaring it; its own `vueCompilerOptions` can turn any of the three off (`lint/web/README.md`, What vue-tsc checks in a template).
+- `task shared:web:audit`, `web.yml`'s audit step and `task shared:deps:alerts` read `effectiveUntil` in an `osv-scanner.toml`, OSV-Scanner's new name for `ignoreUntil`. They passed over it before, so an entry dated with it never ran out there. `ignoreUntil` is still read, though OSV-Scanner warns that it is deprecated, and where an entry has both, `effectiveUntil` decides, as it does for the scanner.
+
+### Changed
+
+- `repo/osv-scanner.example.toml` dates its entries with `effectiveUntil`. A project's own files can take the new name once it is on this release.
+
 ## [4.1.0] - 2026-12-13
 
 ### Added

@@ -2,10 +2,12 @@
  * Loads every config and preset projects import from here, each from its own folder's
  * install (lint/web's and test/a11y's node_modules), and fails when one doesn't load or
  * exports nothing. Then lints lint/web's fixtures with its ESLint and Stylelint configs
- * and fails unless each reports exactly the findings listed below, each as an error, and
- * type-checks a config that imports every export through the package's declarations.
+ * and fails unless each reports exactly the findings listed below, each as an error,
+ * type-checks its template fixtures against their own list, and type-checks a config that
+ * imports every export through the package's declarations.
  * What `task presets` and CI's web job run.
  */
+import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -182,6 +184,15 @@ const stylelintFixtures = [
   },
 ]
 
+// What vue-tsc reports on fixtures/templates under tsconfig.app.json, as `file code name`,
+// the name being the component, directive or property in question. Declared.vue binds and
+// names the same things rightly, so it reports nothing.
+const templateFindings = [
+  "NarrowModel.vue TS2322 'number | undefined'",
+  "UnknownComponent.vue TS2339 'MissingCard'",
+  "UnknownDirective.vue TS2339 'vMissing'",
+]
+
 /** The findings that differ from those expected, or none. */
 function compare(found, expected) {
   const missing = expected.filter((f) => !found.includes(f))
@@ -253,6 +264,25 @@ async function unshipped(dir) {
   return problems
 }
 
+/** What vue-tsc reports on fixtures/templates, each with the first name its message quotes. */
+function templateErrors() {
+  const vueTsc = fromWeb.resolve('vue-tsc/bin/vue-tsc.js')
+  const project = path.join(fixtures, 'templates', 'tsconfig.json')
+  const run = spawnSync(process.execPath, [vueTsc, '--noEmit', '--pretty', 'false', '-p', project], {
+    cwd: webDir,
+    encoding: 'utf8',
+  })
+  if (run.error) {
+    throw run.error
+  }
+  // A message's later lines, its detail, are indented.
+  const lines = `${run.stdout}${run.stderr}`.split(/\r?\n/).filter((line) => line && !line.startsWith(' '))
+  return lines.map((line) => {
+    const found = /^(?<file>.+?)\(\d+,\d+\): error (?<code>TS\d+): [^']*(?<name>'[^']*')/.exec(line)
+    return found ? `${path.basename(found.groups.file)} ${found.groups.code} ${found.groups.name}` : line
+  })
+}
+
 /** The type errors in fixtures/types, outside node_modules. */
 async function typeErrors() {
   const ts = (await fromWebInstall('typescript')).default
@@ -311,6 +341,7 @@ for (const fixture of stylelintFixtures) {
 for (const dir of ['lint/web', 'test/a11y']) {
   await check(`${dir} ships every file it exports or imports`, () => unshipped(dir))
 }
+await check('lint/web/tsconfig.app.json on fixtures/templates', () => compare(templateErrors(), templateFindings))
 await check('lint/web type declarations, from fixtures/types', typeErrors)
 await check('test/web/clock.js gives Date.now the monotonic clock', clockProblems)
 

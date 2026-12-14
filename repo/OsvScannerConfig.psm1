@@ -32,10 +32,12 @@ function Read-IgnoredVuln {
     Until, Reason, and whether it is Active at -Now.
 
     .DESCRIPTION
-    As in OSV-Scanner, an ignoreUntil date with no time runs out at the start of that day,
-    local time, and an entry with no ignoreUntil never runs out. Only [[IgnoredVulns]]
-    tables are read: another table's keys stay out of them. An ignoreUntil that isn't a TOML
-    date throws, since a quoted date would otherwise never run out.
+    As in OSV-Scanner, an effectiveUntil date with no time runs out at the start of that day,
+    local time, and an entry with no effectiveUntil never runs out. ignoreUntil, its older
+    name, which OSV-Scanner warns is deprecated, is read the same way, and where an entry has
+    both, effectiveUntil decides. Only [[IgnoredVulns]] tables are read: another table's keys
+    stay out of them. A date of either name that isn't a TOML date throws, since a quoted
+    date would otherwise never run out.
 
     .PARAMETER File
     The osv-scanner.toml.
@@ -50,6 +52,8 @@ function Read-IgnoredVuln {
     )
 
     $entry = $null
+    # Whether the entry's effectiveUntil has been read, which an ignoreUntil can't then change.
+    $dated = $false
     foreach ($line in Get-Content -LiteralPath $File) {
         $text = $line.Trim()
         # Each table header ends the entry before it; only [[IgnoredVulns]] starts one.
@@ -58,6 +62,7 @@ function Read-IgnoredVuln {
                 $entry
             }
             $entry = $null
+            $dated = $false
             if ($text -match '^\[\[\s*IgnoredVulns\s*\]\]') {
                 $entry = [pscustomobject]@{ Id = $null; Until = $null; Reason = ''; Active = $true }
             }
@@ -66,16 +71,20 @@ function Read-IgnoredVuln {
         if (-not $entry -or $text -notmatch '^(?<key>[A-Za-z]+)\s*=\s*(?<value>.+)$') {
             continue
         }
+        $key = $Matches.key
         $value = ConvertFrom-TomlValue $Matches.value
-        switch -CaseSensitive ($Matches.key) {
+        switch -CaseSensitive ($key) {
             'id' { $entry.Id = [string]$value }
             'reason' { $entry.Reason = [string]$value }
-            'ignoreUntil' {
+            { $_ -cin 'effectiveUntil', 'ignoreUntil' } {
                 if ($value -isnot [datetimeoffset]) {
-                    throw "$File`: the ignoreUntil of $($entry.Id) isn't a TOML date ($value); write it as 2027-02-17, unquoted."
+                    throw "$File`: the $key of $($entry.Id) isn't a TOML date ($value); write it as 2027-02-17, unquoted."
                 }
-                $entry.Until = $value
-                $entry.Active = $value -gt $Now
+                if ($key -ceq 'effectiveUntil' -or -not $dated) {
+                    $entry.Until = $value
+                    $entry.Active = $value -gt $Now
+                }
+                $dated = $dated -or $key -ceq 'effectiveUntil'
             }
         }
     }

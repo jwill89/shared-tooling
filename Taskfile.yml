@@ -71,7 +71,7 @@ tasks:
       - go run github.com/rhysd/actionlint/cmd/actionlint@{{.ACTIONLINT_VERSION}}
 
   presets:
-    desc: Every lint/web config and test preset loads from its own install, each config lints lint/web/fixtures with the findings expected, the ESLint exports' declarations type-check, and each package ships what it exports or imports
+    desc: Every lint/web config and test preset loads from its own install, each config lints or type-checks lint/web/fixtures with the findings expected, the ESLint exports' declarations type-check, and each package ships what it exports or imports
     cmds:
       - node scripts/test-presets.mjs
 

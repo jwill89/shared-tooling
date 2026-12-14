@@ -16,7 +16,7 @@
 | `@jwill89/lint-web/prettier` | `semi: false`, `singleQuote: true`, `printWidth: 100`, `trailingComma: 'all'`, with type declarations for a `prettier.config.ts`. |
 | `@jwill89/lint-web/stylelint` | `stylelint-config-standard` and `stylelint-config-recommended-vue`, BEM-style kebab-case classes, kebab-case custom properties, grouped tokens. Named export `paletteRules(message)` adds the palette rule. |
 | `@jwill89/lint-web/stylelint/tailwind` | Tailwind 4's at-rules, with their preludes unchecked (`@apply p-4`), its functions in a value (`--alpha()`, `--spacing()`, `theme(--spacing-4)`), and its `--color-*: initial` custom properties, layered on the above. Tailwind 3's dotted `theme(colors.gray.200)` still fails `value-no-invalid`: Tailwind 4 reads the theme as custom properties, `var(--color-gray-200)`. |
-| `@jwill89/lint-web/tsconfig.app.json` | `@vue/tsconfig`'s DOM base with unused locals and parameters, switch fallthrough and unchecked indexes (`noUncheckedIndexedAccess`) checked. |
+| `@jwill89/lint-web/tsconfig.app.json` | `@vue/tsconfig`'s DOM base with unused locals and parameters, switch fallthrough and unchecked indexes (`noUncheckedIndexedAccess`) checked, and vue-tsc's checks of what a template binds and names (see "What vue-tsc checks in a template"). |
 | `@jwill89/lint-web/tsconfig.node.json` | The Node-side files (Vite, Vitest and Playwright configs): `@vue/tsconfig`'s base on ES2023 with Node's types, and the same checks as the app's. |
 | `@jwill89/lint-web/tsconfig.vitest.json` | What the Vitest specs add to the app's config: Node's and Vite's types, and an empty `exclude` so the specs the app config leaves out are taken in. A project's `tsconfig.vitest.json` extends the app's config and then this. |
 
@@ -29,6 +29,30 @@ No rule reports formatting. Each config ends with `eslint-config-prettier`, whic
 In the specs (anything under `__tests__/`, and any `*.spec.ts` or `*.test.ts`), both the Vue and the React config refuse `vi.waitFor` and `vi.waitUntil` called without a timeout, through `no-restricted-syntax` (`eslint-specs.js`): their own 1 s fails on a busy CI runner. Wait with `soon()` from `shared/test/web/wait.js`, or pass a timeout. A project that sets `no-restricted-syntax` for its specs replaces the rule, so it puts the shared entry first in its own, from `specWaitRules`, a named export of both configs: `'no-restricted-syntax': [...specWaitRules['no-restricted-syntax'], { selector: '…', message: '…' }]`.
 
 `curly` comes back on after `eslint-config-prettier`. In the old eslint-config, Prettier's list was last and switched it off, so it never ran; expect new findings when a project moves over (`eslint --fix` adds the braces).
+
+## What vue-tsc checks in a template
+
+`tsconfig.app.json` sets three of vue-tsc's own options, under `vueCompilerOptions`, which a project's config inherits through its `extends`:
+
+- `strictVModel`: what a component's `v-model` hands back fits what it is bound to. A number field that hands back `undefined` once it is emptied takes a ref typed `number | undefined`, not `number`.
+- `checkUnknownComponents` and `checkUnknownDirectives`: every component and directive a template names is imported, or declared where the app registers it for every template. One that is neither has no types, so nothing it is given is checked. The declaration goes in a file that is itself a module:
+
+  ```ts
+  // src/types/globals.d.ts
+  import type { FontAwesomeIcon } from '@fortawesome/vue-fontawesome'
+
+  declare module 'vue' {
+    interface GlobalComponents {
+      FontAwesomeIcon: typeof FontAwesomeIcon
+    }
+  }
+  ```
+
+  A directive goes in `GlobalDirectives`, under its name in a script: `v-focus` is `vFocus`.
+
+A project with more findings than it can fix at once sets an option to `false` in its own `tsconfig.app.json`, under `vueCompilerOptions`, and the others stay on.
+
+`strictTemplates` stays off: it also reports each attribute and listener a component passes on to its root element without declaring it, which Vue allows.
 
 ## Use it in a project
 
@@ -156,7 +180,7 @@ ESLint refuses two different copies of a plugin under one name. This package reg
 
 ## Changing a config
 
-`task presets` (`scripts/test-presets.mjs`) loads every config, then lints `fixtures/` with each and fails unless each reports exactly the findings it lists, every one an error. So a rule that goes missing, is misspelled or drops to a warning fails there, and a change to a rule changes that list, or a fixture, in the same change. It also type-checks `fixtures/types/eslint.config.ts`, which imports every export through the type declarations, and fails when a file the package exports or imports is missing from `files`.
+`task presets` (`scripts/test-presets.mjs`) loads every config, then lints `fixtures/` with each and fails unless each reports exactly the findings it lists, every one an error. So a rule that goes missing, is misspelled or drops to a warning fails there, and a change to a rule changes that list, or a fixture, in the same change. It also runs vue-tsc on `fixtures/templates` under `tsconfig.app.json`, held to a list of its own, type-checks `fixtures/types/eslint.config.ts`, which imports every export through the type declarations, and fails when a file the package exports or imports is missing from `files`.
 
 ## Updating
 

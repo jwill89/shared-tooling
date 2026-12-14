@@ -27,13 +27,13 @@ BeforeDiscovery {
     $picomatchDependents = '@vue-macros/common, fdir, tinyglobby, unplugin, unplugin-utils, vite, vue-router'
 
     # One [[IgnoredVulns]] entry as an osv-scanner.toml writes it; no Until leaves out its
-    # ignoreUntil.
+    # effectiveUntil.
     function ConvertTo-IgnoredVuln {
         param([string] $Id, [string] $Until, [string] $Reason = 'Build tooling only.')
 
         $lines = @('[[IgnoredVulns]]', "id = `"$Id`"")
         if ($Until) {
-            $lines += "ignoreUntil = $Until"
+            $lines += "effectiveUntil = $Until"
         }
         $lines += "reason = `"$Reason`""
         ($lines + '') -join "`n"
@@ -44,7 +44,7 @@ BeforeDiscovery {
     # doesn't (Lacks).
     $cases = @(
         @{
-            Name   = 'an advisory the file lists, with its ignoreUntil ahead, is passed over with its reason'
+            Name   = 'an advisory the file lists, with its effectiveUntil ahead, is passed over with its reason'
             Report = 'picomatch.json'
             Toml   = ConvertTo-IgnoredVuln -Id $picomatch -Until $ahead -Reason $picomatchReason
             Exit   = 0
@@ -62,7 +62,7 @@ BeforeDiscovery {
             Has    = @("Flagged only through what is passed over, so passed over too: $picomatchDependents")
         }
         @{
-            Name   = 'an entry whose ignoreUntil has passed passes nothing over'
+            Name   = 'an entry whose effectiveUntil has passed passes nothing over'
             Report = 'picomatch.json'
             Toml   = ConvertTo-IgnoredVuln -Id $picomatch -Until $yesterday -Reason $picomatchReason
             Exit   = 1
@@ -74,14 +74,14 @@ BeforeDiscovery {
             Lacks  = @('has been passed over')
         }
         @{
-            Name   = 'an entry runs out at the start of its ignoreUntil day, as OSV-Scanner''s does'
+            Name   = 'an entry runs out at the start of its effectiveUntil day, as OSV-Scanner''s does'
             Report = 'picomatch.json'
             Toml   = ConvertTo-IgnoredVuln -Id $picomatch -Until $todayText -Reason $picomatchReason
             Exit   = 1
             Has    = @("    Its osv-scanner.toml entry ran out on $todayText.")
         }
         @{
-            Name   = 'an entry with no ignoreUntil never runs out'
+            Name   = 'an entry with no effectiveUntil never runs out'
             Report = 'picomatch.json'
             Toml   = ConvertTo-IgnoredVuln -Id $picomatch -Until '' -Reason $picomatchReason
             Exit   = 0
@@ -109,11 +109,11 @@ BeforeDiscovery {
             Lacks  = @('A later entry.')
         }
         @{
-            Name   = 'an ignoreUntil written in quotes stops the audit, since it would never run out'
+            Name   = 'an effectiveUntil written in quotes stops the audit, since it would never run out'
             Report = 'picomatch.json'
-            Toml   = "[[IgnoredVulns]]`nid = `"$picomatch`"`nignoreUntil = `"$ahead`"`nreason = `"$picomatchReason`"`n"
+            Toml   = "[[IgnoredVulns]]`nid = `"$picomatch`"`neffectiveUntil = `"$ahead`"`nreason = `"$picomatchReason`"`n"
             Stops  = $true
-            Has    = @("the ignoreUntil of $picomatch isn't a TOML date ($ahead); write it as 2027-02-17, unquoted.")
+            Has    = @("the effectiveUntil of $picomatch isn't a TOML date ($ahead); write it as 2027-02-17, unquoted.")
             Lacks  = @('has been passed over')
         }
         @{

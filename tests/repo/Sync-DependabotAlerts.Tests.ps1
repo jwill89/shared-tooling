@@ -21,7 +21,7 @@ BeforeAll {
             'osv-scanner.toml'          = @"
 [[IgnoredVulns]]
 id = "GHSA-root-1"
-ignoreUntil = $ahead
+effectiveUntil = $ahead
 reason = "Build tooling only."
 
 [[IgnoredVulns]]
@@ -30,12 +30,12 @@ reason = "A later entry of the same id."
 
 [[IgnoredVulns]]
 id = "GHSA-expired"
-ignoreUntil = $yesterday
+effectiveUntil = $yesterday
 reason = "Ran out."
 
 [[IgnoredVulns]]
 id = "GHSA-long"
-ignoreUntil = $ahead
+effectiveUntil = $ahead
 reason = "$long"
 "@
             'web/osv-scanner.toml'      = "[[IgnoredVulns]]`nid = `"CVE-2026-0002`"`n"

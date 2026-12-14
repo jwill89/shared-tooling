@@ -15,11 +15,11 @@
     This holds the alerts to the files:
 
       - an open alert on a lockfile whose osv-scanner.toml names its advisory (by GHSA or
-        CVE id), with an ignoreUntil still ahead or none, is dismissed as a tolerable risk,
-        with the entry's reason as its comment. As in OSV-Scanner, an ignoreUntil runs out
+        CVE id), with an effectiveUntil still ahead or none, is dismissed as a tolerable risk,
+        with the entry's reason as its comment. As in OSV-Scanner, an effectiveUntil runs out
         at the start of its day, local time;
       - an alert dismissed that way (its comment starts "osv-scanner.toml") whose entry has
-        gone, or whose ignoreUntil has passed, is opened again, to be looked at with the
+        gone, or whose effectiveUntil has passed, is opened again, to be looked at with the
         scan.
 
     An alert dismissed by hand, or for any other reason, is left as it is. A repo with

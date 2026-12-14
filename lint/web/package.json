@@ -74,5 +74,9 @@
     "stylelint": {
       "optional": true
     }
+  },
+  "devDependencies": {
+    "vue": "^3.5.47",
+    "vue-tsc": "^3.4.1"
   }
 }

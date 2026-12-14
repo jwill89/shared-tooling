@@ -1,7 +1,7 @@
 {
   // The app's sources: Vue's own DOM base, plus unused locals and parameters, switch
-  // fallthrough and unchecked indexes. The project adds its `include`, `types` and
-  // `paths`:
+  // fallthrough and unchecked indexes, and what a template binds and names. The project
+  // adds its `include`, `types` and `paths`:
   //
   //   { "extends": "@jwill89/lint-web/tsconfig.app.json", "include": ["src"] }
   "extends": "@vue/tsconfig/tsconfig.dom.json",
@@ -13,5 +13,15 @@
     // it, the shared ESLint base's no-unnecessary-condition calls a guard for a missing
     // row or key needless, and removing one would be a bug.
     "noUncheckedIndexedAccess": true
+  },
+  "vueCompilerOptions": {
+    // What a component's v-model hands back fits what it is bound to: without this, an
+    // emptied number field puts undefined in a ref typed number, and nothing says so.
+    "strictVModel": true,
+    // Every component and directive a template names is imported, or declared in Vue's
+    // GlobalComponents or GlobalDirectives. One that is neither has no types, so nothing it
+    // is given is checked.
+    "checkUnknownComponents": true,
+    "checkUnknownDirectives": true
   }
 }

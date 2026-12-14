@@ -14,7 +14,7 @@
 # command line loads it, which @vue/test-utils never runs.
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2027-02-07
+effectiveUntil = 2027-02-07
 reason = "Dev tooling only (editorconfig through js-beautify's command line, which nothing runs); the fix, minimatch 11.0.1, is outside editorconfig 3's ~10.2.4, and js-beautify 2.0.3 requires editorconfig ^3.0.2."
 
 # minimatch 7.4.0 to 11.0.7: minimatch.escape() returns a pattern that matches more or less
@@ -22,7 +22,7 @@ reason = "Dev tooling only (editorconfig through js-beautify's command line, whi
 # alone. No 10.x carries the fix, 11.0.8.
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
-ignoreUntil = 2027-03-01
+effectiveUntil = 2027-03-01
 reason = "Dev tooling only (editorconfig through js-beautify's command line, which nothing runs); the fix, minimatch 11.0.8, is outside editorconfig 3's ~10.2.4, and js-beautify 2.0.3 requires editorconfig ^3.0.2."
 
 # glob 11 and 13: an aborted search can go on reading the file system. It comes with
@@ -30,7 +30,7 @@ reason = "Dev tooling only (editorconfig through js-beautify's command line, whi
 # and 13, and the fix is 14.0.2. Neither passes an AbortSignal, and neither ships.
 [[IgnoredVulns]]
 id = "GHSA-3g3m-2fjr-6pw4"
-ignoreUntil = 2027-02-07
+effectiveUntil = 2027-02-07
 reason = "Test and build tooling only (js-beautify, workbox-build); the fix, glob 14.0.2, is outside their ranges."
 
 # deepmerge 4.3.1: mergeObject() can pollute the merged object's prototype. It comes with
@@ -38,5 +38,5 @@ reason = "Test and build tooling only (js-beautify, workbox-build); the fix, glo
 # version exists yet.
 [[IgnoredVulns]]
 id = "GHSA-gcqx-w48m-w2h4"
-ignoreUntil = 2027-02-07
+effectiveUntil = 2027-02-07
 reason = "Build tooling only (workbox-build through @rollup/plugin-node-resolve), merging our own options; no fixed release yet."
