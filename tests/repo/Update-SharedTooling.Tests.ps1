@@ -4,7 +4,8 @@
 #
 # A scratch shared-tooling repo of the files the update uses is tagged v1.0.0 and v1.0.1
 # (annotated, as a release is), and a scratch project holds it as a submodule at shared/ on
-# v1.0.0, calls a shared workflow at v1.0.0 beside a commented-out call, and keeps its
+# v1.0.0, calls a shared workflow at v1.0.0 beside a commented-out call, has a job of its own
+# on an older runs-on line and one on a line the update can't rewrite, and keeps its
 # .editorconfig and .gitattributes with the project marker. The update to v1.0.1 runs in
 # this process from the submodule's copy, with -SkipInstall, as `task shared:update` runs
 # it, and on Windows with the console on code page 437, as a console that isn't UTF-8 has
@@ -24,6 +25,7 @@ BeforeAll {
     $project = Join-Path $scratch "Example R$([char]0xE9)sum$([char]0xE9) Site"
     $submodule = Join-Path $project 'shared'
     $workflow = Join-Path $project '.github/workflows/ci.yml'
+    $ownLine = 'runs-on: ${{ github.actor == ''example'' && vars.CI_RUNNER || ''ubuntu-24.04'' }}'
     $example = '    # uses: jwill89/shared-tooling/.github/workflows/docs.yml@v0.9.0'
 
     # Runs a script in this process; returns its exit code, every line it wrote, and the
@@ -53,7 +55,7 @@ BeforeAll {
     $env:GIT_AUTHOR_EMAIL = $env:GIT_COMMITTER_EMAIL = 'test@example.com'
 
     # shared-tooling, as much of it as the update uses, at two releases.
-    foreach ($file in 'repo/Update-SharedTooling.ps1', 'repo/Sync-RepoFiles.ps1', 'repo/Test-SharedVersion.ps1', 'repo/Utf8Output.psm1', 'repo/Version.psm1', 'repo/editorconfig', 'repo/gitattributes') {
+    foreach ($file in 'repo/Update-SharedTooling.ps1', 'repo/Sync-RepoFiles.ps1', 'repo/Sync-RunsOn.ps1', 'repo/Test-SharedVersion.ps1', 'repo/Utf8Output.psm1', 'repo/Version.psm1', 'repo/editorconfig', 'repo/gitattributes') {
         $to = Join-Path $shared $file
         $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to)
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $to
@@ -68,7 +70,7 @@ BeforeAll {
     Invoke-Checked { git -C $shared tag --annotate v1.0.1 -m 'shared-tooling v1.0.1' }
 
     # The project, on v1.0.0.
-    Set-Content -LiteralPath $workflow -Value 'jobs:', '  docs:', $example, '    uses: jwill89/shared-tooling/.github/workflows/docs.yml@v1.0.0'
+    Set-Content -LiteralPath $workflow -Value 'jobs:', '  docs:', $example, '    uses: jwill89/shared-tooling/.github/workflows/docs.yml@v1.0.0', '  build:', '    runs-on: ${{ github.event.pull_request.head.repo.fork && ''ubuntu-24.04'' || vars.CI_RUNNER || ''ubuntu-24.04'' }}', '  other:', "    $ownLine"
     foreach ($name in '.editorconfig', '.gitattributes') {
         Set-Content -LiteralPath (Join-Path $project $name) -Value '# an older copy', '', $marker, '# the project''s own'
     }
@@ -116,6 +118,17 @@ Describe 'Update-SharedTooling.ps1' {
 
     It 'the commented-out call is left as it was' {
         Get-Content -Raw -LiteralPath $workflow | Should -BeLikeExactly "*$([WildcardPattern]::Escape($example))*"
+    }
+
+    It 'an older runs-on line sends Dependabot''s branches to GitHub''s runners' {
+        $text = Get-Content -Raw -LiteralPath $workflow
+        $text | Should -Not -BeLikeExactly '*head.repo.fork*'
+        $text | Should -BeLikeExactly "*build:*runs-on: *'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}*other:*"
+    }
+
+    It 'a runs-on line it can''t rewrite is left and named, and the update goes on' {
+        Get-Content -Raw -LiteralPath $workflow | Should -BeLikeExactly "*$([WildcardPattern]::Escape($ownLine))*"
+        $update.Output | Should -BeLikeExactly '*.github/workflows/ci.yml:8:5: this job can run *Put the runs-on lines above right by hand*Done. Review the changes*'
     }
 
     It 'the repo files are synced, the project''s own lines kept' {

@@ -28,7 +28,7 @@ tasks:
       - cd test/a11y && npm ci
 
   lint:
-    desc: Scripts, what docs.yml checks (Markdown, repo files and CLAUDE.md, workflow refs, the CHANGELOG's links), the Go sync tool, the Python config and the workflows
+    desc: Scripts, what docs.yml checks (Markdown, repo files and CLAUDE.md, workflow refs, which jobs may run on a self-hosted runner, how long artifacts are kept, the CHANGELOG's links), the Go sync tool, the Python config and the workflows
     cmds:
       - task: shared:lint:scripts
       # As ci.yml's docs job, which calls docs.yml with shared-path `.`: this repo is its

@@ -63,11 +63,13 @@ tasks:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-RepoFiles.ps1" -Path . -Check
 
   docs:check:
-    desc: Everything docs.yml checks - the Markdown, the repo files and CLAUDE.md, the shared workflow refs, the CHANGELOG links (CHANGELOGS='CHANGELOG.md plugin/CHANGELOG.md')
+    desc: Everything docs.yml checks - the Markdown, the repo files and CLAUDE.md, the shared workflow refs, which jobs may run on a self-hosted runner, how long artifacts are kept, the CHANGELOG links (CHANGELOGS='CHANGELOG.md plugin/CHANGELOG.md')
     cmds:
       - task: lint:md
       - task: repo:check
       - task: version:check
+      - task: runs-on:check
+      - task: artifacts:check
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Update-ChangelogLinks.ps1" -Check -Path "{{.CHANGELOGS | default "CHANGELOG.md"}}"
 
   golangci:sync:
@@ -140,6 +142,21 @@ tasks:
     desc: Fail if the shared workflow refs don't name the release the submodule holds
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Test-SharedVersion.ps1" -Shared "{{.SHARED}}"
+
+  runs-on:sync:
+    desc: Rewrite an older runs-on line of the repo's own jobs, so another repo's pull request and Dependabot's branches run on GitHub's runners, never on a self-hosted one
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-RunsOn.ps1" -Path .
+
+  runs-on:check:
+    desc: Fail if a job that reads CI_RUNNER could run another repo's pull request or a Dependabot branch on a self-hosted runner
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-RunsOn.ps1" -Path . -Check
+
+  artifacts:check:
+    desc: Fail if a workflow uploads an artifact without retention-days, which GitHub then keeps for 90 days
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Test-ArtifactRetention.ps1" -Path .
 
   deploy:
     desc: Run scripts/deploy.ps1 (pass its flags after --, e.g. -- -SkipBuild)

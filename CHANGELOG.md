@@ -8,6 +8,13 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `task shared:runs-on:check`, which `task shared:docs:check` and `docs.yml` run too, fails a job in a repo's `.github/workflows` whose `runs-on` reads `CI_RUNNER` on any line but the two 3.0.0 gave (README.md, Self-hosted runners; runner/README.md, Windows jobs), naming its file and line. A project's own jobs on an older line still run Dependabot's branches, and a pull request from a fork since deleted, on the self-hosted runners, a Windows job as the machine's user.
+- `task shared:runs-on:sync` (`repo/Sync-RunsOn.ps1`) rewrites the older lines, keeping the image each names, and the comment above one that names forks alone; `task shared:update` runs it, so a project takes the line with the release. It names any other line for the project to rewrite. Dependabot's branches then run on GitHub's runners, which counts against a private repo's Actions minutes.
+- `task shared:artifacts:check` (`repo/Test-ArtifactRetention.ps1`), which `task shared:docs:check` and `docs.yml` run too, fails a step in a repo's `.github` folder that uses `actions/upload-artifact` without `retention-days`, or with 0, naming its file and line. GitHub keeps such an artifact 90 days unless the repo's settings say otherwise, and a private repo's count against the account's storage, from the self-hosted runners too. A project whose own jobs upload without it adds it: 1 for a build a later job takes, 7 for what explains a failure (`standards/docs-and-agents.md`, Working in a repo).
+- `standards/docs-and-agents.md`: an artifact only one kind of run uses, such as the installers a release job attaches, is uploaded only on that run.
+
 ## [4.0.1] - 2026-12-11
 
 ### Fixed

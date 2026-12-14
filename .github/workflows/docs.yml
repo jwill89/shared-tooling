@@ -6,6 +6,9 @@ name: Docs and repo files
 #   - its .editorconfig and .gitattributes, still matching shared-tooling/repo above
 #     their project marker, and its CLAUDE.md in the standard form, with AGENTS.md beside it;
 #   - its shared workflow refs, naming the release its submodule holds;
+#   - its own jobs' runs-on lines, none sending another repo's pull request or a Dependabot
+#     branch to a self-hosted runner;
+#   - its own artifact uploads, each saying how many days GitHub keeps it;
 #   - its changelogs: every version heading, and Unreleased, has its compare link.
 # Go-only repos need no Node locally for the Markdown: the VS Code extension lints in
 # the editor, and this runs it here.
@@ -85,6 +88,20 @@ jobs:
           SHARED: ${{ inputs.shared-path }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Shared workflow refs match the submodule' -Command 'pwsh -NoProfile -File "$SHARED/repo/Test-SharedVersion.ps1" -Shared "$SHARED"'
+
+      - name: Jobs keep Dependabot and forks off self-hosted runners
+        shell: pwsh
+        env:
+          SHARED: ${{ inputs.shared-path }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Jobs keep Dependabot and forks off self-hosted runners' -Command 'pwsh -NoProfile -File "$SHARED/repo/Sync-RunsOn.ps1" -Path . -Check'
+
+      - name: Artifact uploads set retention-days
+        shell: pwsh
+        env:
+          SHARED: ${{ inputs.shared-path }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Artifact uploads set retention-days' -Command 'pwsh -NoProfile -File "$SHARED/repo/Test-ArtifactRetention.ps1" -Path .'
 
       - name: CHANGELOG compare links
         shell: pwsh

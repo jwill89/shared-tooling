@@ -14,6 +14,9 @@
 
       - checks out the release's tag in the submodule;
       - points every shared workflow ref in .github/workflows at that tag;
+      - rewrites an older runs-on line of the project's own jobs, so other repos' pull
+        requests and Dependabot's branches stay off the self-hosted runners, and names any
+        it leaves for the owner (repo/Sync-RunsOn.ps1);
       - re-syncs .editorconfig and .gitattributes, when they carry the project marker;
       - rewrites each .golangci.yml the shared template made;
       - where a package.json uses @jwill89/lint-web or @jwill89/test-a11y, first raises
@@ -142,6 +145,12 @@ if (-not $CheckedOut) {
 # The workflow refs.
 foreach ($name in Set-SharedWorkflowRef -Path (Join-Path $root '.github/workflows') -Tag $tag) {
     Write-Host "  ${name}: shared workflows now @$tag"
+}
+
+# The project's own jobs' runs-on lines, which docs.yml checks.
+& (Join-Path $shared 'repo/Sync-RunsOn.ps1') -Path $root
+if ($LASTEXITCODE) {
+    Write-Warning 'Put the runs-on lines above right by hand; docs.yml fails until they are.'
 }
 
 # The repo files, if the project has adopted them.
