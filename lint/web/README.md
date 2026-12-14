@@ -32,7 +32,7 @@ In the specs (anything under `__tests__/`, and any `*.spec.ts` or `*.test.ts`), 
 
 ## What vue-tsc checks in a template
 
-`tsconfig.app.json` sets three of vue-tsc's own options, under `vueCompilerOptions`, which a project's config inherits through its `extends`:
+`tsconfig.app.json` sets four of vue-tsc's own checks, under `vueCompilerOptions`, which a project's config inherits through its `extends`:
 
 - `strictVModel`: what a component's `v-model` hands back fits what it is bound to. A number field that hands back `undefined` once it is emptied takes a ref typed `number | undefined`, not `number`.
 - `checkUnknownComponents` and `checkUnknownDirectives`: every component and directive a template names is imported, or declared where the app registers it for every template. One that is neither has no types, so nothing it is given is checked. The declaration goes in a file that is itself a module:
@@ -49,10 +49,29 @@ In the specs (anything under `__tests__/`, and any `*.spec.ts` or `*.test.ts`), 
   ```
 
   A directive goes in `GlobalDirectives`, under its name in a script: `v-focus` is `vFocus`.
+- `checkUnknownProps`: every name a template gives a component is a prop it declares, or an HTML attribute Vue passes on to its root element, so a misspelled optional prop is reported rather than dropped. An element's own attributes are checked the same way. The attributes any component may be given are declared in `template-attributes.d.ts`, which the config takes in under `files`, and a `data-*` attribute is never checked (`dataAttributes`).
+
+  A wrapper that hands what it is given to the component at its root types those props without declaring them, so they still reach it through `$attrs`:
+
+  ```ts
+  import type { DataTableProps } from 'primevue/datatable'
+
+  interface Props extends /* @vue-ignore */ DataTableProps {
+    searchLabel?: string
+  }
+
+  defineProps<Props>()
+  ```
+
+  A prop a package takes but leaves out of its types is added to them, as `GlobalComponents` is above: `declare module 'primevue/button' { interface ButtonProps { to?: RouteLocationRaw } }`.
+
+  A project's config with `files` of its own replaces the shared one, and every passed-on attribute is then reported: it lists its files under `include` instead.
 
 A project with more findings than it can fix at once sets an option to `false` in its own `tsconfig.app.json`, under `vueCompilerOptions`, and the others stay on.
 
-`strictTemplates` stays off: it also reports each attribute and listener a component passes on to its root element without declaring it, which Vue allows.
+`strictTemplates` stays off: the one check it would add, `checkUnknownEvents`, reports each listener a component passes on to its root element without declaring it, such as `@click` on a button component, which Vue allows. So a misspelled event is still not reported.
+
+`fallthroughAttributes`, which reads a component's passed-on attributes from its root element, stays off too: it writes the element's whole set of attributes into the component's type, which makes a package's declarations several times larger and can fail their build.
 
 ## Use it in a project
 

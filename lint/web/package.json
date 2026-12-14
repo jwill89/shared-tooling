@@ -44,6 +44,7 @@
     "prettier.d.ts",
     "stylelint.js",
     "stylelint-tailwind.js",
+    "template-attributes.d.ts",
     "tsconfig.app.json",
     "tsconfig.node.json",
     "tsconfig.vitest.json"

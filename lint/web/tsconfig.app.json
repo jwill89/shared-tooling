@@ -5,6 +5,8 @@
   //
   //   { "extends": "@jwill89/lint-web/tsconfig.app.json", "include": ["src"] }
   "extends": "@vue/tsconfig/tsconfig.dom.json",
+  // Inherited beside the project's `include`. A config with `files` of its own replaces it.
+  "files": ["./template-attributes.d.ts"],
   "compilerOptions": {
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -22,6 +24,11 @@
     // GlobalComponents or GlobalDirectives. One that is neither has no types, so nothing it
     // is given is checked.
     "checkUnknownComponents": true,
-    "checkUnknownDirectives": true
+    "checkUnknownDirectives": true,
+    // Every prop a template gives a component is one it declares, or an HTML attribute it
+    // passes on (template-attributes.d.ts): without this, a misspelled optional prop is
+    // dropped and nothing says so. A `data-*` attribute is never checked.
+    "checkUnknownProps": true,
+    "dataAttributes": ["data-*"]
   }
 }

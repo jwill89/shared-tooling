@@ -6,37 +6,26 @@
 # build tooling) and no fix fits its dependents' ranges, each with its reason and a date,
 # three months out, when it is looked at again. The entry runs out at the start of that
 # day, local time, as OSV-Scanner reads it.
+#
+# None today. An entry is written like this:
+#
+#   # example 1.0.0 to 1.4.2: what goes wrong. What brings it in, what that requires, the
+#   # release with the fix, and why nothing that ships reaches it.
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-xxxx-xxxx"
+#   effectiveUntil = 2030-01-31
+#   reason = "Build tooling only (example-build); the fix, example 2.0.1, is outside its ^1.4.0."
 
-# minimatch 7.0.0 to 11.0.0: denial of service from a crafted glob pattern. It comes with
-# editorconfig 3.0.2 (js-beautify 2.0.3, through @vue/test-utils), which requires ~10.2.4,
-# and the fix is 11.0.1. Only editorconfig 4 takes a fixed minimatch, outside js-beautify's
-# ^3.0.2. editorconfig matches the patterns of .editorconfig files, and only js-beautify's
-# command line loads it, which @vue/test-utils never runs.
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"
-effectiveUntil = 2027-02-07
-reason = "Dev tooling only (editorconfig through js-beautify's command line, which nothing runs); the fix, minimatch 11.0.1, is outside editorconfig 3's ~10.2.4, and js-beautify 2.0.3 requires editorconfig ^3.0.2."
-
-# minimatch 7.4.0 to 11.0.7: minimatch.escape() returns a pattern that matches more or less
-# than the text it was given. The same copy as above, loaded by js-beautify's command line
-# alone. No 10.x carries the fix, 11.0.8.
-[[IgnoredVulns]]
-id = "GHSA-c859-jr93-m5j4"
-effectiveUntil = 2027-03-01
-reason = "Dev tooling only (editorconfig through js-beautify's command line, which nothing runs); the fix, minimatch 11.0.8, is outside editorconfig 3's ~10.2.4, and js-beautify 2.0.3 requires editorconfig ^3.0.2."
-
-# glob 11 and 13: an aborted search can go on reading the file system. It comes with
-# @vue/test-utils (js-beautify) and Workbox's build (vite-plugin-pwa), which require glob 11
-# and 13, and the fix is 14.0.2. Neither passes an AbortSignal, and neither ships.
-[[IgnoredVulns]]
-id = "GHSA-3g3m-2fjr-6pw4"
-effectiveUntil = 2027-02-07
-reason = "Test and build tooling only (js-beautify, workbox-build); the fix, glob 14.0.2, is outside their ranges."
-
-# deepmerge 4.3.1: mergeObject() can pollute the merged object's prototype. It comes with
-# Workbox's build (@rollup/plugin-node-resolve), merging our own build options; no fixed
-# version exists yet.
-[[IgnoredVulns]]
-id = "GHSA-gcqx-w48m-w2h4"
-effectiveUntil = 2027-02-07
-reason = "Build tooling only (workbox-build through @rollup/plugin-node-resolve), merging our own options; no fixed release yet."
+# glob's and minimatch's advisories need no entry. Their old copies come with js-beautify 2
+# (through @vue/test-utils) and workbox-build 7 (through vite-plugin-pwa), whose ranges take
+# no fixed release, so package.json overrides them, for whichever of the two the lockfile has:
+#
+#   "overrides": {
+#     "js-beautify": { "editorconfig": "^4.0.3", "glob": "^14.0.6" },
+#     "workbox-build": { "glob": "^14.0.6" }
+#   }
+#
+# Only js-beautify's command line loads its two, which @vue/test-utils never runs, and
+# workbox-build calls only globSync, which glob 14 keeps. Override glob there, never minimatch
+# alone: glob 11 finds no files with minimatch 11, so the service worker's precache comes out
+# empty, with a warning but no error.

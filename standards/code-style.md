@@ -72,6 +72,7 @@ Each rule ends with how it is checked. Names are in [naming.md](naming.md), CSS 
 - A guard the type asks for is never deleted just to quiet a lint warning. [review]
 - A `v-model` on a component is bound to a ref that takes everything the component hands back: a field that can be emptied gets a ref whose type allows it, not a cast. [lint: vue-tsc strictVModel]
 - A component or directive a template names is imported, or declared in Vue's `GlobalComponents` or `GlobalDirectives` where the app registers it for every template, so what it is given is checked. [lint: vue-tsc checkUnknownComponents, checkUnknownDirectives]
+- A template gives a component only the props it declares and the HTML attributes it passes on to its root. A wrapper types what it passes on to another component, so that is checked too. [lint: vue-tsc checkUnknownProps]
 - A value checked before a callback is held in a `const`, not re-read with `!`. `!` belongs in tests, where the fixture guarantees the index. [lint: ESLint @typescript-eslint/no-non-null-assertion]
 - The type-check script runs vue-tsc on the real projects (`tsconfig.app.json`, `tsconfig.node.json`), never on a solution-style root with `"files": []`, which checks nothing. [review]
 - The build script type-checks before Vite builds. [review]

@@ -185,12 +185,17 @@ const stylelintFixtures = [
 ]
 
 // What vue-tsc reports on fixtures/templates under tsconfig.app.json, as `file code name`,
-// the name being the component, directive or property in question. Declared.vue binds and
-// names the same things rightly, so it reports nothing.
+// the name being the component, directive or property in question. Declared.vue and
+// PassedOn.vue bind and name the same things rightly, so they report nothing, and
+// UnknownPropLast.vue's unknown prop comes after attributes that are allowed, where
+// TypeScript would stop at the first one it didn't know.
 const templateFindings = [
   "NarrowModel.vue TS2322 'number | undefined'",
+  "UnknownAttribute.vue TS2353 'missing'",
   "UnknownComponent.vue TS2339 'MissingCard'",
   "UnknownDirective.vue TS2339 'vMissing'",
+  "UnknownProp.vue TS2353 'missing'",
+  "UnknownPropLast.vue TS2353 'missing'",
 ]
 
 /** The findings that differ from those expected, or none. */
@@ -240,11 +245,12 @@ async function lintStylelint({ extends: configs, files }) {
 }
 
 /**
- * Each file a package's `exports` names, or one of its shipped scripts imports, that is
- * missing or that its `files` leaves out.
+ * Each file a package's `exports` names, or one of its shipped scripts or tsconfigs takes in,
+ * that is missing or that its `files` leaves out.
  */
 async function unshipped(dir) {
   const { readFile, access } = await import('node:fs/promises')
+  const ts = (await fromWebInstall('typescript')).default
   const pkg = JSON.parse(await readFile(path.join(root, dir, 'package.json'), 'utf8'))
   const exported = Object.values(pkg.exports)
     .flatMap((t) => (typeof t === 'string' ? [t] : Object.values(t)))
@@ -253,6 +259,10 @@ async function unshipped(dir) {
   for (const file of pkg.files.filter((f) => f.endsWith('.js'))) {
     const source = await readFile(path.join(root, dir, file), 'utf8')
     imported.push(...[...source.matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]))
+  }
+  for (const file of pkg.files.filter((f) => /^tsconfig.*\.json$/.test(f))) {
+    const { config } = ts.readConfigFile(path.join(root, dir, file), ts.sys.readFile)
+    imported.push(...(config.files ?? []).map((f) => f.replace(/^\.\//, '')))
   }
   const problems = []
   for (const file of new Set([...exported, ...imported])) {
@@ -339,7 +349,7 @@ for (const fixture of stylelintFixtures) {
   )
 }
 for (const dir of ['lint/web', 'test/a11y']) {
-  await check(`${dir} ships every file it exports or imports`, () => unshipped(dir))
+  await check(`${dir} ships every file it exports or takes in`, () => unshipped(dir))
 }
 await check('lint/web/tsconfig.app.json on fixtures/templates', () => compare(templateErrors(), templateFindings))
 await check('lint/web type declarations, from fixtures/types', typeErrors)

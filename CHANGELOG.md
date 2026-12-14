@@ -8,6 +8,16 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `@jwill89/lint-web/tsconfig.app.json` turns on vue-tsc's `checkUnknownProps`: a template that gives a component a name it doesn't declare, such as a misspelled optional prop, fails the type-check, where the prop was dropped with no word of it. An HTML attribute a component passes on to its root element is still allowed. A project's type-check can raise findings when it takes the release, most of all at a wrapper that passes props on to another component without typing them, and everywhere in a config that sets `files` of its own; its own `vueCompilerOptions` can turn the check off (`lint/web/README.md`, What vue-tsc checks in a template).
+
+### Changed
+
+- `repo/osv-scanner.example.toml` passes over no advisory now, and shows how an entry is written. A project can drop its own entries for these:
+  - minimatch's GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 and glob's GHSA-3g3m-2fjr-6pw4, once its `package.json` has the overrides the file gives, for js-beautify and workbox-build.
+  - deepmerge's GHSA-gcqx-w48m-w2h4, which was withdrawn.
+
 ## [4.3.1] - 2026-12-14
 
 ### Changed
