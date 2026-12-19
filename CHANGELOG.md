@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-18
+
 ### Fixed
 
 - On a self-hosted runner, `web.yml` and `e2e.yml` no longer upload `node_modules` to GitHub's cache each time a package changes, which could hold a run up for minutes: each job installs it from the runner's own npm cache. A project's own job that restores it by key finds nothing there now, and takes `./shared/.github/actions/node-install` instead.
@@ -833,7 +835,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.4.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.5.0...HEAD
+[4.5.0]: https://github.com/jwill89/shared-tooling/compare/v4.4.0...v4.5.0
 [4.4.0]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/jwill89/shared-tooling/compare/v4.2.0...v4.3.0
