@@ -626,7 +626,11 @@ Describe 'Install-HostConfig' {
     }
 
     It 'refuses <Name>' -TestCases @(
-        @{ Name = 'nothing to install'; Change = @{}; Message = 'Nothing to install: pass -CronFile, -Unit or -Service.' }
+        @{ Name = 'nothing to install'; Change = @{}; Message = 'Nothing to install: pass -CronFile, -PhpPool, -Unit or -Service.' }
+        @{ Name = 'a pool with no PHP version'; Change = @{ PhpPool = 'deploy/php-fpm.conf' }; Message = 'Pass -PhpPool and -PhpVersion together*' }
+        @{ Name = 'a PHP version with no pool'; Change = @{ PhpVersion = '8.5'; Service = 'example' }; Message = 'Pass -PhpPool and -PhpVersion together*' }
+        @{ Name = 'a PHP version that is not one'; Change = @{ PhpPool = 'php-fpm.conf'; PhpVersion = '8.5/..' }; Message = '*PhpVersion*' }
+        @{ Name = 'a pool outside the upload'; Change = @{ PhpPool = '../php-fpm.conf'; PhpVersion = '8.5' }; Message = "PhpPool '../php-fpm.conf' must be a plain relative name*" }
         @{ Name = 'a name in capitals'; Change = @{ Name = 'Example'; Service = 'example' }; Message = '*Name*' }
         @{ Name = 'a unit systemd does not start'; Change = @{ Unit = 'deploy/example.conf' }; Message = "Unit 'deploy/example.conf' must be a .service, .timer, .path, .socket or .target file." }
         @{ Name = 'a unit outside the upload'; Change = @{ Unit = '../example.service' }; Message = "Unit '../example.service' must be a plain relative name*" }
@@ -658,7 +662,7 @@ Describe 'Restore-HostConfig' {
 
     It 'throws naming the files when putting them back fails on the host' {
         Mock -ModuleName SharedDeploy Invoke-SshOnce { Get-RunResult -ExitCode 1 }
-        { Restore-HostConfig -Name 'example' -Connection (Get-TestConnection) } | Should -Throw "Putting example's cron file and units back failed on the host (exit 1)"
+        { Restore-HostConfig -Name 'example' -Connection (Get-TestConnection) } | Should -Throw "Putting example's host config back failed on the host (exit 1)"
     }
 }
 

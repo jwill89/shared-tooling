@@ -1914,11 +1914,12 @@ cfg_note() { printf '%s\n' "$*" >> "$cfg_record"; }
 # cfg_undo: puts back every change the record lists, newest first: a changed file from its
 # previous copy, a new one removed (a new unit stopped and disabled first), a binary from its
 # <path>.old (a new one removed), a unit the deploy enabled disabled again. systemd reloads if
-# a unit went back. Each change checks itself, so one that fails is said and the rest still go
-# back. The record goes once it is done.
+# a unit went back, and PHP-FPM if a pool did. Each change checks itself, so one that fails is
+# said and the rest still go back. The record goes once it is done.
 cfg_undo() {
   if [ ! -f "$cfg_record" ]; then return 0; fi
   cfg_units_back=
+  cfg_fpm_back=
   while read -r cfg_kind cfg_rest; do
     case "$cfg_kind" in
       file|binary)
@@ -1934,6 +1935,7 @@ cfg_undo() {
     esac
     case "$cfg_kind:$cfg_path" in
       file:/etc/systemd/system/*|enabled:*) cfg_units_back=1 ;;
+      file:/etc/php/*/fpm/pool.d/*) cfg_fpm_back=${cfg_path#/etc/php/}; cfg_fpm_back="php${cfg_fpm_back%%/*}-fpm" ;;
     esac
     case "$cfg_kind:$cfg_how" in
       enabled:*)
@@ -1967,6 +1969,7 @@ cfg_undo() {
 $(tac "$cfg_record")
 CFG_RECORD
   if [ -n "$cfg_units_back" ]; then systemctl daemon-reload || echo 'systemctl daemon-reload failed.' >&2; fi
+  if [ -n "$cfg_fpm_back" ]; then systemctl reload-or-restart "$cfg_fpm_back" || echo "$cfg_fpm_back did not reload on the previous pool." >&2; fi
   rm -f "$cfg_record"
 }
 # cfg_folder: the state folder, made if missing: never a link, the running user's own, 0700.
@@ -6334,11 +6337,11 @@ echo "Publishing $version (published now: ${published:-none})."
 function Install-HostConfig {
     <#
     .SYNOPSIS
-    From the checked upload: install a site's cron file and units where they differ, restart its workers, check them, and put everything back if anything fails.
+    From the checked upload: install a site's PHP-FPM pool, cron file and units where they differ, restart its workers, check them, and put everything back if anything fails.
 
     .DESCRIPTION
-    For what a site runs beside its code that is not a binary: its cron file in
-    /etc/cron.d, and the systemd units of a worker or service that runs the site's own
+    For what a site runs beside its code that is not a binary: its PHP-FPM pool, which runs
+    its PHP as an account of the site's own, its cron file in /etc/cron.d, and the systemd units of a worker or service that runs the site's own
     code, such as a PHP queue worker (ExecStart=/usr/bin/php artisan queue:work), a timer
     that runs one of its scripts, or a Python web service run by gunicorn from the swapped
     folder. A service with a binary of its own uses Install-ServiceBinary instead.
@@ -6346,11 +6349,17 @@ function Install-HostConfig {
       - checks before anything changes: each file is in the upload; the cron file has only
         comments, NAME=value lines and jobs (five time fields or an @keyword, a user, a
         command), and every user it names exists; with -HealthUrl, curl is installed and
-        the URL can be built;
+        the URL can be built; the pool file holds the one pool [<Name>], whose user and group
+        exist, whose user is neither root nor www-data nor another pool's, and whose socket no
+        other pool listens on; and PHP-FPM has opcache.validate_permission on, without which
+        its pools' shared cache gives one site's account another site's cached files,
+        whatever their modes;
       - each file is made LF-only with a trailing newline, then compared with the live
         copy (cmp); one that differs is installed (root:root, 644 for the cron file,
         -UnitMode for units), made beside the live copy and renamed in, its previous copy
         kept in /var/lib/shared-deploy/<Name>;
+      - if the pool changed, php-fpm -t must pass, then PHP-FPM reloads; either way it must be
+        active and listening on the pool's socket within ten seconds;
       - if a unit changed, systemd reloads; a new timer, path or socket unit is enabled and
         started, a changed one restarted if it runs, and a new -Service enabled;
       - each -Service restarts, systemd's start limit cleared first, so the worker runs the
@@ -6359,7 +6368,7 @@ function Install-HostConfig {
         fetched once a second (and given up early once the first service has failed for
         good), and every -Service must then be active;
       - on any failure, every file goes back as it was (a new unit stopped, disabled and
-        removed), systemd reloads, each -Service that was running before restarts and the
+        removed), systemd and PHP-FPM reload, each -Service that was running before restarts and the
         others stop, and the step fails.
     Each change is written to /var/lib/shared-deploy/<Name>/rollback before it is made, and
     the record is marked done once the step has finished, so a retry after a dropped
@@ -6374,7 +6383,9 @@ function Install-HostConfig {
     Run it as -AfterSwap of the swap that ships the site's code (Switch-RemoteItemSet or
     Switch-RemoteDirectory), so the workers restart on the new code and a failure here
     also swaps the code back; give that swap -OnRestore with the workers' restart, so
-    they run the old code again once it is back. The restart here, on a failure, runs on
+    they run the old code again once it is back. Apache reloads the swap's -Vhost only after
+    this step, so a vhost that names the pool's socket never goes live before the pool
+    listens on it. The restart here, on a failure, runs on
     the new code, since the swap puts the old code back only after this step: so -OnRestore
     restarts every worker that should run, after systemctl reset-failed, rather than
     try-restart, which skips a worker that crashed.
@@ -6388,6 +6399,14 @@ function Install-HostConfig {
     .PARAMETER CronName
     The cron file's name in /etc/cron.d: letters, digits, - and _ only, since cron skips
     any other name. By default -Name.
+
+    .PARAMETER PhpPool
+    The site's PHP-FPM pool file inside the upload, installed as
+    /etc/php/<PhpVersion>/fpm/pool.d/<Name>.conf. It holds the one pool [<Name>], with a
+    user of the site's own and a socket of its own.
+
+    .PARAMETER PhpVersion
+    The PHP whose FPM runs the pool, such as 8.5. Goes with -PhpPool.
 
     .PARAMETER Unit
     Systemd unit files inside the upload, each installed as /etc/systemd/system/<its name>.
@@ -6448,6 +6467,10 @@ function Install-HostConfig {
         -AfterSwap $config -OnRestore 'systemctl reset-failed example-queue; systemctl restart example-queue'
 
     .EXAMPLE
+    # A PHP site's own pool and its cron file, whose jobs run as the same account.
+    Install-HostConfig -AsStep -Name 'example' -PhpPool 'deploy/php-fpm.conf' -PhpVersion '8.5' -CronFile 'deploy/example.cron'
+
+    .EXAMPLE
     # A Python web service's unit, its /healthz awaited after the restart.
     Install-HostConfig -AsStep -Name 'example' -Unit 'example.service' -Service 'example' `
         -HealthUrl 'http://127.0.0.1:8000/healthz'
@@ -6463,6 +6486,11 @@ function Install-HostConfig {
 
         [ValidatePattern('^[A-Za-z0-9_-]+\z')]
         [string]$CronName,
+
+        [string]$PhpPool,
+
+        [ValidatePattern('^[0-9]+\.[0-9]+\z')]
+        [string]$PhpVersion,
 
         [string[]]$Unit = @(),
 
@@ -6509,7 +6537,9 @@ function Install-HostConfig {
         [Parameter(ParameterSetName = 'Archive')]
         [switch]$NoRetry
     )
-    if (-not $CronFile -and -not $Unit -and -not $Service) { throw 'Nothing to install: pass -CronFile, -Unit or -Service.' }
+    if (-not $CronFile -and -not $PhpPool -and -not $Unit -and -not $Service) { throw 'Nothing to install: pass -CronFile, -PhpPool, -Unit or -Service.' }
+    if ([bool]$PhpPool -ne [bool]$PhpVersion) { throw 'Pass -PhpPool and -PhpVersion together: the pool goes in that PHP''s pool.d.' }
+    if ($PhpPool) { Assert-SafeRemoteName -Value $PhpPool -What 'PhpPool' -AllowSlash }
     $Service = @($Service | ForEach-Object { $_ -replace '\.service$', '' })
     if ($CronFile) { Assert-SafeRemoteName -Value $CronFile -What 'CronFile' -AllowSlash }
     if (-not $CronName) { $CronName = $Name }
@@ -6527,6 +6557,9 @@ function Install-HostConfig {
         cfg_record    = "/var/lib/shared-deploy/$Name/rollback"
         cfg_cron      = $CronFile
         cfg_cron_live = "/etc/cron.d/$CronName"
+        cfg_pool      = $PhpPool
+        cfg_pool_name = $Name
+        cfg_php       = $PhpVersion
         cfg_units     = $Unit -join ' '
         cfg_unit_mode = $UnitMode
         cfg_services  = $Service -join ' '
@@ -6537,7 +6570,7 @@ function Install-HostConfig {
     }
     $health = ConvertTo-HealthScript -Template $HealthUrl -Default $HealthDefault -EnvFile $EnvFile
     $check = @'
-for f in $cfg_cron $cfg_units; do
+for f in $cfg_cron $cfg_pool $cfg_units; do
   if [ ! -f "$bundle/$f" ]; then echo "The upload has no $f; nothing was changed." >&2; exit 3; fi
 done
 if [ -n "$health" ] && ! command -v curl >/dev/null; then echo "curl is not installed on the host, so $health cannot be checked; nothing was changed." >&2; exit 3; fi
@@ -6562,6 +6595,36 @@ if [ -n "$cfg_cron" ]; then
   for u in $(printf '%s\n' "$cfg_users" | sort -u); do
     if ! id -u "$u" >/dev/null 2>&1; then rm -rf "$cfg_work"; echo "$cfg_cron runs a job as $u, who does not exist on the host; nothing was changed." >&2; exit 3; fi
   done
+fi
+if [ -n "$cfg_pool" ]; then
+  cfg_pools="/etc/php/$cfg_php/fpm/pool.d"
+  cfg_pool_live="$cfg_pools/$cfg_pool_name.conf"
+  cfg_fpm="php$cfg_php-fpm"
+  # pool_refuse <why>: ends the step with nothing changed.
+  pool_refuse() { rm -rf "$cfg_work"; echo "$1; nothing was changed." >&2; exit 3; }
+  # pool_value <file> <setting>: the last value a pool file gives a setting, its comment cut.
+  pool_value() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed 's/[[:space:]]*;.*$//; s/[[:space:]]*$//'; }
+  if [ ! -d "$cfg_pools" ] || ! command -v "php-fpm$cfg_php" >/dev/null; then pool_refuse "PHP-FPM $cfg_php is not installed on the host"; fi
+  tr -d '\r' < "$bundle/$cfg_pool" > "$cfg_work/pool"
+  if [ -s "$cfg_work/pool" ] && [ -n "$(tail -c 1 "$cfg_work/pool")" ]; then echo >> "$cfg_work/pool"; fi
+  if [ "$(sed -n 's/^[[:space:]]*\[\(.*\)\][[:space:]]*$/\1/p' "$cfg_work/pool")" != "$cfg_pool_name" ]; then pool_refuse "$cfg_pool must hold the one pool [$cfg_pool_name]"; fi
+  cfg_pool_user=$(pool_value "$cfg_work/pool" user)
+  cfg_pool_group=$(pool_value "$cfg_work/pool" group)
+  cfg_pool_listen=$(pool_value "$cfg_work/pool" listen)
+  if [ -z "$cfg_pool_user" ] || ! id -u "$cfg_pool_user" >/dev/null 2>&1; then pool_refuse "$cfg_pool runs as ${cfg_pool_user:-no user}, who does not exist on the host"; fi
+  if [ -n "$cfg_pool_group" ] && ! getent group "$cfg_pool_group" >/dev/null; then pool_refuse "$cfg_pool runs in the group $cfg_pool_group, which does not exist on the host"; fi
+  if [ "$(id -u "$cfg_pool_user")" = 0 ] || [ "$cfg_pool_user" = www-data ]; then pool_refuse "$cfg_pool runs as $cfg_pool_user, and a site's pool runs as an account of its own"; fi
+  case "$cfg_pool_listen" in /*) ;; *) pool_refuse "$cfg_pool must listen on a socket's full path" ;; esac
+  for f in "$cfg_pools"/*.conf; do
+    if [ ! -f "$f" ] || [ "$f" = "$cfg_pool_live" ]; then continue; fi
+    if [ "$(pool_value "$f" user)" = "$cfg_pool_user" ]; then pool_refuse "$f runs as $cfg_pool_user too, and a site's pool runs as an account of its own"; fi
+    if [ "$(pool_value "$f" listen)" = "$cfg_pool_listen" ]; then pool_refuse "$f listens on $cfg_pool_listen too"; fi
+  done
+  # The pools share one OPcache, which by default hands a cached file to any of them without
+  # asking whether its account may read the file.
+  if "php-fpm$cfg_php" -i 2>/dev/null | grep -q '^opcache.validate_permission => Off'; then
+    pool_refuse "PHP-FPM $cfg_php has opcache.validate_permission off, so one site's account can read another's cached files. Turn it on, once for the host: echo 'opcache.validate_permission=1' > /etc/php/$cfg_php/fpm/conf.d/99-site-accounts.ini && systemctl restart $cfg_fpm"
+  fi
 fi
 for u in $cfg_units; do
   tr -d '\r' < "$bundle/$u" > "$cfg_work/$(basename "$u")"
@@ -6594,7 +6657,7 @@ printf 'run %s\n%s\n' "${token:-none}" "$cfg_was_active" > "$cfg_active"
 cfg_abort() {
   cfg_rc=$?
   if [ "$cfg_rc" -ne 0 ]; then
-    echo "Putting the cron file and units back (exit $cfg_rc)." >&2
+    echo "Putting the host config back (exit $cfg_rc)." >&2
     cfg_undo
     for s in $cfg_services; do
       case " $cfg_was_active " in
@@ -6612,6 +6675,29 @@ trap cfg_abort EXIT
     $install = @'
 cfg_changed_units=
 cfg_new_units=
+if [ -n "$cfg_pool" ]; then
+  cfg_put "$cfg_work/pool" "$cfg_pool_live" 644 root root
+  if [ -n "$cfg_did" ]; then
+    if ! "php-fpm$cfg_php" -t 2> "$cfg_work/pool-test"; then
+      cat "$cfg_work/pool-test" >&2
+      echo "PHP-FPM refuses its config with $cfg_pool_live." >&2
+      exit 1
+    fi
+    systemctl reload "$cfg_fpm"
+  fi
+  # Listening, as the kernel lists it: a socket's file can outlive the pool that made it.
+  cfg_tries=0
+  until systemctl is-active --quiet "$cfg_fpm" && awk -v s="$cfg_pool_listen" '$NF == s { found = 1 } END { exit !found }' /proc/net/unix; do
+    cfg_tries=$((cfg_tries + 1))
+    if [ "$cfg_tries" -ge 20 ]; then
+      echo "$cfg_fpm is not listening on $cfg_pool_listen." >&2
+      journalctl -u "$cfg_fpm" -n 30 --no-pager >&2 || true
+      exit 1
+    fi
+    sleep 0.5
+  done
+  echo "PHP runs as $cfg_pool_user on $cfg_pool_listen."
+fi
 if [ -n "$cfg_cron" ]; then
   cfg_put "$cfg_work/cron" "$cfg_cron_live" 644 root root
 fi
@@ -6661,17 +6747,17 @@ if [ -n "$cfg_services" ]; then echo "Active: $cfg_services"; fi
 function Restore-HostConfig {
     <#
     .SYNOPSIS
-    Puts back the cron file and units the last Install-HostConfig changed, after a deploy that went in but failed its smoke check, and restarts the workers.
+    Puts back the PHP-FPM pool, cron file and units the last Install-HostConfig changed, after a deploy that went in but failed its smoke check, and restarts the workers.
 
     .DESCRIPTION
     Reads /var/lib/shared-deploy/<Name>/rollback, which the last deploy wrote: each file it
     changed comes back from its previous copy, each it added is removed (a new unit stopped
-    and disabled first), and systemd reloads. Then each -Service restarts and must be
+    and disabled first), and systemd and PHP-FPM reload. Then each -Service restarts and must be
     active after -SettleSeconds. When the last deploy changed nothing, or ran with
     -NoBackup, there is nothing to put back and only the restart runs.
 
     Run it after the code is back (Restore-RemoteItemSet or Restore-RemoteDirectory), so the
-    workers restart on the old code: one Invoke-RemoteStep with both -AsScript blocks, in
+    workers restart on the old code, and Apache, on the old vhost, has left the pool: one Invoke-RemoteStep with both -AsScript blocks, in
     that order. One connection.
 
     It first takes the lock Install-HostConfig's step holds on the record
@@ -6737,7 +6823,7 @@ if [ -f "$cfg_record" ] && grep -qE '^(file|binary|enabled) ' "$cfg_record"; the
   cfg_undo
 else
   rm -f "$cfg_record"
-  echo 'The last deploy changed no cron file or unit; nothing to put back.'
+  echo 'The last deploy changed no pool, cron file or unit; nothing to put back.'
 fi
 if [ -d "$cfg_state" ]; then find "$cfg_state" -maxdepth 1 -name '*.old' ! -type d -delete; fi
 svc_restart $cfg_services
@@ -6746,7 +6832,7 @@ if [ -n "$cfg_services" ]; then echo "Back up: $cfg_services"; fi
 '@
     $script = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), (Get-ServiceShell), $restore)
     if ($AsScript) { return $script }
-    Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Putting $Name's cron file and units back failed on the host"
+    Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Putting $Name's host config back failed on the host"
 }
 
 #endregion

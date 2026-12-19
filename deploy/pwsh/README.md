@@ -202,9 +202,9 @@ Python environments:
 
 - `Install-PythonEnvironment`: returns the shell for `Switch-RemoteDirectory -BeforeSwap` that installs the exact Python the new folder's `.python-version` names (`uv python install` into `<app dir>/python`), builds the environment its hashed requirements pin in `<app dir>/venvs/<key>` from wheels alone (`--no-build`; keyed by the Python and the requirements, reused while neither changes, a completion marker written, then given to `-Owner`), links it as the folder's `.venv`, compiles the folder's bytecode as `-Owner` (`runuser`), so root never runs a Python the service's user holds, and removes environments no folder links to (the new one, the live one and `<live>.old` keep theirs).
 
-Cron files and worker units:
+PHP pools, cron files and worker units:
 
-- `Install-HostConfig`: a site's cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; a new timer, path or socket unit is enabled and started; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` by the clock (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back.
+- `Install-HostConfig`: a PHP site's own PHP-FPM pool (`/etc/php/<version>/fpm/pool.d/<name>.conf`, with `-PhpPool` and `-PhpVersion`), its cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; a new timer, path or socket unit is enabled and started; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` by the clock (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). A pool must run as an account of its own, on a socket no other pool uses, with the host's `opcache.validate_permission` on; a changed one is tested with `php-fpm -t` before PHP-FPM reloads, and the socket must then be listening. Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back, and Apache takes the vhost that names the pool's socket only once it listens.
 - `Restore-HostConfig`: puts back what the last `Install-HostConfig` changed and restarts the workers, after a failed smoke check, waiting first for the lock the deploy's step holds on the record; run it after the code's own `Restore-`.
 
 Database snapshots:
@@ -325,7 +325,29 @@ Each site's file carries, in its port-443 block, HSTS and the two lines that tak
 </VirtualHost>
 ```
 
-A site served from a folder has its `DocumentRoot` and `<Directory>` block where the proxy lines are. Apache needs `mod_ssl`, `mod_headers`, `mod_remoteip` and, for a service, `mod_proxy_http`.
+A site served from a folder has its `DocumentRoot` and `<Directory>` block where the proxy lines are. A PHP site also sends its `.php` files to its own pool, which wins over the server-wide PHP-FPM config:
+
+```apache
+    <FilesMatch "\.php$">
+        SetHandler "proxy:unix:/run/php/example.sock|fcgi://example"
+    </FilesMatch>
+```
+
+A folder under the document root that the site's account writes in gets a block of its own, since an `.htaccess` there could send a request to another site's socket:
+
+```apache
+    <Directory "/var/www/example/public/media">
+        Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
+        AllowOverride None
+        <FilesMatch "\.php$">
+            Require all denied
+        </FilesMatch>
+    </Directory>
+```
+
+The path is the one Apache walks: a link in `public/` is named by the link, not by what it points at.
+
+The name after `fcgi://` is the site's, since Apache keeps one worker per name. Apache needs `mod_ssl`, `mod_headers`, `mod_remoteip` and, for a service, `mod_proxy_http`, or `mod_proxy_fcgi` for PHP.
 
 Every deploy that ships the file does this before anything else on the host changes:
 
@@ -556,27 +578,44 @@ A host-only folder too large to archive on the host, here a site's full-size pho
 if (-not $NoDbPull) { $null = Sync-LiveFolder -Folder '/var/www/example.com/originals' -Destination (Join-Path $repoRoot 'devdata\originals') -Owner 'www-data' }
 ```
 
-A PHP site whose code ships with its cron file and a queue worker's unit, both templates in the repo with placeholders where the host's values go, filled as the deploy packs them. A placeholder left unfilled stops the deploy before anything is packed:
+A PHP site whose code ships with its PHP-FPM pool, its cron file and a queue worker's unit, templates in the repo with placeholders where the host's values go, filled as the deploy packs them. All three run as the site's one account, which the host setup makes. A placeholder left unfilled stops the deploy before anything is packed:
+
+```ini
+; deploy/php-fpm.conf
+[example]
+user = {{SITE_USER}}
+group = {{SITE_USER}}
+listen = /run/php/example.sock
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0600
+pm = ondemand
+pm.max_children = 4
+pm.process_idle_timeout = 20s
+pm.max_requests = 500
+```
 
 ```text
 # deploy/example.cron
-*/5 * * * * www-data cd {{WEB_ROOT}} && php artisan schedule:run >/dev/null 2>&1
+*/5 * * * * {{SITE_USER}} cd {{WEB_ROOT}} && php artisan schedule:run >/dev/null 2>&1
 ```
 
 ```ini
 # deploy/example-queue.service
 [Service]
-User=www-data
+User={{SITE_USER}}
+Group={{SITE_USER}}
 WorkingDirectory={{WEB_ROOT}}
 ExecStart=/usr/bin/php {{WEB_ROOT}}/artisan queue:work --sleep=3
 ```
 
 ```powershell
-$values = @{ WEB_ROOT = $settings.WebRoot }
+$values = @{ WEB_ROOT = $settings.WebRoot; SITE_USER = $settings.ServiceUser }
 $archive = Compress-DeployArchive -Content ([ordered]@{
         'app'                          = Join-Path $tree 'app'
         'public'                       = Join-Path $tree 'public'
         'vendor'                       = Join-Path $tree 'vendor'
+        'deploy/php-fpm.conf'          = Expand-DeployTemplate -Path (Join-Path $tree 'deploy\php-fpm.conf') -Value $values
         'deploy/example.cron'          = Expand-DeployTemplate -Path (Join-Path $tree 'deploy\example.cron') -Value $values
         'deploy/example-queue.service' = Expand-DeployTemplate -Path (Join-Path $tree 'deploy\example-queue.service') -Value $values
     })
@@ -585,7 +624,7 @@ $archive = Compress-DeployArchive -Content ([ordered]@{
 The worker restarts on the new code once it is in; if it doesn't stay up, the files and the code go back together, and `-OnRestore` restarts it on the old code, clearing systemd's start limit first, since the failed restarts may have used it up. After a failed smoke check the code goes back first, then the files:
 
 ```powershell
-$config = Install-HostConfig -AsStep -Name 'example' -CronFile 'deploy/example.cron' `
+$config = Install-HostConfig -AsStep -Name 'example' -PhpPool 'deploy/php-fpm.conf' -PhpVersion '8.5' -CronFile 'deploy/example.cron' `
     -Unit 'deploy/example-queue.service' -Service 'example-queue'
 Switch-RemoteItemSet -Archive 'example-deploy.tgz' -Sha256 $archive.Sha256 -ExpectedFileCount $archive.FileCount `
     -Root '/var/www/example.com' -Item 'app', 'public', 'vendor' -AfterSwap $config `

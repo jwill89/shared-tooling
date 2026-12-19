@@ -201,7 +201,7 @@ Describe 'Install-HostConfig' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-HostConfig @up @config -AsScript)
         $r.ExitCode | Should -Be 1
         $r.Output | Should -Match 'sdt-hc-worker did not stay active'
-        $r.Output | Should -Match 'Putting the cron file and units back \(exit 1\)'
+        $r.Output | Should -Match 'Putting the host config back \(exit 1\)'
         $r.Output | Should -Match 'Removed /etc/systemd/system/sdt-hc-tick.timer \(new in the deploy\)'
         Get-State | Should -Be $previous
     }
@@ -362,7 +362,7 @@ Describe 'Restore-HostConfig' -Tag RemoteShell {
         $pid0 = Get-HostValue $workerPid
         $r = Invoke-LinuxHost (Restore-HostConfig -Name 'sdt-hc' -Service 'sdt-hc-worker' -SettleSeconds 1 -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
-        $r.Output | Should -Match 'The last deploy changed no cron file or unit; nothing to put back'
+        $r.Output | Should -Match 'The last deploy changed no pool, cron file or unit; nothing to put back'
         Get-State | Should -Be $previous
         Get-HostValue $workerPid | Should -Not -Be $pid0
     }
