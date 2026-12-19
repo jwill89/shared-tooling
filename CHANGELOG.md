@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- On a self-hosted runner, `web.yml` and `e2e.yml` no longer upload `node_modules` to GitHub's cache each time a package changes, which could hold a run up for minutes: each job installs it from the runner's own npm cache. A project's own job that restores it by key finds nothing there now, and takes `./shared/.github/actions/node-install` instead.
+
 ## [4.4.0] - 2026-12-14
 
 ### Added

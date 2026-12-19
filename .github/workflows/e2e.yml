@@ -116,9 +116,9 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      # The same install and keys as web.yml's, so a run after the web job restores its
-      # node_modules, and on a miss npm's download cache comes back from the newest earlier
-      # run, so only changed packages are fetched.
+      # The same install and keys as web.yml's, so on GitHub's runners a run after the web job
+      # restores its node_modules, and on a miss npm's download cache comes back from the
+      # newest earlier run, so only changed packages are fetched.
       - uses: ./shared/.github/actions/node-install
         with:
           dir: ${{ inputs.dir }}

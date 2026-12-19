@@ -84,8 +84,8 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      # Node, then node_modules from GitHub's cache or a fresh install, keyed as e2e.yml's,
-      # with the Font Awesome token gone before any package's code runs.
+      # Node, then a fresh install, or on GitHub's runners node_modules from its cache, keyed
+      # as e2e.yml's, with the Font Awesome token gone before any package's code runs.
       - uses: ./shared/.github/actions/node-install
         with:
           dir: ${{ inputs.dir }}
