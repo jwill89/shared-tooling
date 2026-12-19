@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-18
+
 ### Added
 
 - `Install-HostConfig -PhpPool <file> -PhpVersion <version>` installs a PHP site's own PHP-FPM pool, so the site can run as an account no other site shares. It refuses, changing nothing, a pool whose account doesn't exist, is root or www-data, or already runs another pool, and a host whose PHP-FPM has `opcache.validate_permission` off. A changed pool is tested before PHP-FPM reloads; a failure, or `Restore-HostConfig`, puts the previous one back.
@@ -846,7 +848,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.5.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.6.0...HEAD
+[4.6.0]: https://github.com/jwill89/shared-tooling/compare/v4.5.0...v4.6.0
 [4.5.0]: https://github.com/jwill89/shared-tooling/compare/v4.4.0...v4.5.0
 [4.4.0]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...v4.4.0
 [4.3.1]: https://github.com/jwill89/shared-tooling/compare/v4.3.0...v4.3.1
