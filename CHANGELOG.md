@@ -8,6 +8,17 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `Install-HostConfig -PhpPool <file> -PhpVersion <version>` installs a PHP site's own PHP-FPM pool, so the site can run as an account no other site shares. It refuses, changing nothing, a pool whose account doesn't exist, is root or www-data, or already runs another pool, and a host whose PHP-FPM has `opcache.validate_permission` off. A changed pool is tested before PHP-FPM reloads; a failure, or `Restore-HostConfig`, puts the previous one back.
+
+### Changed
+
+- The standards ask for less access on the host:
+  - Each PHP site runs in a pool and as an account of its own, and what a deploy ships belongs to root. What it keeps in PHP's temporary or session folder sits in one only it can open, and Apache reads no `.htaccess` where it can write.
+  - A service's binary, its plugin package and its folder in `/opt` belong to root, and its account owns only its data and backups.
+  - A worker that opens uploaded files in another maker's tool runs as an account of its own, without the app's secrets.
+
 ## [4.5.0] - 2026-12-18
 
 ### Fixed
