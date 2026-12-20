@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-19
+
 ### Added
 
 - `Copy-LiveDatabase -Project` fetches a copy of a live database into the temp folder, outside the repo, with its secrets blanked on the host before the download (`-Blank`). `Remove-LiveCopy` deletes it, and `task shared:db:pull` and `shared:db:clean` run the two.
@@ -865,7 +867,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.6.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.7.0...HEAD
+[4.7.0]: https://github.com/jwill89/shared-tooling/compare/v4.6.0...v4.7.0
 [4.6.0]: https://github.com/jwill89/shared-tooling/compare/v4.5.0...v4.6.0
 [4.5.0]: https://github.com/jwill89/shared-tooling/compare/v4.4.0...v4.5.0
 [4.4.0]: https://github.com/jwill89/shared-tooling/compare/v4.3.1...v4.4.0
