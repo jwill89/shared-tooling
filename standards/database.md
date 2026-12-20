@@ -2,7 +2,7 @@
 
 How a project keeps its SQLite database: where it lives, connection settings, migrations, schema and queries.
 
-Every project with a database uses SQLite. Snapshots, daily backups, restores and the database pull are in [deploy-and-ops.md](deploy-and-ops.md); the shared deploy module does them, and its [README](../deploy/pwsh/README.md) has the mechanics. Table and column names are in [naming.md](naming.md).
+Every project with a database uses SQLite. Snapshots, daily backups, restores and copies of live data are in [deploy-and-ops.md](deploy-and-ops.md); the shared deploy module does them, and its [README](../deploy/pwsh/README.md) has the mechanics. Table and column names are in [naming.md](naming.md).
 
 ## Where it lives
 
@@ -16,8 +16,9 @@ Every project with a database uses SQLite. Snapshots, daily backups, restores an
 
 - modernc.org/sqlite is the one Go SQLite driver (see [packages.md](packages.md)). [review]
 - Every connection runs WAL, `foreign_keys=ON`, `busy_timeout=5000` and `synchronous=NORMAL`. [test]
+- Every connection runs `trusted_schema=OFF`, so a database file someone else has changed can't make its views and triggers run a function that reaches outside it. [test]
 - In Go the pragmas travel in the DSN as `_pragma` parameters, so the driver applies them to every pooled connection. [test]
-- A Go app opens two pools on the same file: a write pool of one connection, and a separate read pool. [review]
+- A Go app opens two pools on the same file: a write pool of one connection, and a separate read pool whose connections run `query_only`, so a write sent to it by mistake fails. [test]
 - Every write begins `IMMEDIATE` (`_txlock=immediate` on the write pool's DSN), so a writer waits out the busy timeout instead of failing. [test]
 - Every multi-statement write runs in one transaction. [review]
 - No network call is made while a write transaction is open: the outside service is asked before the transaction begins or after it commits. [review]

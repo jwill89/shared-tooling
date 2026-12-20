@@ -23,7 +23,7 @@ The shared deploy module (SharedDeploy, in `deploy/pwsh`) does most of a deploy.
 - The release is checked out into a folder of its own, with its submodules and an `npm ci` from its lockfiles, and built and packed from there (`New-ReleaseTree`, then `Remove-ReleaseTree` in a `finally`). Nothing uncommitted and no package installed for HEAD reaches it. npm takes the packages from its cache by the lockfile's integrity, so nothing already downloaded, a Font Awesome kit included, is fetched again. Untracked files a deploy needs (a bot's unit, a local `.env`) are read from the checkout. [module]
 - The host records the release each deploy leaves running, in `~/.shared-deploy/<name>` of the SSH user, once the site has passed its checks (`Set-DeployedRelease`); a rolled-back deploy leaves the record as it was. A deploy reads it first (`Get-DeployedRelease`) and does nothing when the host already runs the release; `-Force` deploys it again. [review]
 - An untagged tree never ships as a release. A deploy script may offer a `-Preview` switch, which builds the working tree and stamps the build `preview-<date-time>` in place of a tag; the host records the stamp, so the next release deploy goes out. A script without one ships releases only. `-SkipBuild`, where a script has it, goes with `-Preview` alone: a release is always built from its tag. [review]
-- The switch that skips the database pull is `-NoDbPull`. [review]
+- A deploy brings no live data to the dev machine. [review]
 - A local copy never runs with production credentials (a bot's token) while production is running, since both would handle every event. [review]
 
 ## The shape of a deploy
@@ -149,15 +149,16 @@ The cache headers a site sends; [performance.md](performance.md) has the rest of
 
 - Every backup kept on the droplet is compressed with gzip and checked with `gzip -t` before it takes its place: a database's daily copy or deploy snapshot also passes `PRAGMA integrity_check` first, and a folder's archive a full `tar` listing. [module]
 - Every project with a database has a daily backup timer, which the deploy installs and checks after the smoke check (`Install-BackupTimer`). [module]
-- The daily job writes a dated `VACUUM INTO` copy beside the database, as the database's own user, and keeps 28 days. [module]
+- The daily job writes a dated `VACUUM INTO` copy beside the database, as the database's own user, and keeps 28 days, or 3 (`-Keep 3`) where each day's copy also leaves the host. [module]
 - A folder is host-only when its files are in no git repo, no deploy rebuilds them, and no database holds them: a site's uploads, say. A file stored in a database is backed up with the database and needs no folder backup, and nor does a build's output, a cache the site rebuilds, or a copy of what the repo holds. [review]
-- Each project names in `docs/ops.md` the size up to which it archives a host-only folder on the host, and records each such folder's size with the date it was measured. [review]
-- A host-only folder under that size has a daily backup timer of its own (`Install-BackupTimer -Folder`): a dated `.tar.gz` of the folder, made as its owner into a folder outside it and outside the web root, 28 days kept unless the project keeps fewer, with what needn't be kept left out (`-Exclude`, such as a cache). Each deploy also pulls a fresh archive of it to the dev machine, as it pulls the database, unless run with `-NoDbPull`: three kept, the host's copy removed (`Copy-LiveFolder`). [module]
-- A host-only folder over that size gets no archive on the droplet, whose disk it would fill. Each deploy instead brings a copy of it on the dev machine up to date, unless run with `-NoDbPull`: only the files that are new or changed are fetched, each checked against the host's SHA-256, nothing is written on the host, and no local file is deleted unless the deploy passes `-Delete` (`Sync-LiveFolder`). That copy is the folder's backup, and `docs/ops.md` says where it is kept. [module]
+- Each host-only folder has a copy off the host, brought up to date every day by fetching only what changed, so it needs no archive on the host too. `docs/ops.md` records the folder's size with the date it was measured. [review]
+- A small host-only folder with no such copy has a daily backup timer of its own (`Install-BackupTimer -Folder`): a dated `.tar.gz` of the folder, made as its owner into a folder outside it and outside the web root, 28 days kept unless the project keeps fewer, with what needn't be kept left out (`-Exclude`, such as a cache). [module]
+- A backup timer a project no longer wants is removed by its deploy (`Remove-BackupTimer`), which leaves the copies it made for the owner to delete. [module]
 - A new or changed timer runs once before it is kept; if that run fails, the deploy fails, saying the site is live but its backup isn't. [module]
 - A project whose app has its own backup command runs it from the same timer (`-Command`), and that command checks and compresses its copies the same way. [review]
 - A deploy that touches a database snapshots it first with `sqlite3 .backup`, as the database's own user: after the service stops, or before a PHP site's migrations (`Install-ServiceBinary -Database`, `Backup-RemoteDatabase`). A snapshot it puts back is written as that user too, and a database that is a link is refused. [module]
 - A deploy keeps the newest three snapshots; a site's own count goes in `Backup-RemoteDatabase -Keep`. [module]
+- Where a privacy page says when deleted data is out of the backups, the snapshots go by then too: the daily job removes the older ones (`Install-BackupTimer -SnapshotDays`). [module]
 - If the snapshot fails, the deploy stops before it migrates. [module]
 - A live database is copied only with an online backup (`sqlite3 .backup` or `VACUUM INTO`), never `cp`, which misses what is still in the `-wal`. [module]
 - Backups and snapshots sit outside the web root, in a folder closed to all but their owner (mode 0700), each file mode 0600. A deploy makes such a folder 0700 for its owner, and refuses one that is a link or is not its owner's alone, rather than changing its owner. [module]
@@ -169,22 +170,25 @@ The cache headers a site sends; [performance.md](performance.md) has the rest of
 
 - A restore stops the site's writes first (the service, or `php artisan down`), removes the `-wal` and `-shm` files, and decompresses the backup over the database in place as the database's user (`gunzip -c <backup> > <db>`), which keeps its owner and mode. The module prints the exact command. [review]
 - A folder's restore stops what writes to it, moves the live folder aside and unpacks the archive beside it as root, which keeps every file's owner (`tar -xzf <archive> -C <parent>`); the backup job's header on the host gives the line with its paths. [review]
-- A large folder comes back from its copy on the dev machine the same way: packed there with Windows' tar as pax (`tar --format=pax -czf`, so names keep their UTF-8), uploaded on the deploy's connection (`Invoke-Upload`), unpacked beside the live folder as root, then given to the folder's owner (`chown -R`). [review]
+- A folder comes back from its copy off the host the same way: packed with Windows' tar as pax (`tar --format=pax -czf`, so names keep their UTF-8), uploaded on the deploy's connection (`Invoke-Upload`), unpacked beside the live folder as root, then given to the folder's owner (`chown -R`). [review]
 - Each project restore-drills its backup for real before launch, from steps in its `docs/ops.md`: restore into a scratch file or folder, check `PRAGMA integrity_check`, and match row counts, file counts or known figures against live. A project already live owes one drill on the host, the same way. The date the drill last ran goes in `docs/ops.md`. [review]
 - A change to a production database outside the app's migrations follows the rules in [database.md](database.md). [review]
 
-## The database pull
+## Live data on the dev machine
 
-- Each backend deploy pulls the live database to the dev machine unless run with `-NoDbPull`: an online backup, a checked download, three timestamped local copies kept, the host's copy removed, and a warning and a skip while a local server holds the file (`Copy-LiveDatabase`). [module]
-- That pull is the one copy that leaves the droplet; adding an off-box store is the owner's call. [review]
-- Development runs against that local copy at an absolute path, never against a database another app is using. [review]
+- Development runs on made-up data. `task db:seed` fills a new local database with it, enough to see every page working, through the app's own code where it can, and refuses a database that already holds anything. [review]
+- Live data comes to the dev machine only to look into a problem nothing else shows: `task db:pull` (`deploy.ps1 -PullDb`) fetches a copy of the database, and `task db:clean` deletes it once the problem is solved. [review]
+- The copy goes to this user's temp folder, outside every repo, replacing the one before it: an online backup, a checked download, and the host's copy removed (`Copy-LiveDatabase -Project`, `Remove-LiveCopy`). [module]
+- Its secrets are blanked on the host, before the download: sign-in sessions, password hashes, tokens, keys, and every address the app would post to. The statements are in `scripts/blank-live-copy.sql`, and if they fail nothing is downloaded (`-Blank`). [module]
+- A test runs those statements on a migrated database, so a renamed column fails there and not at the next pull. A migration that adds a secret adds it to them. [test]
+- Development runs against a local database at an absolute path, never against one another app is using. [review]
 
 ## What docs/ops.md holds
 
 Each project's `docs/ops.md` is the runbook for its live site, and holds each of these under a heading of its own. A section that doesn't apply says so in a line, with the reason.
 
 - **Host setup.** The one-time setup as an idempotent script, run once as root and safe to run again: the service user, the folders with their owners and modes, the env file, the certificate's names and DNS. A static or PHP site on the shared host, which has no service user or env file of its own, writes the commands it needs instead, each safe to run again: its folders with their owner and mode, its `.env` from `.env.example` (PHP), the PHP extensions it needs, its DNS, and a check that the shared certificate covers its names. Either way it records the paths the deploy config names (placeholders in a public repo) and the site's port: the number in a private repo, the `AppPort` setting in a public one. For each service with a `MemoryMax=`, it records the peak the cap came from and the date it was measured. [review]
-- **Backups.** What is backed up, by which timer, where the copies go and how many are kept. Each host-only folder with its size and the date measured, the size up to which the project archives one on the host, and for a larger one where its copy on the dev machine is kept. [review]
+- **Backups.** What is backed up, by which timer, where the copies go and how many are kept. Each host-only folder with its size and the date measured. [review]
 - **Restore steps.** For each backup, the commands that put it back, starting with stopping the site's writes. [review]
 - **Restore drill.** The drill's steps, and the date it last ran on the host. [review]
 - **Backups and restore,** in place of the three above, for a static, PHP or Grav site with nothing on the host to back up: one section saying none applies, and why. Once the site holds anything host-only, a database or a folder, the three sections come back. [review]

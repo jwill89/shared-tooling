@@ -189,6 +189,47 @@ Describe 'Copy-LiveDatabase' {
         "$warned" | Should -Be 'The snapshot on the host could not be removed: /var/lib/example/example.db.pull.gz'
     }
 
+    It 'puts a temporary copy outside the repo, in place of the one before it, and Remove-LiveCopy deletes it' {
+        $project = Join-Path $TestDrive "Example Site $([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $project
+        $copy = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'live-copies' -AdditionalChildPath (Split-Path $project -Leaf), 'example.db'
+        $null = Write-TestFile -Path $copy -Text 'the copy before it'
+        $null = Write-TestFile -Path "$copy-wal" -Text 'stale'
+        try {
+            Copy-LiveDatabase -Database '/var/lib/example/example.db' -Project $project -Blank "UPDATE account SET token = '';" -Connection (Get-TestConnection) | Should -BeTrue
+            @(Get-ChildItem -LiteralPath (Split-Path $copy)).Name | Should -Be 'example.db'
+            [System.IO.File]::ReadAllBytes($copy) | Should -Be $live
+            Get-ShellValue $script:Runs[0] 'blank' | Should -Be "UPDATE account SET token = '';"
+            @(Get-ChildItem -LiteralPath $project).Count | Should -Be 0
+
+            Push-Location $project
+            try { Remove-LiveCopy } finally { Pop-Location }
+            Test-Path -LiteralPath (Split-Path $copy) | Should -BeFalse
+            { Remove-LiveCopy -Project $project } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath (Split-Path $copy) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'deletes nothing while a server has the temporary copy open' -Skip:$IsMacOS {
+        $project = Join-Path $TestDrive "Example Site $([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $project
+        $copy = Write-TestFile -Path (Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'live-copies' -AdditionalChildPath (Split-Path $project -Leaf), 'example.db')
+        $lock = Lock-TestFile -Path $copy
+        try {
+            { Remove-LiveCopy -Project $project } | Should -Throw -ExpectedMessage '*still open, so nothing was deleted*'
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        } finally {
+            Unlock-TestFile -Lock $lock
+            Remove-LiveCopy -Project $project
+        }
+    }
+
+    It 'refuses a temporary copy with nothing to blank' {
+        { Copy-LiveDatabase -Database '/var/lib/example/example.db' -Project $TestDrive -Blank ' ' -Connection (Get-TestConnection) } | Should -Throw
+        $script:Runs.Count | Should -Be 0
+    }
+
     It 'skips when the host has no database yet' {
         $script:Take = Get-RunResult -Line 'no-database'
         Copy-LiveDatabase -Database '/var/lib/example/example.db' -Destination $destination -Connection (Get-TestConnection) | Should -BeFalse

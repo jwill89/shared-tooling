@@ -163,6 +163,18 @@ tasks:
     cmds:
       - pwsh -NoProfile -File scripts/deploy.ps1 {{.CLI_ARGS}}
 
+  # The live data a problem may need, in this user's temp folder, outside the repo. Everyday
+  # work runs on the made-up data a project's own db:seed writes.
+  db:pull:
+    desc: Fetch a copy of the live database, its secrets blanked on the host, to look into a live problem (scripts/deploy.ps1 -PullDb)
+    cmds:
+      - pwsh -NoProfile -File scripts/deploy.ps1 -PullDb {{.CLI_ARGS}}
+
+  db:clean:
+    desc: Delete the copy of the live database db:pull fetched
+    cmds:
+      - pwsh -NoProfile -Command "Import-Module '{{.SHARED}}/deploy/pwsh/SharedDeploy.psd1'; Remove-LiveCopy"
+
   deps:
     desc: List the dependency updates Dependabot would open, in range and majors, leaving out what .github/dependabot.yml holds
     cmds:

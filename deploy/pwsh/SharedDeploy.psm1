@@ -6956,6 +6956,10 @@ function Install-BackupTimer {
     names never take that dated form. The run's log line gives the day's copy, its size
     compressed and not, and how many copies were removed and converted.
 
+    A deploy keeps its newest few snapshots however old they are, so a project that promises
+    deleted data is out of its backups by some day passes -SnapshotDays as well: the job then
+    removes the deploys' snapshots beside the database once they are older than that.
+
     To put a copy back, stop the app's service, remove the database's -wal and -shm, and
     decompress the copy into the database file in place, which keeps its owner and mode:
       rm -f <Database>-wal <Database>-shm && gunzip -c <copy>.gz > <Database>
@@ -6978,12 +6982,12 @@ function Install-BackupTimer {
     beside it as root, which keeps every file's owner:
       mv <Folder> <Folder>.before-restore && tar -xzf <archive> -C <Folder's parent>
     The job's header on the host gives the line with its paths. A folder too large to
-    archive on the host every day is pulled to the dev machine instead (Sync-LiveFolder).
+    archive on the host every day is copied off it instead, such as with Sync-LiveFolder.
 
     Call it after the smoke check, so a deploy that rolls back changes no backup. The
     service carries the standard hardening (ProtectSystem=strict, UMask=0077 and the rest)
-    and writes only to -ReadWritePath. The copies stay on the host; the copy off it is the
-    database pull at each deploy (Copy-LiveDatabase).
+    and writes only to -ReadWritePath. The copies stay on the host. Remove-BackupTimer takes
+    one away that a project no longer wants.
 
     .PARAMETER Name
     The project's short name: the units are <Name>-backup.service and <Name>-backup.timer,
@@ -7011,7 +7015,13 @@ function Install-BackupTimer {
     extension, such as .sqlite, or .tar for a folder.
 
     .PARAMETER Keep
-    Days of copies kept: 28 unless set.
+    Days of copies kept: 28 unless set. A host whose copies also go somewhere else every day
+    needs only a few, such as 3.
+
+    .PARAMETER SnapshotDays
+    Days a deploy's snapshot of the database may stay, <Database>.pre-<yyyyMMdd-HHmmss>,
+    compressed or not, by the date in its name. Without it the job leaves them alone, and
+    each deploy keeps the newest of them.
 
     .PARAMETER Exclude
     What a folder's archive leaves out: names, such as cache or *.tmp, matched against
@@ -7101,6 +7111,10 @@ function Install-BackupTimer {
         [Parameter(ParameterSetName = 'Folder')]
         [ValidateRange(1, 3650)]
         [int]$Keep = 28,
+
+        [Parameter(ParameterSetName = 'Shared')]
+        [ValidateRange(1, 3650)]
+        [int]$SnapshotDays,
 
         [Parameter(ParameterSetName = 'Folder')]
         [string[]]$Exclude = @(),
@@ -7229,6 +7243,24 @@ echo "Backup: $dest ($(du -h "$dest" | cut -f1) compressed, $size uncompressed);
         $jobLines.Add("#   rm -f $Database-wal $Database-shm && gunzip -c $Directory/$Prefix<YYYY-MM-DD>$Suffix.gz > $Database")
         $jobLines.Add('set -euo pipefail')
         foreach ($key in $jobVariable.Keys) { $jobLines.Add("$key=$(ConvertTo-ShellLiteral -Value $jobVariable[$key])") }
+        if ($SnapshotDays) {
+            # The lines go before the last one, the log line; a job without them stays as it was.
+            $jobLines.Add("snapshot_days='$SnapshotDays'")
+            $snapshotBody = @'
+# The deploys' snapshots beside the database older than $snapshot_days days go too.
+cutoff=$(date -u -d "$snapshot_days days ago" +%Y%m%d)
+snapshots=0
+for ending in '' .gz; do
+  for f in "$db.pre-"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"$ending"; do
+    if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
+    d=${f#"$db.pre-"}
+    if [[ "${d%%-*}" < "$cutoff" ]]; then rm -f -- "$f"; snapshots=$((snapshots + 1)); fi
+  done
+done
+if [ "$snapshots" -gt 0 ]; then note="$note; $snapshots deploy snapshots past $snapshot_days days removed"; fi
+'@
+            $jobBody = $jobBody.Replace('echo "Backup: $dest', "$snapshotBody`necho `"Backup: `$dest")
+        }
         $jobLines.Add($jobBody)
         $jobText = ($jobLines -join "`n") -replace "`r", ''
         if ("$Directory/$Prefix$Suffix" -match "'") { throw 'The backup path cannot hold a single quote (it goes into VACUUM INTO).' }
@@ -7467,28 +7499,174 @@ echo "Backup timer $unit: $state; next run ${next:-not scheduled}."
     Invoke-RemoteFlow -Connection $Connection -Script $remote -NoRetry:$NoRetry -FailureMessage "The backup timer $unit was not installed"
 }
 
+function Remove-BackupTimer {
+    <#
+    .SYNOPSIS
+    Removes a backup timer Install-BackupTimer installed, when a project no longer wants it, and leaves the copies it made.
+
+    .DESCRIPTION
+    Under the lock Install-BackupTimer takes, so never during another run: the timer is
+    stopped and disabled, then its two units and the shared job's script are deleted and
+    systemd reloads. A run of the job that is under way is left to finish first. A service
+    that Install-BackupTimer didn't write is refused, and nothing is changed. With no such
+    timer on the host it says nothing and changes nothing, so a deploy can call it every time.
+
+    The copies the job made stay, since they may be the only ones: the last line names their
+    folder and its size, for the owner to delete by hand once the copies are somewhere else.
+
+    .PARAMETER Name
+    The name Install-BackupTimer was given, such as example-media.
+
+    .PARAMETER AsScript
+    Return the remote script instead of running it.
+
+    .PARAMETER Connection
+    The connection to use; by default the one Open-DeployConnection stored.
+
+    .PARAMETER NoRetry
+    Never retry, even after a dropped connection.
+
+    .EXAMPLE
+    Remove-BackupTimer -Name 'example-media'
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*\z', Options = 'None')]
+        [string]$Name,
+
+        [switch]$AsScript,
+
+        [object]$Connection,
+
+        [switch]$NoRetry
+    )
+    $unit = "$Name-backup"
+    $state = "/var/lib/shared-deploy/$unit.timer"
+    $variable = [ordered]@{
+        unit       = $unit
+        job        = "/usr/local/libexec/shared-deploy/$unit"
+        cfg_state  = $state
+        cfg_record = "$state/rollback"
+        token      = [guid]::NewGuid().ToString()
+    }
+    $body = @'
+service="/etc/systemd/system/$unit.service"
+timer="/etc/systemd/system/$unit.timer"
+there() { [ -e "$service" ] || [ -e "$timer" ] || [ -e "$job" ]; }
+if there; then
+  for f in "$service" "$timer" "$job"; do
+    if [ -L "$f" ] || { [ -e "$f" ] && ! grep -q "SharedDeploy's Install-BackupTimer" "$f"; }; then
+      echo "$f was not written by Install-BackupTimer, so nothing was changed." >&2
+      exit 3
+    fi
+  done
+  # A first run cut off is put back first, so what is removed is what was there before it.
+  cfg_lock 2100
+  cfg_begin any
+  cfg_drop
+fi
+if there; then
+  if [ -e "$timer" ]; then systemctl disable --now --quiet "$unit.timer"; fi
+  # A run under way ends by itself: the job's own limit is 30 minutes.
+  bt_left=1860
+  while [ "$(systemctl show "$unit.service" -p ActiveState --value 2>/dev/null)" = activating ] && [ "$bt_left" -gt 0 ]; do
+    sleep 2
+    bt_left=$((bt_left - 2))
+  done
+  dir=
+  # The job names its folder in a line of its own, quoted as ConvertTo-ShellLiteral writes it.
+  if [ -f "$job" ]; then dir=$(sed -n "s/^dir='\(.*\)'\$/\1/p" "$job" | head -n 1); fi
+  rm -f "$timer" "$service" "$job"
+  systemctl daemon-reload
+  systemctl reset-failed "$unit.service" "$unit.timer" 2>/dev/null || true
+  echo "Removed the backup timer $unit."
+  if [ -n "$dir" ] && [ -d "$dir" ]; then
+    echo "The copies it made are still in $dir ($(du -sh "$dir" | cut -f1)); delete them by hand once they are no longer needed."
+  fi
+fi
+'@
+    $remote = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), $body)
+    if ($AsScript) { return $remote }
+    if (-not $PSCmdlet.ShouldProcess($unit, 'Remove the backup timer')) { return }
+    Invoke-RemoteFlow -Connection $Connection -Script $remote -NoRetry:$NoRetry -FailureMessage "The backup timer $unit was not removed"
+}
+
 #endregion
 
-#region Development database
+#region Copies of live data
+
+function Get-LiveCopyFolder {
+    <#
+    .SYNOPSIS
+    The folder outside every repo where a project's temporary copy of its live database goes: live-copies/<the project folder's name> in this user's temp folder.
+    #>
+    param([string]$Project)
+    $name = Split-Path -Path (Resolve-Path -LiteralPath $Project).ProviderPath -Leaf
+    Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'live-copies' -AdditionalChildPath $name
+}
+
+function Remove-LiveCopy {
+    <#
+    .SYNOPSIS
+    Deletes the temporary copy of a project's live database that Copy-LiveDatabase -Project made.
+
+    .DESCRIPTION
+    The copy holds people's data, so it goes as soon as the problem it was pulled for is
+    solved. The project's folder in live-copies is deleted whole, with the -wal and -shm a
+    server left beside the copy. A copy a server still has open can't be deleted, and the
+    error says to stop it first. With no copy there, it says so.
+
+    .PARAMETER Project
+    The project's folder; by default the current one.
+
+    .EXAMPLE
+    Remove-LiveCopy
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Project = '.')
+    $folder = Get-LiveCopyFolder -Project $Project
+    if (-not (Test-Path -LiteralPath $folder)) {
+        Write-Host '    There is no copy of live data to delete.'
+        return
+    }
+    if (-not $PSCmdlet.ShouldProcess($folder, 'Delete the copy of live data')) { return }
+    $open = @(Get-ChildItem -LiteralPath $folder -File -Recurse | Where-Object { Test-FileInUse -Path $_.FullName })
+    if ($open) { throw "The copy of live data is still open, so nothing was deleted. Stop the server that uses it, then run this again: $($open[0].FullName)" }
+    Remove-Item -LiteralPath $folder -Recurse -Force
+    Write-Ok "Deleted the copy of live data in $folder."
+}
 
 function Copy-LiveDatabase {
     <#
     .SYNOPSIS
-    Pulls a copy of the live SQLite database for development: an online snapshot on the host, a download, three timestamped local copies kept, the host's copy removed.
+    Pulls a copy of the live SQLite database to this machine, its secrets blanked on the host first: an online snapshot there, a checked download, the host's copy removed.
 
     .DESCRIPTION
+    For looking into a problem only the live data shows. Development runs on made-up data.
+
     The pull:
-      - if the local database is open (a dev server is running), it warns and skips, before
-        any connection;
+      - if the local copy is open (a server is running on it), it warns and skips, before any
+        connection;
       - sqlite3 .backup takes a consistent snapshot on the host while the service keeps
-        running, under umask 077, since it holds live accounts and secrets, and gzip
-        compresses it to <Snapshot>.gz;
-      - that is downloaded and decompressed beside the local database, and must match the
-        snapshot's SHA-256 the host gave; then the current local copy is moved to
-        <Destination>.bak-<time> and the download takes its place,
-        with any stale -wal and -shm removed; the newest three .bak copies are kept;
+        running, under umask 077, since it holds live accounts and secrets;
+      - -Blank's statements run on that snapshot, in one transaction, as the database's user.
+        What they clear is overwritten (secure_delete) and the file rebuilt (VACUUM), so
+        nothing of it is left in the copy's free pages. If they fail, the snapshot is deleted
+        and nothing is downloaded;
+      - gzip compresses it to <Snapshot>.gz;
+      - that is downloaded and decompressed beside the local copy, and must match the
+        snapshot's SHA-256 the host gave; then it takes the local copy's place, with any
+        stale -wal and -shm removed;
       - the host's snapshot is removed whether or not the download worked.
-    Returns $true when the local database was refreshed. Its commands ride the connection
+
+    With -Project the copy goes to live-copies/<the project folder's name> in this user's temp
+    folder, outside the repo and replacing the one before it, and Remove-LiveCopy deletes it.
+    With -Destination it goes where that says, and the copy before it is kept as
+    <Destination>.bak-<time>, the newest three of them.
+
+    Returns $true when the local copy was made. Its commands ride the connection
     Open-DeployConnection holds, and a compressed snapshot of 1 MB or more downloads on a
     connection of its own (Get-File).
 
@@ -7500,8 +7678,16 @@ function Copy-LiveDatabase {
     .PARAMETER Database
     The live database on the host.
 
+    .PARAMETER Project
+    The project's folder, whose name the copy's own folder takes.
+
+    .PARAMETER Blank
+    The SQL that clears the secrets from the snapshot: sign-in sessions, tokens, keys, and
+    the addresses a server would post to, so a copy can neither sign anyone in nor send
+    anything. Needed with -Project.
+
     .PARAMETER Destination
-    The local development database, such as devdata/example.sqlite.
+    A local path to keep the copy at, with the three before it, in place of -Project.
 
     .PARAMETER Snapshot
     Where the snapshot is made on the host, compressed beside it as <Snapshot>.gz; by
@@ -7518,18 +7704,24 @@ function Copy-LiveDatabase {
     Never retry, even after a dropped connection.
 
     .EXAMPLE
-    if (-not $NoDbPull) { $null = Copy-LiveDatabase -Database '/opt/example/data/example.sqlite' -Destination (Join-Path $repoRoot 'devdata/example.sqlite') }
-
-    .EXAMPLE
-    $null = Copy-LiveDatabase -Database '/var/lib/example/db/example.db' -Destination (Join-Path $repoRoot 'backend/db/example.db') -Owner 'www-data'
+    $null = Copy-LiveDatabase -Database '/opt/example/data/example.sqlite' -Project $repoRoot -Owner 'example' `
+        -Blank (Get-Content -Raw (Join-Path $PSScriptRoot 'blank-live-copy.sql'))
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Temporary')]
     [OutputType([bool])]
     param(
         [Parameter(Mandatory)]
         [string]$Database,
 
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, ParameterSetName = 'Temporary')]
+        [string]$Project,
+
+        [Parameter(Mandatory, ParameterSetName = 'Temporary')]
+        [Parameter(ParameterSetName = 'Kept')]
+        [ValidateNotNullOrWhiteSpace()]
+        [string]$Blank,
+
+        [Parameter(Mandatory, ParameterSetName = 'Kept')]
         [string]$Destination,
 
         [string]$Snapshot,
@@ -7545,22 +7737,37 @@ function Copy-LiveDatabase {
     Assert-RemotePath -Value $Snapshot -What 'Snapshot'
     if ($Snapshot -match "'") { throw 'The snapshot path cannot hold a single quote (it goes into sqlite3 .backup).' }
     $user, $group = Split-Owner -Owner $Owner -NoDefaultGroup
+    $temporary = $PSCmdlet.ParameterSetName -eq 'Temporary'
+    if ($temporary) {
+        $Destination = Join-Path -Path (Get-LiveCopyFolder -Project $Project) -ChildPath (Split-Path -Path $Database -Leaf)
+    }
     if (Test-FileInUse -Path $Destination) {
         Write-Warning "The local database is in use (stop the dev server to refresh it): $Destination. The pull was skipped."
         return $false
     }
     $active = Get-ActiveConnection -Connection $Connection
     Write-Step 'Taking an online snapshot of the live database...'
-    $variable = [ordered]@{ db = $Database; snap = $Snapshot; snapshot_user = $user; snapshot_group = $group }
+    $variable = [ordered]@{ db = $Database; snap = $Snapshot; snapshot_user = $user; snapshot_group = $group; blank = $Blank }
     $take = Join-ShellScript -Variable $variable -Body @((Get-SnapshotShell), @'
 umask 077
 if [ ! -f "$db" ]; then echo no-database; exit 0; fi
 snapshot_as mkdir -p "$(dirname "$snap")"
 rm -f "$snap" "$snap.gz"
+# Until it is whole, a snapshot that still holds the secrets never outlives this run.
+trap 'rm -f "$snap" "$snap-wal" "$snap-shm" "$snap.gz"' EXIT
 snapshot_as sqlite3 "$db" ".backup '$snap'"
+if [ -n "$blank" ]; then
+  if ! snapshot_as sqlite3 -bail "$snap" "PRAGMA secure_delete=ON; BEGIN; $blank
+; COMMIT; VACUUM;" >/dev/null; then
+    echo 'The secrets could not be blanked, so the snapshot was deleted and nothing was downloaded.' >&2
+    exit 4
+  fi
+  echo 'Blanked the secrets in the snapshot.'
+fi
 sum=$(snapshot_as sha256sum "$snap")
 echo "snapshot-sha256 ${sum%% *}"
 snapshot_as gzip -f "$snap"
+trap - EXIT
 echo snapshot-ok
 '@)
     $lines = Invoke-Remote -Script $take -Connection $active -NoRetry:$NoRetry
@@ -7574,7 +7781,11 @@ echo snapshot-ok
     $compressed = "$download.gz"
     try {
         $folder = Split-Path -Path $Destination -Parent
-        if ($folder -and -not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder -Force }
+        if ($folder -and -not (Test-Path -LiteralPath $folder)) {
+            $null = New-Item -ItemType Directory -Path $folder -Force
+            # Windows' temp folder is this user's alone already.
+            if ($temporary -and -not $IsWindows) { [System.IO.File]::SetUnixFileMode($folder, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
+        }
         Remove-Item -LiteralPath $download, $compressed -Force -ErrorAction SilentlyContinue
         Write-Step "Downloading the snapshot, compressed -> $Destination ..."
         if (-not (Get-File -Source "$Snapshot.gz" -Destination $compressed -Connection $active -NoRetry:$NoRetry)) {
@@ -7597,7 +7808,11 @@ echo snapshot-ok
         }
         if (Test-Path -LiteralPath $Destination) {
             try {
-                Move-Item -LiteralPath $Destination -Destination ('{0}.bak-{1}' -f $Destination, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+                if ($temporary) {
+                    Remove-Item -LiteralPath $Destination -Force -ErrorAction Stop
+                } else {
+                    Move-Item -LiteralPath $Destination -Destination ('{0}.bak-{1}' -f $Destination, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+                }
             } catch {
                 Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
                 Write-Warning "The local database is in use (stop the dev server to refresh it): $Destination. The pull was skipped."
@@ -7606,6 +7821,11 @@ echo snapshot-ok
         }
         Remove-Item -LiteralPath "$Destination-wal", "$Destination-shm" -Force -ErrorAction SilentlyContinue
         Move-Item -LiteralPath $download -Destination $Destination
+        if ($temporary) {
+            Write-Ok "The live database, with its secrets blanked: $Destination"
+            Write-Host '    It still holds people''s data: delete it when you are done (task db:clean).'
+            return $true
+        }
         $leaf = Split-Path -Path $Destination -Leaf
         $stale = @(Get-ChildItem -LiteralPath $folder -Filter "$leaf.bak-*" -File | Sort-Object -Property Name -Descending | Select-Object -Skip $script:SnapshotKeep)
         $stale | Remove-Item -Force
@@ -7653,7 +7873,7 @@ function Copy-LiveFolder {
     Never retry, even after a dropped connection.
 
     .EXAMPLE
-    if (-not $NoDbPull) { $null = Copy-LiveFolder -Folder '/var/www/example.com/media' -Destination (Join-Path $repoRoot 'devdata\media') -Owner 'www-data' }
+    $null = Copy-LiveFolder -Folder '/var/www/example.com/media' -Destination (Join-Path $repoRoot 'devdata\media') -Owner 'www-data'
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -7786,7 +8006,7 @@ function Sync-LiveFolder {
     Never retry, even after a dropped connection.
 
     .EXAMPLE
-    if (-not $NoDbPull) { $null = Sync-LiveFolder -Folder '/var/www/example.com/media' -Destination (Join-Path $repoRoot 'devdata\media') -Owner 'www-data' -Exclude 'cache' }
+    $null = Sync-LiveFolder -Folder '/var/www/example.com/media' -Destination (Join-Path $repoRoot 'devdata\media') -Owner 'www-data' -Exclude 'cache'
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -8439,7 +8659,9 @@ Export-ModuleMember -Alias 'Fail' -Function @(
     'Install-HostConfig'
     'Restore-HostConfig'
     'Install-BackupTimer'
+    'Remove-BackupTimer'
     'Copy-LiveDatabase'
+    'Remove-LiveCopy'
     'Copy-LiveFolder'
     'Sync-LiveFolder'
     'Get-ServiceMemory'

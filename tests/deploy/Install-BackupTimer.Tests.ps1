@@ -27,6 +27,8 @@ for n in sdt-bt-db sdt-bt-files; do
   done
   rm -f "$units/$n-backup.timer" "$units/$n-backup.service" "$units"/*.wants/"$n"-backup.* "$jobs/$n-backup"
   rm -rf "/var/lib/shared-deploy/$n-backup.timer"
+  # When the timer last ran: with an old one, a persistent timer runs its job as it starts.
+  rm -f "/var/lib/systemd/timers/stamp-$n-backup.timer"
 done
 systemctl daemon-reload
 systemctl reset-failed 'sdt-bt-*' 2>/dev/null || true
@@ -170,6 +172,27 @@ chown daemon:daemon *
         Get-State | Should -Be ($installed -replace 'copies=[^ ]*', "copies=sdt-bt-db-$twoDays.sqlite.gz,sdt-bt-db-notes.txt,sdt-bt-db-today.sqlite.gz,")
     }
 
+    It 'removes the deploys'' snapshots past -SnapshotDays, and leaves them alone without it' {
+        $null = Get-HostValue @'
+cd "$root/db"
+old=$(date -u -d '15 days ago' +%Y%m%d)
+edge=$(date -u -d '14 days ago' +%Y%m%d)
+for f in "app.sqlite.pre-$old-101500.gz" "app.sqlite.pre-$old-090000" "app.sqlite.pre-$edge-101500.gz" "app.sqlite.pre-$old-101500.gz.partial" app.sqlite.pre-notes; do printf x > "$f"; done
+chown daemon:daemon *
+'@
+        $list = 'cd "$root/db" && ls -d app.sqlite.pre-* | sed -e "s/$(date -u -d "15 days ago" +%Y%m%d)/old/" -e "s/$(date -u -d "14 days ago" +%Y%m%d)/edge/" | LC_ALL=C sort | tr "\n" " "'
+        $r = Invoke-LinuxHost (Install-BackupTimer @database -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Not -Match 'deploy snapshots'
+        Get-HostValue $list | Should -Be 'app.sqlite.pre-edge-101500.gz app.sqlite.pre-notes app.sqlite.pre-old-090000 app.sqlite.pre-old-101500.gz app.sqlite.pre-old-101500.gz.partial'
+
+        $r = Invoke-LinuxHost (Install-BackupTimer @database -SnapshotDays 14 -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match '0 older removed; 2 deploy snapshots past 14 days removed\.'
+        Get-HostValue $list | Should -Be 'app.sqlite.pre-edge-101500.gz app.sqlite.pre-notes app.sqlite.pre-old-101500.gz.partial'
+        Get-State | Should -Be $installed
+    }
+
     It 'refuses before anything changes when the backup folder <Why>' -ForEach @(
         @{ Why = 'belongs to another user'; Make = 'mkdir -m 700 "$root/db/backups"'; Shown = 'root:root 700'; Message = 'belongs to root with mode 700, and must be daemon''s alone \(0700\), as the deploy makes it; nothing was changed' }
         @{ Why = 'is open to others'; Make = 'mkdir -m 750 "$root/db/backups" && chown daemon:daemon "$root/db/backups"'; Shown = 'daemon:daemon 750'; Message = 'belongs to daemon with mode 750, and must be daemon''s alone \(0700\)' }
@@ -245,5 +268,41 @@ Describe 'Install-BackupTimer for a folder' -Tag RemoteShell {
         $r = Invoke-LinuxHost (Install-BackupTimer @folder -AsScript)
         $r.ExitCode | Should -Be 0 -Because $r.Output
         $r.Output | Should -Match 'Backup timer sdt-bt-files-backup: unchanged'
+    }
+}
+
+Describe 'Remove-BackupTimer' -Tag RemoteShell {
+    BeforeEach { Initialize-Host }
+
+    It 'removes the timer, its service and its job, and leaves the copies, naming their folder' {
+        $null = Invoke-LinuxHost (Install-BackupTimer @folder -AsScript)
+        $r = Invoke-LinuxHost (Remove-BackupTimer -Name 'sdt-bt-files' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'Removed the backup timer sdt-bt-files-backup'
+        $r.Output | Should -Match ([regex]::Escape("still in $root/media-backups ("))
+        Get-State 'sdt-bt-files' "$root/media-backups" | Should -Be 'service=- timer=-/-/- job=- dir=daemon:daemon 700 copies=sdt-bt-files-today.tar.gz, record=-'
+    }
+
+    It 'says and changes nothing when there is no such timer' {
+        $r = Invoke-LinuxHost (Remove-BackupTimer -Name 'sdt-bt-files' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output.Trim() | Should -BeNullOrEmpty
+    }
+
+    It 'leaves another timer alone, and refuses a service it didn''t write' {
+        $null = Invoke-LinuxHost (Install-BackupTimer @database -AsScript)
+        $null = Invoke-LinuxHost ($prelude + "`nprintf '[Service]\nExecStart=/bin/true\n' > `"`$units/sdt-bt-files-backup.service`"")
+        $r = Invoke-LinuxHost (Remove-BackupTimer -Name 'sdt-bt-files' -AsScript)
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'was not written by Install-BackupTimer, so nothing was changed'
+        Get-HostValue 'test -f "$units/sdt-bt-files-backup.service" && echo there' | Should -Be 'there'
+        Get-State | Should -Be $installed
+    }
+
+    It 'clears up a first run that was cut off' {
+        $null = Invoke-LinuxHost (Install-BackupTimer @database -AsScript) -KillBefore 'systemctl enable --quiet "$unit.timer"'
+        $r = Invoke-LinuxHost (Remove-BackupTimer -Name 'sdt-bt-db' -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        Get-State | Should -Match '^service=- timer=-/-/- job=- .* record=-$'
     }
 }

@@ -36,10 +36,11 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - Every request loads the account behind its session, and the passkey it names where it names one, so deactivating an account, removing a passkey or changing a permission takes effect at once. [test]
 - A deleted account's leftover session acts as a guest. [test]
 - The server keeps only a SHA-256 hash of each session id, access token, share link and key it issues, so the database, its backups and its dev copies hold nothing that signs anyone in. [test]
+- A secret the app must read back, such as a webhook's address, another service's key or a link it shows again, is stored encrypted with AES-256-GCM, bound to its row and column, under a key kept outside the database. One it looks up by value has its SHA-256 hash beside it. [test]
 - A token's plaintext is shown once, when it is made. [review]
 - Sign-in, sign-up and password reset never reveal whether an account exists: a taken email answers like a new sign-up (and the owner is emailed), an unknown user gets the same answer after a dummy hash check, and passkey options carry stand-in credential ids. [test]
 - Only a display name, which is public anyway, may be reported as taken. [test]
-- Passwords are hashed with argon2id at 64 MiB, t=1, p=4 or stronger, stored as PHC strings, checked in constant time, and rehashed at sign-in when the parameters rise. [test]
+- Passwords are hashed with argon2id at 64 MiB, t=3, p=4 or stronger (t=4 where the library has one lane), stored as PHC strings, checked in constant time, and rehashed at sign-in when the parameters rise. Only a few hashes run at once, so a burst of sign-ins can't use up the service's memory. [test]
 - A password is at least 8 characters. [test]
 - A password hash or key is selected only by the queries that need it, into a type that keeps it private behind `verify()` and `needsRehash()` and can't be serialized, so it never reaches an API model. [review]
 - Admin is a role on a real account, never a shared admin password or a separate admin sign-in. [test]
@@ -145,7 +146,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - CI writes that token from a repository secret for the install and removes it before the project's own code runs. Dependabot gets the same secret, with the registry declared in `dependabot.yml`. [CI]
 - Each key reaches only what it needs: an API key is restricted to its API and the droplet's address, development uses none or a second key restricted to the dev machine's address, and a cloud role reads and writes only its own items. [review]
 - An exposed secret is rotated at once, or deleted if it is unused. A password that may have been exposed is reset to a fresh high-entropy value. [review]
-- A copy of the live database pulled for development holds real accounts, hashes and tokens, so it stays on the dev machine, git-ignored. [review]
+- A copy of the live database pulled to look into a problem has its secrets blanked before it leaves the host, stays outside the repo, and is deleted once the problem is solved ([deploy-and-ops.md](deploy-and-ops.md#live-data-on-the-dev-machine)). [review]
 
 ## Dependencies
 

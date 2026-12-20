@@ -8,6 +8,23 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `Copy-LiveDatabase -Project` fetches a copy of a live database into the temp folder, outside the repo, with its secrets blanked on the host before the download (`-Blank`). `Remove-LiveCopy` deletes it, and `task shared:db:pull` and `shared:db:clean` run the two.
+- `Remove-BackupTimer` takes away a backup timer a project no longer wants, leaving the copies it made.
+- `Install-BackupTimer -SnapshotDays` also removes the deploys' database snapshots past that age, for a site whose privacy page says when deleted data is out of its backups.
+
+### Changed
+
+- The standards keep live data off the dev machine:
+  - A deploy pulls none, and development runs on made-up data that `task db:seed` writes.
+  - A copy of the live database is fetched only to look into a problem, with its secrets blanked, and deleted after.
+  - A host whose daily copies also leave it keeps 3 days of them instead of 28.
+- The standards ask for more of a database and its secrets:
+  - A secret the app must read back is stored encrypted.
+  - Passwords take argon2id with three passes instead of one.
+  - Reads run on connections that can't write, and no connection trusts functions named in the database's own schema.
+
 ## [4.6.0] - 2026-12-18
 
 ### Added

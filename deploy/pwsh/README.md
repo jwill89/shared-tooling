@@ -42,7 +42,7 @@ Everything a deploy needs goes into ONE archive: the binary, systemd units, env 
 3. `Invoke-Upload` streams it to the host.
 4. One remote run unpacks it to a staging folder, checks the SHA-256 and file count, and only then runs the steps: `Install-ServiceBinary`, `Switch-RemoteDirectory`, `Switch-RemoteItemSet` or `Publish-PluginRepository` on their own, or several of them as `-AsStep` blocks of one `Invoke-DeployBundle`.
 5. `Invoke-SmokeCheck` fetches the site and, if it fails, runs the rollback.
-6. For a project with a database: `Install-BackupTimer` keeps its daily backup installed and checked, and `Copy-LiveDatabase` pulls a copy to the dev machine, the one copy that leaves the host. A folder only the host holds, such as the site's uploads, gets the same, `Install-BackupTimer -Folder` and `Copy-LiveFolder`, or, when it is too large to archive on the host, a copy on the dev machine that `Sync-LiveFolder` keeps current ([Folders only the host holds](#folders-only-the-host-holds)).
+6. For a project with a database: `Install-BackupTimer` keeps its daily backup installed and checked. A deploy brings no live data to the dev machine; a separate run of the same script fetches a copy when a problem needs one (`Copy-LiveDatabase`).
 7. `Close-DeployConnection` in a `finally` block.
 
 A host that runs `ufw limit ssh` refuses an address after six connections in 30 seconds. This shape holds one: every remote command rides the held connection, so a deploy with several targets (a backend, its frontend and a plugin) is one connection and one remote run, with no pauses between targets. On plink, an upload or download of 1 MB or more opens a connection of its own; on OpenSSH nothing does. The module opens at most four in any 30 seconds ([The one connection](#the-one-connection)).
@@ -98,7 +98,7 @@ So a project's existing `SHA256:` pin works unchanged on both clients. A host of
 3. Point `KeyPath` at it. `deploy.config.ps1` is per machine; a checkout shared with Windows through `/mnt/c` keeps its `.ppk` path there, and `$env:DEPLOY_KEY_PATH = "$HOME/.ssh/deploy-key"` overrides it. `HostKey` stays as it is.
 4. Run the deploy script with `pwsh`, as on Windows. A checkout in the Linux home builds faster than one under `/mnt/c`.
 
-Connection sharing has run real deploys on plink, from the upload through the smoke check and the dev-database pull. OpenSSH has run against a local OpenSSH server in WSL, as an unprivileged user deploying to root: every pin form and refusal, `Invoke-DeployBundle` end to end with a UTF-8 name, uploads and downloads below and above 1 MB, `Copy-LiveDatabase`, `Copy-LiveFolder` and `Sync-LiveFolder`, a master killed between steps, in the middle of a command, a deploy step and a download, and its count of connections in 30 seconds. plink has run against the same server from Windows. Neither has met a real host's latency, `ufw limit ssh` itself, or a master that dies with the network rather than being killed.
+Connection sharing has run real deploys on plink, from the upload through the smoke check and a database pull. OpenSSH has run against a local OpenSSH server in WSL, as an unprivileged user deploying to root: every pin form and refusal, `Invoke-DeployBundle` end to end with a UTF-8 name, uploads and downloads below and above 1 MB, `Copy-LiveDatabase`, `Copy-LiveFolder` and `Sync-LiveFolder`, a master killed between steps, in the middle of a command, a deploy step and a download, and its count of connections in 30 seconds. plink has run against the same server from Windows. Neither has met a real host's latency, `ufw limit ssh` itself, or a master that dies with the network rather than being killed.
 
 ## Retries and records
 
@@ -219,10 +219,12 @@ Plugins:
 Scheduled backup:
 
 - `Install-BackupTimer`: a daily systemd timer and its oneshot service, with the standard hardening. It checks the folder the job writes first (never a link; one already there must be the job's user's alone, 0700, or the deploy stops, since nothing chowns it), renders the units and the shared job, installs them only where they differ from the live copies (`cmp`), their previous copies in `/var/lib/shared-deploy/<name>-backup.timer`, runs the service once to check them, printing the job's own last line from that run alone, and puts the previous copies back if that run fails; a first run cut off is run again by the next deploy, which waits for another run's lock up to 35 minutes, past the 30 the job may take. The shared job writes a `VACUUM INTO` copy of the live database, checks it with `PRAGMA integrity_check`, compresses it with gzip and checks that (`gzip -t`), names it `<prefix>YYYY-MM-DD<suffix>.gz` (UTC) and keeps 28 days, leaving every other file in its folder alone. `-Folder` backs up a folder instead, as a `.tar.gz` checked with `gzip -t` and a full `tar` listing, into a `-Directory` outside it, with the same names and retention, the service reading the folder and writing only there; `-Exclude` leaves out what needn't be kept, such as a cache. `-Command` runs a project's own job instead (`myapp backup`, say). A project with a database and a folder installs two timers under two names. Call it after the smoke check.
+- `Remove-BackupTimer`: takes away a timer `Install-BackupTimer` installed: the timer stopped and disabled, its units and job deleted, the copies it made left and their folder named. It refuses a service the module didn't write, and does nothing where there is no such timer, so a deploy can call it every time.
 
-Development copies:
+Copies of live data:
 
-- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, gzipped for the download, decompressed and checked against the snapshot's SHA-256, three timestamped local copies kept, the host's copies removed; warns and skips if the local database is in use (another process holds it open: on Linux read from `/proc`, on macOS through `lsof`). `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
+- `Copy-LiveDatabase`: an online `sqlite3 .backup` on the host, the secrets blanked there with `-Blank`'s SQL (overwritten, and the file rebuilt, so nothing of them is left in it; if that fails nothing is downloaded), gzipped for the download, decompressed and checked against the snapshot's SHA-256, the host's copies removed. `-Project` puts it in `live-copies/<project folder>` in this user's temp folder, replacing the one before it; `-Destination` puts it at a path and keeps the three before it. It warns and skips if the local copy is in use (another process holds it open: on Linux read from `/proc`, on macOS through `lsof`). `-Owner` makes it as the database's user (`runuser`), so it can sit beside a database whose folder holds only that user's files.
+- `Remove-LiveCopy`: deletes the copy `Copy-LiveDatabase -Project` made, or says to stop the server that has it open.
 - `Copy-LiveFolder`: the same for a folder: a fresh `.tar.gz` made on the host (as `-Owner`, through `runuser`) into the SSH user's `~/.shared-deploy` and checked with `gzip -t`, a checked download kept as `<folder>-<time>.tar.gz` in a local folder, the newest three kept, the host's copy removed. The archive is kept, not unpacked.
 - `Sync-LiveFolder`: for a folder too large to archive on the host, a copy of it in a local folder, brought up to date: only the files that are new or changed (by size and modification time) are fetched, in batches streamed as tar straight from the host, with nothing written there but each batch's list of names, and each file checked against the host's SHA-256 before it takes its place. A local file the host no longer has stays unless `-Delete` is passed; `-Exclude` reads as `Install-BackupTimer`'s does. On Windows a name Windows can't hold is skipped and listed, and on Windows and macOS so is one that differs from another only in case.
 
@@ -249,6 +251,8 @@ The prefix defaults are `<Database>.pre-` and `<Name>-`; `Backup-RemoteDatabase`
 
 An uncompressed copy under one of these names, without the `.gz`, counts among the kept, so a site whose own snapshots already took that form passes the same prefix and suffix and its old copies age out. The daily job compresses each uncompressed dated copy it finds, keeping its time, and a restore takes the newest snapshot of either form.
 
+The snapshots go by number, not age, so one can outlast every daily copy where deploys are rare. `Install-BackupTimer -SnapshotDays 14` has the daily job remove those named `<Database>.pre-<yyyyMMdd-HHmmss>` once they are older than that.
+
 To put one back by hand, stop the service, remove the database's `-wal` and `-shm`, and decompress into the database file in place, which keeps its owner and mode:
 
 ```sh
@@ -269,14 +273,15 @@ tar -xzf /var/backups/example/media/example-media-2026-01-31.tar.gz -C /var/www/
 
 ## Folders only the host holds
 
-A folder is host-only when its files are in no git repo, no deploy rebuilds them and no database holds them ([deploy-and-ops.md](../../standards/deploy-and-ops.md#backups)): a site's uploads, say. Files a database holds go with the database's backup, so they need nothing more. The project names in its `docs/ops.md` the size up to which it archives such a folder on the host, and each folder is then one of two kinds:
+A folder is host-only when its files are in no git repo, no deploy rebuilds them and no database holds them ([deploy-and-ops.md](../../standards/deploy-and-ops.md#backups)): a site's uploads, say. Files a database holds go with the database's backup, so they need nothing more. Such a folder needs a copy off the host. These make one, or keep one on the host:
 
-| Size | On the host | Off the host, at each deploy (skipped with `-NoDbPull`) |
-| --- | --- | --- |
-| Under the project's size | `Install-BackupTimer -Folder`: a daily `.tar.gz`, 28 kept unless `-Keep` says fewer | `Copy-LiveFolder`: a fresh archive, three kept on the dev machine |
-| Over it | Nothing, since the droplet's disk couldn't hold its archives | `Sync-LiveFolder`: a copy on the dev machine, with only new and changed files fetched |
+| Function | What it keeps |
+| --- | --- |
+| `Install-BackupTimer -Folder` | On the host: a daily `.tar.gz`, 28 kept unless `-Keep` says fewer. Each one is the whole folder, so it suits a small one |
+| `Copy-LiveFolder` | On the dev machine: a fresh archive, the newest three |
+| `Sync-LiveFolder` | On the dev machine: a copy of the folder, with only new and changed files fetched |
 
-Both take `-Exclude` for what needn't be kept, such as a cache the site rebuilds. A name (`cache`, `*.tmp`) leaves out every file or folder of that name inside the folder, at any depth; a path (`cache/thumbs`) leaves out that one from the folder's top, with everything in it. `*` and `?` match within one name, never across a `/`. The backup job's header on the host lists them.
+All three take `-Exclude` for what needn't be kept, such as a cache the site rebuilds. A name (`cache`, `*.tmp`) leaves out every file or folder of that name inside the folder, at any depth; a path (`cache/thumbs`) leaves out that one from the folder's top, with everything in it. `*` and `?` match within one name, never across a `/`. The backup job's header on the host lists them.
 
 `Sync-LiveFolder` lists the folder on the host and compares each regular file with the copy by size and modification time, to the second. What differs is fetched in batches of up to `-BatchSize` (256 MB): the batch's names go to the host as a list, the host's tar streams those files straight into `.shared-deploy-sync` inside the local folder, as pax so names keep their UTF-8, and each file takes its place only when it matches the host's SHA-256, keeping the host's time. A file that changed or went while it was read waits for the next pull, a pull cut short keeps every batch it finished, and the host keeps nothing but the list, removed at the end. On Windows a name Windows can't hold is skipped and listed, and on Windows and macOS so is one that differs from another only in case; links and empty folders aren't copied. On Windows, Windows' own tar also can't unpack a name with a letter outside the system's ANSI code page (`日本.txt` on an English Windows): it says the name is unreadable, and the file is listed as failed on every pull. A local file the host no longer has is counted and kept unless the call passes `-Delete`. The copy is the folder's only backup off the host, so it stays out of git, and `docs/ops.md` says where it is.
 
@@ -549,33 +554,41 @@ throw "The database stays as the migrations left it. To put back $($snapshot.Sna
 
 The block is plain shell, not a subshell, so its variables reach the lines after it in the same step (`-Prepare` and `-AfterSwap` are one step), but not a later step of `Invoke-DeployBundle`. A failure exits 3 (an empty path, a missing `sqlite3`, `gzip` or `runuser`) or 4 (a failed integrity check), so the step stops and its trap puts its changes back; the earlier snapshots stay as they are. A database that is not there yet is skipped, with `$snapshot` empty.
 
-The dev-database pull after a deploy, on the same connection:
-
-```powershell
-if (-not $NoDbPull) { $null = Copy-LiveDatabase -Database '/opt/example/data/example.sqlite' -Destination (Join-Path $repoRoot 'devdata\example.sqlite') }
-```
-
-The daily backup and the dev-database pull, after the smoke check passes. The timer changes only when its settings do, so most deploys print "unchanged" and run nothing:
+The daily backup, after the smoke check passes. The timer changes only when its settings do, so most deploys print "unchanged" and run nothing:
 
 ```powershell
 Install-BackupTimer -Name 'example' -Database '/var/www/example.com/db/example.db' -Owner 'www-data'
 # A project with a backup command of its own:
 Install-BackupTimer -Name 'example' -Command '/opt/example/example backup' -Owner 'example' `
     -EnvironmentFile '/etc/example/example.env' -WorkingDirectory '/opt/example' -ReadWritePath '/opt/example'
-if (-not $NoDbPull) { $null = Copy-LiveDatabase -Database '/var/www/example.com/db/example.db' -Destination (Join-Path $repoRoot 'devdata/example.db') }
 ```
 
-A folder only the host holds, here a site's uploads, backed up daily under a second timer, its thumbnail cache left out, and pulled with the database:
+A copy of the live database, for a problem only the live data shows. `-PullDb` is a switch of the deploy script, which then fetches the copy and deploys nothing; `task db:pull` runs it and `task db:clean` deletes the copy:
+
+```powershell
+if ($PullDb) {
+    $null = $settings | Open-DeployConnection
+    try {
+        $null = Copy-LiveDatabase -Database '/opt/example/data/example.sqlite' -Project $repoRoot -Owner 'example' `
+            -Blank (Get-Content -Raw (Join-Path $PSScriptRoot 'blank-live-copy.sql'))
+    } finally {
+        Close-DeployConnection
+    }
+    return
+}
+```
+
+A folder only the host holds, here a site's uploads, backed up daily under a second timer, its thumbnail cache left out, and later no longer wanted:
 
 ```powershell
 Install-BackupTimer -Name 'example-media' -Folder '/var/www/example.com/media' -Directory '/var/backups/example/media' -Owner 'www-data' -Keep 14 -Exclude 'cache'
-if (-not $NoDbPull) { $null = Copy-LiveFolder -Folder '/var/www/example.com/media' -Destination (Join-Path $repoRoot 'devdata\media') -Owner 'www-data' }
+Remove-BackupTimer -Name 'example-media'
 ```
 
-A host-only folder too large to archive on the host, here a site's full-size photos, kept as a copy on the dev machine instead, with only what changed fetched at each deploy:
+A host-only folder too large to archive on the host, here a site's full-size photos, kept as a copy on the dev machine instead, with only what changed fetched:
 
 ```powershell
-if (-not $NoDbPull) { $null = Sync-LiveFolder -Folder '/var/www/example.com/originals' -Destination (Join-Path $repoRoot 'devdata\originals') -Owner 'www-data' }
+$null = Sync-LiveFolder -Folder '/var/www/example.com/originals' -Destination (Join-Path $repoRoot 'devdata\originals') -Owner 'www-data'
 ```
 
 A PHP site whose code ships with its PHP-FPM pool, its cron file and a queue worker's unit, templates in the repo with placeholders where the host's values go, filled as the deploy packs them. All three run as the site's one account, which the host setup makes. A placeholder left unfilled stops the deploy before anything is packed:

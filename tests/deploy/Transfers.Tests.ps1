@@ -152,6 +152,25 @@ sqlite3 '$root/db/live.sqlite' 'select count(*), sum(length(b)) from t'
         @(Get-ChildItem -LiteralPath $dev -Filter 'live.sqlite.bak-*').Count | Should -Be 3
     }
 
+    It 'blanks the secrets on the host, leaving nothing of them in the copy' {
+        $null = Invoke-LinuxHost "mkdir '$root/secret' && sqlite3 '$root/secret/live.sqlite' `"pragma journal_mode=wal; create table a(name text, token text not null); insert into a values('kept', 'sekrit-value');`" && chown -R www-data:www-data '$root/secret'"
+        $copy = Join-Path $dev 'secret.sqlite'
+        Copy-LiveDatabase -Database "$root/secret/live.sqlite" -Snapshot "$root/secret/live.pull" -Owner 'www-data' -Destination $copy -Connection $connection -NoRetry 6>$null `
+            -Blank "-- the tokens`nUPDATE a SET token = ''; -- every one" | Should -BeTrue
+        $null = Send-File -Path $copy -Destination 'secret.sqlite' -Connection $connection
+        (Invoke-LinuxHost "sqlite3 `"`$HOME/secret.sqlite`" 'select name, length(token) from a'; grep -c sekrit-value `"`$HOME/secret.sqlite`"").Lines | Should -Be 'kept|0', '0'
+        (Invoke-LinuxHost "sqlite3 '$root/secret/live.sqlite' 'select token from a'").Lines | Should -Be 'sekrit-value'
+        (Invoke-LinuxHost "ls -A '$root/secret' | grep pull").Lines | Should -BeNullOrEmpty
+    }
+
+    It 'downloads nothing, and leaves no snapshot, when the secrets can''t be blanked' {
+        $copy = Join-Path $dev 'unblanked.sqlite'
+        { Copy-LiveDatabase -Database "$root/secret/live.sqlite" -Snapshot "$root/secret/live.pull" -Owner 'www-data' -Destination $copy -Connection $connection -NoRetry 6>$null `
+                -Blank "UPDATE a SET token = ''; UPDATE gone SET x = 1;" } | Should -Throw
+        $copy | Should -Not -Exist
+        (Invoke-LinuxHost "ls -A '$root/secret' | grep pull").Lines | Should -BeNullOrEmpty
+    }
+
     It 'skips the pull when the host has no database yet' {
         Copy-LiveDatabase -Database "$root/db/none.sqlite" -Destination (Join-Path $dev 'none.sqlite') -Connection $connection 6>$null | Should -BeFalse
     }
