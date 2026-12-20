@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,12 @@ func TestReadConfig(t *testing.T) {
 		{"the process backend without its folders", strings.Replace(valid, `"token"`, `"backend":"process","token"`, 1), "runnerDir and jobsDir"},
 		{"a cache volume", strings.Replace(valid, `"token"`, `"cacheVolume":"ci-cache","token"`, 1), ""},
 		{"a cache volume that's a path", strings.Replace(valid, `"token"`, `"cacheVolume":"/var/cache","token"`, 1), "volume name"},
+		{"an npm volume", strings.Replace(valid, `"token"`, `"cacheVolume":"ci-cache","npmVolume":"ci-npm","token"`, 1), ""},
+		{"an npm volume that's a path", strings.Replace(valid, `"token"`, `"npmVolume":"/var/npm","token"`, 1), "volume name"},
+		{"an npm volume a repo's could take", strings.Replace(valid, `"token"`, `"cacheVolume":"ci-cache","npmVolume":"ci-cache-npm","token"`, 1), "repo's cache volume"},
+		{"a name of 33 with docker access", strings.Replace(strings.Replace(valid, `"name":"wsl"`, `"name":"`+strings.Repeat("a", 33)+`"`, 1), `"token"`, `"dockerRepos":["app"],"workRoot":"/var/lib/ci-work","token"`, 1), ""},
+		{"a name of 34 with docker access", strings.Replace(strings.Replace(valid, `"name":"wsl"`, `"name":"`+strings.Repeat("a", 34)+`"`, 1), `"token"`, `"dockerRepos":["app"],"workRoot":"/var/lib/ci-work","token"`, 1), "at most 33"},
+		{"a name of 40 without docker access", strings.Replace(valid, `"name":"wsl"`, `"name":"`+strings.Repeat("a", 40)+`"`, 1), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,5 +64,26 @@ func TestReadConfig(t *testing.T) {
 				t.Fatalf("readConfig() = %+v, want the values given", config)
 			}
 		})
+	}
+}
+
+func TestTargets(t *testing.T) {
+	t.Parallel()
+	config := Config{Name: "wsl", Repos: []string{"app", "site"}, DockerRepos: []string{"site"}}
+	want := []target{
+		{repo: "app", set: "wsl"},
+		{repo: "site", set: "wsl"},
+		{repo: "site", set: "wsl-docker", docker: true},
+	}
+	got := config.targets()
+	if !slices.Equal(got, want) {
+		t.Fatalf("targets() = %+v, want %+v", got, want)
+	}
+	keys := map[string]bool{}
+	for _, target := range got {
+		keys[target.key()] = true
+	}
+	if len(keys) != len(got) {
+		t.Fatalf("the targets' keys %v don't tell the %d scale sets apart", keys, len(got))
 	}
 }

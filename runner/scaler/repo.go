@@ -48,10 +48,10 @@ type runner struct {
 	completed bool
 }
 
-// repoScaler keeps one repo's scale set supplied with a runner for each job GitHub
+// repoScaler keeps one scale set of a repo supplied with a runner for each job GitHub
 // assigns it.
 type repoScaler struct {
-	repo    string
+	target  target
 	config  *Config
 	pool    *pool
 	backend backend
@@ -70,11 +70,11 @@ type repoScaler struct {
 	ended map[string]time.Time
 }
 
-func newRepoScaler(repo string, config *Config, p *pool, b backend, log *slog.Logger) *repoScaler {
-	return &repoScaler{repo: repo, config: config, pool: p, backend: b, log: log, runners: map[string]*runner{}, ended: map[string]time.Time{}}
+func newRepoScaler(t target, config *Config, p *pool, b backend, log *slog.Logger) *repoScaler {
+	return &repoScaler{target: t, config: config, pool: p, backend: b, log: log, runners: map[string]*runner{}, ended: map[string]time.Time{}}
 }
 
-// run serves the repo until ctx ends, starting over after a failure: a lost connection,
+// run serves the scale set until ctx ends, starting over after a failure: a lost connection,
 // a machine that slept, or a session an earlier run left open, which GitHub closes a few
 // minutes later.
 func (s *repoScaler) run(ctx context.Context) {
@@ -102,7 +102,7 @@ func (s *repoScaler) run(ctx context.Context) {
 // handles its messages until ctx ends or a call fails.
 func (s *repoScaler) serve(ctx context.Context) error {
 	github, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
-		GitHubConfigURL:     fmt.Sprintf("https://github.com/%s/%s", s.config.Owner, s.repo),
+		GitHubConfigURL:     fmt.Sprintf("https://github.com/%s/%s", s.config.Owner, s.target.repo),
 		PersonalAccessToken: s.config.Token,
 		SystemInfo:          systemInfo(0),
 	})
@@ -118,7 +118,7 @@ func (s *repoScaler) serve(ctx context.Context) error {
 	s.github, s.scaleSet = github, set.ID
 	s.mu.Unlock()
 
-	session, err := github.MessageSessionClient(ctx, set.ID, s.config.Name)
+	session, err := github.MessageSessionClient(ctx, set.ID, s.target.set)
 	if err != nil {
 		return fmt.Errorf("open a message session: %w", err)
 	}
@@ -133,7 +133,7 @@ func (s *repoScaler) serve(ctx context.Context) error {
 	lastID := 0
 	for {
 		pollCtx, cancel := context.WithCancel(ctx)
-		offered, poll := s.pool.beginPoll(s.repo, cancel)
+		offered, poll := s.pool.beginPoll(s.target.key(), cancel)
 		if !poll {
 			// Woken between two polls, when the room changed or a runner exited: plan
 			// again before asking GitHub for more.
@@ -143,7 +143,7 @@ func (s *repoScaler) serve(ctx context.Context) error {
 		}
 		msg, err := session.GetMessage(pollCtx, lastID, offered)
 		cut := pollCtx.Err() != nil
-		s.pool.endPoll(s.repo)
+		s.pool.endPoll(s.target.key())
 		cancel()
 		switch {
 		case ctx.Err() != nil:
@@ -166,11 +166,11 @@ func (s *repoScaler) serve(ctx context.Context) error {
 	}
 }
 
-// ensureScaleSet returns the repo's scale set of the configured name, creating it the
+// ensureScaleSet returns the repo's scale set of the target's name, creating it the
 // first time. It outlives the scaler, so a job queued while the machine is off waits for
 // it rather than finding no runner.
 func (s *repoScaler) ensureScaleSet(ctx context.Context, github *scaleset.Client) (*scaleset.RunnerScaleSet, error) {
-	set, err := github.GetRunnerScaleSet(ctx, runnerGroupID, s.config.Name)
+	set, err := github.GetRunnerScaleSet(ctx, runnerGroupID, s.target.set)
 	if err != nil {
 		return nil, fmt.Errorf("look up the scale set: %w", err)
 	}
@@ -178,9 +178,9 @@ func (s *repoScaler) ensureScaleSet(ctx context.Context, github *scaleset.Client
 		return set, nil
 	}
 	set, err = github.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
-		Name:          s.config.Name,
+		Name:          s.target.set,
 		RunnerGroupID: runnerGroupID,
-		Labels:        []scaleset.Label{{Name: s.config.Name}},
+		Labels:        []scaleset.Label{{Name: s.target.set}},
 		// The runners are the runner's newest release, taken as each one comes out.
 		RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 	})
@@ -259,7 +259,7 @@ func (s *repoScaler) converge(ctx context.Context, stats *scaleset.RunnerScaleSe
 	}
 	// Called for none too, which tells the pool the repo no longer waits for room.
 	want := start
-	start = s.pool.reserve(s.repo, want)
+	start = s.pool.reserve(s.target.key(), want)
 	waiting := want - start
 	s.mu.Lock()
 	changed := waiting != s.waiting
@@ -277,7 +277,7 @@ func (s *repoScaler) converge(ctx context.Context, stats *scaleset.RunnerScaleSe
 			s.mu.Unlock()
 			// The places this runner and the ones after it reserved go back.
 			for range start - i {
-				s.pool.done(s.repo)
+				s.pool.done(s.target.key())
 			}
 			break
 		}
@@ -300,8 +300,8 @@ func (s *repoScaler) startRunner(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	name := s.config.Name + "-" + suffix
-	work := s.backend.workFolder(s.repo, name)
+	name := s.target.set + "-" + suffix
+	work := s.backend.workFolder(s.target.docker, name)
 	jit, err := github.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name, WorkFolder: work}, setID)
 	if err != nil {
 		return fmt.Errorf("get a runner from GitHub: %w", err)
@@ -310,7 +310,7 @@ func (s *repoScaler) startRunner(ctx context.Context) error {
 		return errors.New("GitHub's runner configuration names no runner")
 	}
 	id := int64(jit.Runner.ID)
-	handle, err := s.backend.start(ctx, spec{name: name, repo: s.repo, runnerID: id, jitConfig: jit.EncodedJITConfig, workFolder: work})
+	handle, err := s.backend.start(ctx, spec{name: name, repo: s.target.repo, docker: s.target.docker, runnerID: id, jitConfig: jit.EncodedJITConfig, workFolder: work})
 	if err != nil {
 		s.unregister(ctx, github, id)
 		return err
@@ -325,7 +325,7 @@ func (s *repoScaler) startRunner(ctx context.Context) error {
 // runner to spare may retire it, which GitHub refuses while it runs a job, and that
 // refusal marks it busy.
 func (s *repoScaler) adopt(ctx context.Context, f found) {
-	s.pool.add(s.repo)
+	s.pool.add(s.target.key())
 	s.track(ctx, f.name, &runner{id: f.runnerID, handle: f.handle, started: f.started})
 	s.log.Info("took on a running runner", "runner", f.name)
 }
@@ -381,10 +381,10 @@ func (s *repoScaler) watch(ctx context.Context, name string, r *runner) {
 	// An ephemeral runner removes its own registration after its job; one that never
 	// took a job would otherwise stay listed, offline.
 	s.unregister(ctx, github, r.id)
-	s.pool.done(s.repo)
+	s.pool.done(s.target.key())
 	// A job assigned while this runner was finishing counted it as taken, so the repo
 	// plans again now rather than when its poll ends.
-	s.pool.interrupt(s.repo)
+	s.pool.interrupt(s.target.key())
 	s.log.Info("runner finished", "runner", name, "exit", code, "ran", ran.Round(time.Second))
 }
 

@@ -49,7 +49,8 @@ jobs:
       # The script builds the scanner once with `go install`, with the Go that
       # shared-tooling's own module names, and runs it as itself; on a fresh runner the
       # install relinks from Go's build cache, which comes back from GitHub's cache until
-      # the script pins another release.
+      # the script pins another release. A self-hosted runner's image holds a build of the
+      # pinned release, which the script runs instead.
       - uses: actions/setup-go@v7
         with:
           go-version-file: ${{ inputs.shared-path }}/lint/go/go.mod

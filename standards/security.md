@@ -157,3 +157,4 @@ The audit jobs each stack runs, and how packages are added and updated, are in [
 - A security fix comes from the package itself. A framework's security release is applied even before the advisory database lists it. [review]
 - A finding in code the app never runs waits for its package's own fix, never a forced version. [review]
 - A security problem is reported privately to the maintainer, never in a public issue. [review]
+- A workflow names an action from outside GitHub's own `actions/` by the full commit of an exact release, with the release in a comment after it (`uses: owner/action@<commit> # v1.2.3`): its owner can move a tag to other code, and a commit can't change. Dependabot updates the two together. [review]

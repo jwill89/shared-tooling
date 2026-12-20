@@ -48,15 +48,21 @@ type Config struct {
 	// CgroupParent is the systemd slice every job's container runs in, whose limits cap
 	// the CPU and memory the jobs share (docker).
 	CgroupParent string `json:"cgroupParent"`
-	// DockerRepos are the repos whose job containers may use the distro's Docker, which
-	// lets a job control every container there (docker).
+	// DockerRepos are the repos with a second scale set, named Name and dockerSuffix,
+	// whose job containers alone may use the distro's Docker, which lets a job control
+	// every container there (docker).
 	DockerRepos []string `json:"dockerRepos"`
 	// WorkRoot holds those repos' work folders, at the same path in the distro as in the
 	// container (docker).
 	WorkRoot string `json:"workRoot"`
-	// CacheVolume is the Docker volume every job container mounts at /ci-cache, which
-	// keeps the download and build caches between jobs; empty mounts none (docker).
+	// CacheVolume starts the name of each repo's Docker volume, CacheVolume-<repo>, which
+	// its job containers mount at /ci-cache to keep the download and build caches between
+	// jobs; empty mounts none (docker).
 	CacheVolume string `json:"cacheVolume"`
+	// NpmVolume is the Docker volume every job container mounts at /ci-npm, the npm
+	// download store all repos' lockfile installs share, since npm checks each package it
+	// takes from there against the lockfile's hash; empty mounts none (docker).
+	NpmVolume string `json:"npmVolume"`
 
 	// RunnerDir is an extracted runner release, copied for each job (process).
 	RunnerDir string `json:"runnerDir"`
@@ -72,6 +78,42 @@ const (
 	backendDocker  = "docker"
 	backendProcess = "process"
 )
+
+// dockerSuffix ends the name of a Docker repo's second scale set, the one a job that
+// needs Docker names in its runs-on.
+const dockerSuffix = "-docker"
+
+// target is one scale set the scaler serves: each repo's, named Name, and each Docker
+// repo's second, whose runners alone get the distro's Docker.
+type target struct {
+	repo   string
+	set    string
+	docker bool
+}
+
+// key tells the scale sets apart, in the pool and among the scalers.
+// volumeName is what Docker takes as a volume's name.
+var volumeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func (t target) key() string {
+	if t.docker {
+		return t.repo + dockerSuffix
+	}
+	return t.repo
+}
+
+// targets lists the scale sets the config serves: each repo's, then each Docker repo's
+// second.
+func (c Config) targets() []target {
+	targets := make([]target, 0, len(c.Repos)+len(c.DockerRepos))
+	for _, r := range c.Repos {
+		targets = append(targets, target{repo: r, set: c.Name})
+	}
+	for _, r := range c.DockerRepos {
+		targets = append(targets, target{repo: r, set: c.Name + dockerSuffix, docker: true})
+	}
+	return targets
+}
 
 // readConfig reads the settings from the first line of r. The line may end in a CR, as
 // one piped from PowerShell does.
@@ -140,8 +182,14 @@ func (c Config) validateDocker(served map[string]bool) error {
 	// Whenever it is set: a start removes every folder in it that no running job uses.
 	case (len(c.DockerRepos) > 0 || c.WorkRoot != "") && (!path.IsAbs(c.WorkRoot) || path.Clean(c.WorkRoot) == "/"):
 		return errors.New("workRoot must be an absolute path below /, and dockerRepos needs it")
-	case c.CacheVolume != "" && !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`).MatchString(c.CacheVolume):
+	case c.CacheVolume != "" && !volumeName.MatchString(c.CacheVolume):
 		return fmt.Errorf("cacheVolume %q isn't a volume name", c.CacheVolume)
+	case c.NpmVolume != "" && !volumeName.MatchString(c.NpmVolume):
+		return fmt.Errorf("npmVolume %q isn't a volume name", c.NpmVolume)
+	case c.NpmVolume != "" && c.CacheVolume != "" && strings.HasPrefix(c.NpmVolume, c.CacheVolume+"-"):
+		return fmt.Errorf("npmVolume %q could be a repo's cache volume, which starts %s-", c.NpmVolume, c.CacheVolume)
+	case len(c.DockerRepos) > 0 && len(c.Name+dockerSuffix) > 40:
+		return fmt.Errorf("name %q may be at most %d long with dockerRepos, whose second scale set's name adds %s", c.Name, 40-len(dockerSuffix), dockerSuffix)
 	}
 	for _, r := range c.DockerRepos {
 		if !served[r] {

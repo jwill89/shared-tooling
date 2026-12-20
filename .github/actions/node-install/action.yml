@@ -40,9 +40,10 @@ runs:
 
     # Every Font Awesome download counts against the account's monthly bandwidth, so a
     # package is fetched from the registry once, not once per run. A self-hosted runner
-    # keeps npm's download cache itself (runner/README.md), so a job there installs from it
-    # and nothing goes to GitHub's cache, which takes minutes to fill over a home
-    # connection and saves a later job seconds. On GitHub's runners node_modules comes back
+    # keeps npm's downloads itself, in a store every repo's install shares (CI_NPM_STORE,
+    # runner/README.md), so a job there installs from it and nothing goes to GitHub's
+    # cache, which takes minutes to fill over a home connection and saves a later job
+    # seconds. On GitHub's runners node_modules comes back
     # whole while nothing it was built from has changed: the lockfile, the Node version,
     # and the shared packages, which are copied in at install (install-links). When
     # something has changed (a bumped package, a shared-tooling release, a Dependabot
@@ -96,13 +97,15 @@ runs:
         } >> ~/.npmrc
 
     # No package's code runs while the token can be read: the install scripts wait until
-    # it is gone.
+    # it is gone. Where the image names a store the repos share, npm ci alone reads it,
+    # since it checks each package against the lockfile's hash, and its log stays the
+    # job's own.
     - name: Install
       if: steps.deps.outputs.cache-hit != 'true'
       shell: pwsh
       working-directory: ${{ inputs.dir }}
       run: |
-        & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm ci' -Command 'npm ci --prefer-offline --ignore-scripts'
+        & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'npm ci' -Command 'env ${CI_NPM_STORE:+"npm_config_cache=$CI_NPM_STORE" "npm_config_logs_dir=$RUNNER_TEMP/npm-logs"} npm ci --prefer-offline --ignore-scripts'
 
     - name: Remove the registry token
       if: always() && inputs.fontawesome == 'true'

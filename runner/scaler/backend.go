@@ -5,11 +5,13 @@ import (
 	"time"
 )
 
-// spec is one runner to start: its name, the repo it serves, its registration, its
-// single-use configuration, and the work folder the configuration names.
+// spec is one runner to start: its name, the repo it serves, whether it gets the
+// distro's Docker, its registration, its single-use configuration, and the work folder
+// the configuration names.
 type spec struct {
 	name       string
 	repo       string
+	docker     bool
 	runnerID   int64
 	jitConfig  string
 	workFolder string
@@ -19,6 +21,7 @@ type spec struct {
 type found struct {
 	handle   string
 	repo     string
+	docker   bool
 	name     string
 	runnerID int64
 	started  time.Time
@@ -27,9 +30,9 @@ type found struct {
 // backend is where runners run: a container each (dockerBackend), or a process each on
 // this machine (processBackend).
 type backend interface {
-	// workFolder is the work folder a repo's runner should use, which its single-use
-	// configuration carries.
-	workFolder(repo, name string) string
+	// workFolder is the work folder a runner should use, which its single-use
+	// configuration carries: one that gets the distro's Docker needs one Docker can see.
+	workFolder(docker bool, name string) string
 	// start starts a runner, and returns the handle the other methods take.
 	start(ctx context.Context, s spec) (string, error)
 	// wait returns the runner's exit code once it exits, or ctx's error when ctx ends

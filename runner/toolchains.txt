@@ -11,6 +11,13 @@
 # e2e.yml's uv-version, pwsh.yml's analyzer-version and pester-version), so raise them here
 # with those. A Python comes from the list of the uv here, which installs it.
 #
+# A Go tool (go:<name>) is the same: go.yml's golangci-lint-version and govulncheck-version,
+# OSV-Scanner's in repo/Invoke-VulnerabilityScan.ps1, and actionlint's in ci.yml. In place
+# of the SHA-256 and URL it gives its module's h1: checksum, as `go mod download -json
+# <module>@v<version>` reports it, and the package go install builds. The image builds
+# it from source with the newest Go here, and a job runs that build rather than building
+# its own (ci/Invoke-GoTool.ps1); a job that asks for another version builds that one.
+#
 # tool                  line    version   sha256                                                            url
 go                      1.27    1.27.5    174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
 node                    26      26.14.0   9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1  https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
@@ -19,3 +26,7 @@ python                  3.14    3.14.9    561e91c1cadf30e84aec94d1917384ae3267e5
 dotnet                  10.0    10.0.404  c0610757a818fde4b960d27a0ac421f273068a05dc5ec7abafc01dbf84e9cb4d  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz
 module:Pester           5.9.1   5.9.1     8dd4060fc3bc895f05bd655e4ab82abe346de54a4e6415dfb727cc8378672b69  https://www.powershellgallery.com/api/v2/package/Pester/5.9.1
 module:PSScriptAnalyzer 1.25.0  1.25.0    14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60  https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0
+go:golangci-lint        2.15.0  2.15.0    h1:w94zf8HAYI7hm3164kwKsvZRuqXvY+YxeFoTbu1OLg8=                    github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+go:govulncheck          1.9.0   1.9.0     h1:12VaqnI9kJfqwRoPptxoqsUhQtdfrSbdksT7X/KY/sc=                    golang.org/x/vuln/cmd/govulncheck
+go:osv-scanner          2.7.1   2.7.1     h1:U7tpL4Gjajxb/laKd9Is1YswSZVu/mbLhReVlUpi57g=                    github.com/google/osv-scanner/v2/cmd/osv-scanner
+go:actionlint           1.7.12  1.7.12    h1:vQ4GeJN86C0QH+gTUQcs8McmK62OLT3kmakPMtEWYnY=                    github.com/rhysd/actionlint/cmd/actionlint

@@ -24,7 +24,7 @@ type fakeBackend struct {
 
 func newFakeBackend() *fakeBackend { return &fakeBackend{exits: map[string]chan int64{}} }
 
-func (f *fakeBackend) workFolder(string, string) string { return "_work" }
+func (f *fakeBackend) workFolder(bool, string) string { return "_work" }
 
 func (f *fakeBackend) start(_ context.Context, s spec) (string, error) {
 	f.mu.Lock()
@@ -117,7 +117,7 @@ func (noAcquire) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) { 
 func newTestScaler(repo string, p *pool) (*repoScaler, *fakeBackend, *fakeGitHub) {
 	b := newFakeBackend()
 	g := &fakeGitHub{refuse: map[int64]error{}}
-	s := newRepoScaler(repo, &Config{Name: "wsl", MaxJobs: p.max}, p, b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := newRepoScaler(target{repo: repo, set: "wsl"}, &Config{Name: "wsl", MaxJobs: p.max}, p, b, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.github, s.scaleSet = g, 1
 	return s, b, g
 }

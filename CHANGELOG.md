@@ -8,6 +8,24 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `standards/security.md`: an action from outside GitHub's own is named by the full commit of an exact release, with the release in a comment after it.
+- `ci/go-tool.sh` runs a Go tool at a pinned version: the self-hosted runners' build of it where the image has one, or `go run` as before.
+- `docs.yml` and `task shared:runs-on:check` accept a third `runs-on` line that reads `CI_RUNNER`, the one for a job that needs Docker on the self-hosted runners, which sends another repo's pull request and Dependabot's branches to GitHub's `ubuntu-24.04` as the other two do.
+
+### Security
+
+- A job on the self-hosted runners can no longer open a connection to the home network: not the machine itself, the router or modem, or any other device on it. It reaches the internet alone, from the runners' next start, and `task shared:runner:status` says whether that holds.
+- On the self-hosted runners, a repo in `DockerRepos` gives the machine's Docker only to a job whose `runs-on` names the repo's Docker scale set, `<Name>-docker`, from the runners' next start. Its other jobs run without Docker, as every other repo's do, and a job that needs Docker but still names the ordinary set fails.
+- The shared workflows run uv's and PHP's setup actions from a fixed commit of an exact release, which their owners can't change after the fact.
+- On the self-hosted runners, each repo's Linux jobs keep their download and build caches on a volume of their own, from the runners' next start, so no job reads what another repo's job left there, and the cache the repos shared goes. npm's downloads stay shared, read only by the lockfile install, which checks each package against the lockfile, so a Font Awesome kit several sites install is still downloaded once. `CacheSize` caps the volumes together, emptying the largest first.
+- The self-hosted runners' image holds a build of golangci-lint, govulncheck, OSV-Scanner and actionlint at the versions the workflows pin, made from source that Go checks against its checksum database, and `go.yml` and `osv.yml` run it there rather than building their own. No repo's cache holds those tools, and a job saves their build.
+
+### Fixed
+
+- `task shared:deps` and `task push` say when Composer can't take any update, and why. One advisory against the PHP version in `composer.json` blocks them all, and they were counted as held back on purpose.
+
 ## [4.7.0] - 2026-12-19
 
 ### Added

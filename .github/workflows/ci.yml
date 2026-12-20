@@ -28,7 +28,7 @@ jobs:
     with:
       shared-path: .
       always: .github/** ci/** Taskfile.yml .editorconfig .gitattributes
-      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/setup-host.sh runner/toolchains.sh'
+      ignore: '**/*.md LICENSE .gitignore .vscode/** .claude/** VERSION .markdownlint-cli2.jsonc lint/markdown/** repo/editorconfig repo/gitattributes repo/*.example.* runner/Dockerfile runner/firewall.sh runner/setup-host.sh runner/toolchains.sh'
       areas: |
         go: lint/go/** test/go/**
         scaler: runner/scaler/** lint/go/** test/go/**
@@ -89,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       # uv's cache keeps the tools' downloads, by their versions, on GitHub's runners.
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: 0.13.5
           cache-dependency-glob: lint/python/ruff.toml
@@ -140,8 +140,8 @@ jobs:
         with:
           go-version-file: lint/go/go.mod
           cache: false
-      # actionlint's build, kept by its version and Go's; a self-hosted runner keeps Go's
-      # caches itself (runner/README.md).
+      # actionlint's build, kept by its version and Go's; a self-hosted runner's image holds
+      # a build of it (runner/README.md).
       - name: actionlint's build
         if: runner.environment == 'github-hosted'
         uses: actions/cache@v6
@@ -153,7 +153,7 @@ jobs:
       - name: actionlint
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'actionlint' -Command 'go run "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'actionlint' -Command 'bash "$CI_TOOLS/go-tool.sh" "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"'
       - name: CI report
         id: ci-report
         if: failure()

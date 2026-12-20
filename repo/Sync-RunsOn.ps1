@@ -13,17 +13,19 @@
     from another repo (one since deleted included), and a Dependabot branch, which brings in
     packages as they are published.
 
-    Every runs-on in .github/workflows that reads vars.CI_RUNNER must be one of two lines,
-    whatever release of GitHub's image each names:
+    Every runs-on in .github/workflows that reads vars.CI_RUNNER must be one of three
+    lines, whatever release of GitHub's image each names: a Linux job's, a Windows job's,
+    and that of a job that needs the distro's Docker:
 
       runs-on: ${{ (<others>) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
       runs-on: ${{ !(<others>) && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'windows-2025' }}
+      runs-on: ${{ !(<others>) && vars.CI_RUNNER && format('{0}-docker', vars.CI_RUNNER) || 'ubuntu-24.04' }}
 
     where <others> is the condition in $others below. A line in an older form, one that
     leaves out forks alone or nobody, is rewritten in place, keeping the image it names, and
     so is the comment above it that names forks alone. A line in any other form is reported
     and left as it is. With -Check nothing is written, and each line that isn't one of the
-    two is reported.
+    three is reported.
 
     A job that gets its runner some other way, such as from matrix.os, is passed over: what
     it runs on isn't known here.
@@ -65,6 +67,10 @@ $forms = @(
     @{
         Line  = "!($others) && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'"
         Older = "!github.event.pull_request.head.repo.fork && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'", "vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'"
+    }
+    @{
+        Line  = "!($others) && vars.CI_RUNNER && format('{0}-docker', vars.CI_RUNNER) || 'IMAGE'"
+        Older = @()
     }
 )
 
@@ -160,9 +166,9 @@ foreach ($file in $files) {
 
 if ($problems) {
     Write-Output $(if ($Check) {
-            'Run `task shared:runs-on:sync`, which rewrites the older forms, and write any it leaves as shared-tooling''s README (Self-hosted runners) or runner/README.md (Windows jobs) gives it.'
+            'Run `task shared:runs-on:sync`, which rewrites the older forms, and write any it leaves as shared-tooling''s README (Self-hosted runners) or runner/README.md (Windows jobs, Docker for a job) gives it.'
         } else {
-            'Write each as shared-tooling''s README (Self-hosted runners) or runner/README.md (Windows jobs) gives it.'
+            'Write each as shared-tooling''s README (Self-hosted runners) or runner/README.md (Windows jobs, Docker for a job) gives it.'
         })
     exit 1
 }

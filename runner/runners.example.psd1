@@ -38,7 +38,8 @@
     # JobMemory = '8g'
 
     # How large the jobs' download and build caches may grow before the runners empty
-    # them: the Linux jobs' volume, and the Windows jobs' caches, each.
+    # them: the Linux jobs' volumes, one a repo and npm's store they share, together, the
+    # largest first; and the Windows jobs' caches.
     # CacheSize = '30g'
 
     # How many minutes the runners wait with no job running before they stop themselves,
@@ -48,9 +49,11 @@
     # The WSL distro the containers run in (Install-CiRunner -Distro).
     # Distro    = 'ci-runner'
 
-    # Repos (of Repos) whose job containers may use the distro's Docker, such as one that
-    # builds its packages in a container of its own. Such a job controls every container
-    # in the distro, so list only repos you would build on this machine anyway.
+    # Repos (of Repos) with a job that needs the distro's Docker, such as one that builds
+    # its packages in a container of its own: each also gets the scale set '<Name>-docker',
+    # whose runners alone get Docker, and the job names it in its runs-on. Such a job
+    # controls every container in the distro, so list only repos you would build on this
+    # machine anyway.
     # DockerRepos = @('other-app')
 
     # Repos (of Repos) whose Windows jobs run here, as processes, as you, on the scale set

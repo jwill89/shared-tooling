@@ -33,9 +33,12 @@ const (
 	dockerSocket = "/var/run/docker.sock"
 	// runnerUID is the job image's runner user, which owns a job's work folder.
 	runnerUID = 1001
-	// cacheMount is where every job container has the shared cache volume, which the job
+	// cacheMount is where every job container has its repo's cache volume, which the job
 	// image's environment points Go, npm, Composer, NuGet and uv at.
 	cacheMount = "/ci-cache"
+	// npmMount is where every job container has the npm download store all repos share,
+	// which the job image names in CI_NPM_STORE for the lockfile install to use.
+	npmMount = "/ci-npm"
 
 	// jobNetwork is the bridge every job container without Docker access joins. Its
 	// containers can't reach each other (iccOption off), only the internet, so one job
@@ -54,13 +57,13 @@ const (
 // device nodes. sudo keeps what it needs.
 var jobCapDrop = []string{"NET_RAW", "MKNOD"}
 
-// dockerBackend runs each runner in a fresh container of the job image. A repo listed in
-// DockerRepos gets the distro's Docker in its containers, and a work folder at the same
-// path in the distro, so a path a job hands `docker run -v` means the same to Docker.
+// dockerBackend runs each runner in a fresh container of the job image. A runner of a
+// Docker repo's second scale set gets the distro's Docker in its container, and a work
+// folder at the same path in the distro, so a path a job hands `docker run -v` means the
+// same to Docker; the repo's other runners get neither.
 type dockerBackend struct {
 	docker *client.Client
 	config *Config
-	access map[string]bool
 	gid    int
 	log    *slog.Logger
 
@@ -73,11 +76,8 @@ func newDockerBackend(ctx context.Context, config *Config, log *slog.Logger) (*d
 	if err != nil {
 		return nil, fmt.Errorf("connect to Docker: %w", err)
 	}
-	b := &dockerBackend{docker: docker, config: config, access: map[string]bool{}, log: log, work: map[string]string{}}
-	for _, repo := range config.DockerRepos {
-		b.access[repo] = true
-	}
-	if len(b.access) > 0 {
+	b := &dockerBackend{docker: docker, config: config, log: log, work: map[string]string{}}
+	if len(config.DockerRepos) > 0 {
 		// The job runs as the runner user, which may use the socket through its group.
 		if b.gid, err = socketGroup(dockerSocket); err != nil {
 			return nil, err
@@ -119,8 +119,8 @@ func ensureJobNetwork(ctx context.Context, docker *client.Client) error {
 	return nil
 }
 
-func (b *dockerBackend) workFolder(repo, name string) string {
-	if b.access[repo] {
+func (b *dockerBackend) workFolder(docker bool, name string) string {
+	if docker {
 		return path.Join(b.config.WorkRoot, name)
 	}
 	return "_work"
@@ -146,11 +146,15 @@ func (b *dockerBackend) start(ctx context.Context, s spec) (string, error) {
 		},
 	}
 	if b.config.CacheVolume != "" {
-		// Docker makes the volume on first use from the image's /ci-cache, so it belongs
+		// The repo's own, so a job can't leave anything in a cache another repo's job
+		// reads. Docker makes it on first use from the image's /ci-cache, so it belongs
 		// to the runner user.
-		host.Binds = append(host.Binds, b.config.CacheVolume+":"+cacheMount)
+		host.Binds = append(host.Binds, cacheVolume(b.config.CacheVolume, s.repo)+":"+cacheMount)
 	}
-	if b.access[s.repo] {
+	if b.config.NpmVolume != "" {
+		host.Binds = append(host.Binds, b.config.NpmVolume+":"+npmMount)
+	}
+	if s.docker {
 		if err := os.MkdirAll(s.workFolder, 0o750); err != nil {
 			return "", fmt.Errorf("make the work folder: %w", err)
 		}
@@ -186,6 +190,12 @@ func (b *dockerBackend) start(ctx context.Context, s spec) (string, error) {
 		return "", fmt.Errorf("start the container: %w", err)
 	}
 	return created.ID, nil
+}
+
+// cacheVolume is the name of a repo's cache volume: the config's CacheVolume, a dash and
+// the repo's name, which a repo name's characters keep a volume name.
+func cacheVolume(prefix, repo string) string {
+	return prefix + "-" + repo
 }
 
 // jobEnv is a job container's environment. The runner reads its configuration from
@@ -273,8 +283,9 @@ func (b *dockerBackend) running(ctx context.Context) ([]found, error) {
 			continue
 		}
 		kept[c.Labels[labelWork]] = true
+		// Only a runner with the distro's Docker has a work folder there.
 		result = append(result, found{
-			handle: c.ID, repo: c.Labels[labelRepo], name: c.Labels[labelRunner],
+			handle: c.ID, repo: c.Labels[labelRepo], docker: c.Labels[labelWork] != "", name: c.Labels[labelRunner],
 			runnerID: id, started: time.Unix(c.Created, 0),
 		})
 	}

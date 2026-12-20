@@ -143,7 +143,7 @@ jobs:
           # A self-hosted runner keeps Go's caches itself (runner/README.md).
           cache: ${{ runner.environment == 'github-hosted' }}
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: inputs.php-version != ''
         with:
           php-version: ${{ inputs.php-version }}
@@ -167,7 +167,7 @@ jobs:
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'composer install' -Command 'composer install --prefer-dist --no-interaction --no-progress'
 
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: inputs.python-version-file != ''
         with:
           version: ${{ inputs.uv-version }}

@@ -3,7 +3,8 @@
 # with what the shared workflows and the projects' scripts expect to find rather than set
 # up (PowerShell, Google Chrome, the GitHub CLI, Docker's command line, yq, PHP from the
 # PPA setup-php uses, zstd for actions/cache's format, sudo for apt), the toolchains their
-# setup steps would otherwise download (toolchains.txt), and the Actions runner. Each
+# setup steps would otherwise download and the Go tools they would otherwise build
+# (toolchains.txt), and the Actions runner. Each
 # container takes one job and is removed, so every job starts from this image as it was
 # built.
 #
@@ -28,11 +29,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     runner=self-hosted
 
-# The download and build caches every job shares, on the volume the scaler mounts at
+# The download and build caches, on the repo's own volume, which the scaler mounts at
 # /ci-cache, so a job starts warm and the shared workflows send nothing to GitHub's cache
-# from these runners. Each tool here locks or writes its cache atomically, so jobs running
-# side by side can share it.
-ENV GOMODCACHE=/ci-cache/go/mod \
+# from these runners. Each tool here locks or writes its cache atomically, so a repo's jobs
+# running side by side can share it. npm's lockfile installs read and fill the store at
+# CI_NPM_STORE instead, the one volume every repo's jobs share, since npm checks each
+# package it takes from there against the lockfile's hash. The Go tools the image builds
+# are at CI_GO_TOOLS.
+ENV CI_NPM_STORE=/ci-npm \
+    CI_GO_TOOLS=/opt/ci-tools \
+    GOMODCACHE=/ci-cache/go/mod \
     GOCACHE=/ci-cache/go/build \
     GOLANGCI_LINT_CACHE=/ci-cache/golangci-lint \
     npm_config_cache=/ci-cache/npm \
@@ -107,7 +113,7 @@ RUN groupadd --gid 1001 runner \
  && useradd --uid 1001 --gid runner --shell /bin/bash --create-home runner \
  && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
  && chmod 0440 /etc/sudoers.d/runner \
- && install -d -o runner -g runner /opt/hostedtoolcache /usr/share/dotnet /ci-cache
+ && install -d -o runner -g runner /opt/hostedtoolcache /usr/share/dotnet /ci-cache /ci-npm
 
 # The toolchains the workflows set up, each where its setup action looks before it
 # downloads (toolchains.sh says where), so a job finds them in place. Each build argument
@@ -129,6 +135,8 @@ ARG TOOLCHAINS_DOTNET=
 RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_DOTNET"
 ARG TOOLCHAINS_GO=
 RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_GO"
+ARG TOOLCHAINS_GOTOOLS=
+RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_GOTOOLS"
 ARG TOOLCHAINS_NODE=
 RUN /opt/ci-runner/toolchains.sh install "$TOOLCHAINS_NODE"
 

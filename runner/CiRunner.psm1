@@ -33,8 +33,13 @@ $script:Slice = 'ci.slice'
 # Where a job with Docker access keeps its work folder in the distro, at the same path in
 # its container, so a path it hands `docker run -v` means the same to Docker.
 $script:WorkRoot = '/var/lib/ci-work'
-# The Docker volume of download and build caches every Linux job shares (/ci-cache).
+# The start of each repo's Docker volume of download and build caches, ci-cache-<repo>,
+# which its Linux jobs mount at /ci-cache; and the one volume all the repos shared before.
 $script:CacheVolume = 'ci-cache'
+# The Docker volume of npm's downloads, which every repo's lockfile installs share (/ci-npm).
+$script:NpmVolume = 'ci-npm'
+# Where firewall.sh is in the distro, which keeps every container off the private networks.
+$script:FirewallPath = '/usr/local/sbin/ci-firewall'
 # The Windows runners: the runner release they copy for each job, each job's copy, their
 # own Go and tool caches, the scaler's build, and the file that stops it.
 $script:WindowsDir = Join-Path $script:StateDir 'windows'
@@ -107,6 +112,8 @@ function Read-CiConfig {
     if ($config.Name -notmatch '^[a-z0-9][a-z0-9-]{0,39}$') { throw "The config's Name '$($config.Name)' may hold only a-z, 0-9 and -, up to 40 of them." }
     # The Windows scale set's name is Name-windows, which the scaler holds to 40 too.
     if ($config.WindowsRepos -and $config.Name.Length -gt 32) { throw "The config's Name '$($config.Name)' may be at most 32 long with WindowsRepos, since the Windows runners' name adds -windows to it." }
+    # So is the Docker jobs' scale set's, Name-docker.
+    if ($config.DockerRepos -and $config.Name.Length -gt 33) { throw "The config's Name '$($config.Name)' may be at most 33 long with DockerRepos, since the Docker jobs' runners' name adds -docker to it." }
     if ($config.JobMemory -notmatch '^\d+[mg]$') { throw "The config's JobMemory '$($config.JobMemory)' isn't a size such as 8g." }
     if ($config.CacheSize -notmatch '^\d+[mg]$') { throw "The config's CacheSize '$($config.CacheSize)' isn't a size such as 30g." }
     if ($config.ContainsKey('Memory') -and $config.Memory -notmatch '^\d+[mg]$') { throw "The config's Memory '$($config.Memory)' isn't a size such as 12g." }
@@ -329,7 +336,23 @@ function Wait-CiDocker {
         Write-Verbose "Docker isn't answering yet (attempt $attempt)."
         Start-Sleep -Seconds 2
     }
-    throw "Docker isn't answering in the $Distro distro. Look at: wsl -d $Distro -u root -- systemctl status docker"
+    throw "Docker isn't answering in the $Distro distro. Look at: wsl -d $Distro -u root -- systemctl status docker ci-firewall"
+}
+
+function Set-CiFirewall {
+    # Keeps every container in the distro off the private networks, so a job reaches the
+    # internet and nothing at home (firewall.sh): installs the script and its unit, which
+    # runs it before Docker starts at each boot and which Docker requires, applies the rules
+    # now, and throws unless every one is in place. Each start runs it before the scaler,
+    # and each upkeep again, which puts back rules a job with Docker access took away.
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)] [string] $Distro)
+    if ($PSCmdlet.ShouldProcess($Distro, 'Keep the jobs off the private networks')) {
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'firewall.sh')
+        Invoke-CiDistro -Distro $Distro -InputText $text -TimeoutSeconds 60 -Command @(
+            'sh', '-c', 'tr -d "\r" > "$0.new" && chmod 0755 "$0.new" && mv -f "$0.new" "$0" && "$0" install', $script:FirewallPath
+        ) | Out-Null
+    }
 }
 
 function Get-CiLimit {
@@ -426,9 +449,11 @@ function Invoke-CiWeb {
 function Read-CiToolchain {
     # The toolchains a file in toolchains.txt's shape lists, each as an object: on each line
     # the tool, the line it follows, the version, its archive's SHA-256 and its URL, with #
-    # starting a comment. Throws, naming the file and line, at one that isn't in that shape:
-    # an unknown tool, a version outside its line, uv or a module not held to one version
-    # (the workflows pin both), a version listed twice, or a Python with no uv to install it.
+    # starting a comment; a Go tool gives its module's h1: checksum and its package in
+    # place of the SHA-256 and URL. Throws, naming the file and line, at one that isn't in
+    # that shape: an unknown tool, a version outside its line, uv, a module or a Go tool not
+    # held to one version (the workflows pin them), a Go tool not named for the binary its
+    # package builds, a version listed twice, or a Python with no uv to install it.
     param([Parameter(Mandatory)] [string] $Path)
     $entries = [System.Collections.Generic.List[object]]::new()
     $number = 0
@@ -444,7 +469,7 @@ function Read-CiToolchain {
             throw "$where isn't a tool, line, version, SHA-256 and URL: $text"
         }
         $tool, $line, $version, $sha256, $url = $fields
-        if ($tool -notmatch '^(go|node|uv|python|dotnet|module:[A-Za-z][A-Za-z0-9.]*)$') {
+        if ($tool -notmatch '^(go|node|uv|python|dotnet|module:[A-Za-z][A-Za-z0-9.]*|go:[a-z0-9][a-z0-9._-]*)$') {
             throw "$where names a tool the image can't bake, '$tool'."
         }
         if ($line -notmatch '^\d+(\.\d+){0,2}$') {
@@ -453,14 +478,26 @@ function Read-CiToolchain {
         if ($version -notmatch '^\d+\.\d+\.\d+$' -or ($version -ne $line -and -not $version.StartsWith("$line."))) {
             throw "$where gives $tool the version '$version', which isn't one of its line, $line."
         }
-        if (($tool -eq 'uv' -or $tool -like 'module:*') -and $version -ne $line) {
+        if (($tool -eq 'uv' -or $tool -like 'module:*' -or $tool -like 'go:*') -and $version -ne $line) {
             throw "$where has $tool follow the line $line, but the workflows pin it, so its line is its version."
         }
-        if ($sha256 -notmatch '^[0-9a-f]{64}$') {
-            throw "$where gives $tool $version the SHA-256 '$sha256', which isn't 64 hex digits."
-        }
-        if ($url -notmatch '^https://\S+$') {
-            throw "$where gives $tool $version the URL '$url', which isn't https."
+        if ($tool -like 'go:*') {
+            if ($sha256 -cnotmatch '^h1:[A-Za-z0-9+/]{43}=$') {
+                throw "$where gives $tool $version the checksum '$sha256', which isn't a module's h1: checksum."
+            }
+            if ($url -cnotmatch '^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~+-]+)+$') {
+                throw "$where gives $tool $version the package '$url', which isn't a Go package."
+            }
+            if ($tool -cne "go:$(($url -split '/')[-1])") {
+                throw "$where names $tool, but go install names the build of $url $(($url -split '/')[-1])."
+            }
+        } else {
+            if ($sha256 -notmatch '^[0-9a-f]{64}$') {
+                throw "$where gives $tool $version the SHA-256 '$sha256', which isn't 64 hex digits."
+            }
+            if ($url -notmatch '^https://\S+$') {
+                throw "$where gives $tool $version the URL '$url', which isn't https."
+            }
         }
         if ($entries | Where-Object { $_.Tool -eq $tool -and $_.Version -eq $version }) {
             throw "$where lists $tool $version a second time."
@@ -686,7 +723,7 @@ function Get-CiToolchainArgument {
     # bakes in a step of its own, holding that kind's entries as toolchains.sh takes them,
     # each a line of toolchains.txt and ; between them. A kind with none is empty.
     param([object[]] $Toolchain = @())
-    $kinds = [ordered]@{ MODULES = 'module:*'; UV = 'uv'; PYTHON = 'python'; DOTNET = 'dotnet'; GO = 'go'; NODE = 'node' }
+    $kinds = [ordered]@{ MODULES = 'module:*'; UV = 'uv'; PYTHON = 'python'; DOTNET = 'dotnet'; GO = 'go'; GOTOOLS = 'go:*'; NODE = 'node' }
     foreach ($kind in $kinds.Keys) {
         $entries = $Toolchain | Where-Object { $_.Tool -like $kinds[$kind] } |
             ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.Tool, $_.Line, $_.Version, $_.Sha256, $_.Url }
@@ -910,7 +947,9 @@ function Get-CiScalerSetting {
         cgroupParent = $script:Slice
         dockerRepos  = @($Config.DockerRepos)
         workRoot     = $script:WorkRoot
+        # Each repo's volume is this, a dash and the repo's name.
         cacheVolume  = $script:CacheVolume
+        npmVolume    = $script:NpmVolume
     } | ConvertTo-Json -Compress
 }
 
@@ -1007,30 +1046,53 @@ function Remove-CiOldWindowsRunner {
 }
 
 function Limit-CiCache {
-    # Empties the jobs' caches once one has grown past the config's CacheSize, while no job
-    # is using it: the Linux jobs' volume, and the Windows jobs' Go caches and tool cache.
-    # Go trims its own build cache; the module and npm caches only grow, and a job after
-    # this fetches what it needs again.
+    # Empties the jobs' caches once they have grown past the config's CacheSize, while no
+    # job is using them. The Linux jobs' volumes, one a repo and npm's store they share,
+    # count together, and the largest go first until the rest fit; the volume all the
+    # repos shared before each had its own goes whatever its size. The Windows jobs' Go caches and tool cache count
+    # apart. Go trims its own build cache; the module and npm caches only grow, and a job
+    # after this fetches what it needs again.
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)] [hashtable] $Config)
     $limit = ConvertTo-CiByte $Config.CacheSize
     if (Test-CiDistro -Distro $Config.Distro -Running) {
-        $size = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command @(
-            'sh', '-c', 'du -sb "/var/lib/docker/volumes/$0/_data" 2>/dev/null | cut -f1', $script:CacheVolume
-        )
-        if ([long] "0$size" -gt $limit -and -not (Test-CiJobRunning -Config $Config -Kind Linux) -and $PSCmdlet.ShouldProcess($script:CacheVolume, 'Empty the Linux jobs'' cache')) {
-            # A job container that has stopped but isn't removed yet still holds the volume.
+        $volumes = @(Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command @(
+                'sh', '-c', 'for d in /var/lib/docker/volumes/"$0" /var/lib/docker/volumes/"$0"-* /var/lib/docker/volumes/"$1"; do [ -d "$d/_data" ] && du -sb "$d/_data"; done 2>/dev/null', $script:CacheVolume, $script:NpmVolume
+            ) | ForEach-Object {
+                if ("$_" -match '^(?<size>\d+)\s+/var/lib/docker/volumes/(?<name>[^/]+)/_data$') {
+                    [pscustomobject]@{ Name = $Matches.name; Size = [long] $Matches.size }
+                }
+            })
+        $empty = [System.Collections.Generic.List[object]]::new()
+        $volumes | Where-Object Name -EQ $script:CacheVolume | ForEach-Object { $empty.Add($_) }
+        $left = ($volumes | Where-Object Name -NE $script:CacheVolume | Measure-Object Size -Sum).Sum
+        foreach ($volume in $volumes | Where-Object Name -NE $script:CacheVolume | Sort-Object Size -Descending) {
+            if ($left -le $limit) {
+                break
+            }
+            $empty.Add($volume)
+            $left -= $volume.Size
+        }
+        if ($empty.Count -and -not (Test-CiJobRunning -Config $Config -Kind Linux) -and $PSCmdlet.ShouldProcess(($empty.Name -join ', '), 'Empty the Linux jobs'' caches')) {
+            # A job container that has stopped but isn't removed yet still holds its volume.
             $stopped = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command @(
                 'docker', 'ps', '--all', '--quiet', '--filter', "label=$script:JobLabel", '--filter', 'status=exited', '--filter', 'status=created', '--filter', 'status=dead'
             )
             if ($stopped) {
                 Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command (@('docker', 'rm', '--force') + @($stopped)) | Out-Null
             }
-            $said = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command 'docker', 'volume', 'rm', $script:CacheVolume
-            if ($LASTEXITCODE -eq 0) {
-                Write-CiLog ('Emptied the Linux jobs'' cache, which had grown to {0:N1} GB.' -f ([long] $size / 1GB))
-            } else {
-                Write-CiLog ("Couldn't empty the Linux jobs' cache, at {0:N1} GB, so it stays until the next try: {1}" -f ([long] $size / 1GB), ($said -join ' '))
+            foreach ($volume in $empty) {
+                $said = Invoke-CiDistro -Distro $Config.Distro -AllowFailure -Command 'docker', 'volume', 'rm', $volume.Name
+                $what = switch ($volume.Name) {
+                    $script:CacheVolume { 'the cache all the repos shared before each had its own' }
+                    $script:NpmVolume { 'npm''s store the repos share' }
+                    default { "the $($volume.Name) cache" }
+                }
+                if ($LASTEXITCODE -eq 0) {
+                    Write-CiLog ('Emptied {0}, at {1:N1} GB.' -f $what, ($volume.Size / 1GB))
+                } else {
+                    Write-CiLog ("Couldn't empty {0}, at {1:N1} GB, so it stays until the next try: {2}" -f $what, ($volume.Size / 1GB), ($said -join ' '))
+                }
             }
         }
     }
@@ -1408,7 +1470,8 @@ function Install-CiRunner {
        public one among them lets an outside contributor's pull request run its
        workflows without approval (Get-CiUnsafeRepo), naming each such repo and the
        setting that fixes it.
-    2. Starts the distro and waits for Docker in it, sets the limits the jobs share
+    2. Starts the distro and waits for Docker in it, keeps every container off the
+       private networks (Set-CiFirewall), sets the limits the jobs share
        (Set-CiLimit's slice), empties a cache grown past CacheSize (Limit-CiCache), and
        deregisters the offline runners an earlier run left. A distro WSL lists as running
        that doesn't run a command within a minute is shut down and started again, which
@@ -1425,7 +1488,8 @@ function Install-CiRunner {
        With WindowsRepos, runs the Windows scaler beside it the same way.
     5. Every 30 seconds, hands the jobs' file cache back to Windows as it goes unread
        (Limit-CiPageCache), all of it once no job is running.
-    6. Every six hours, empties a cache grown past CacheSize, rebuilds what the runner's
+    6. Every six hours, puts the firewall's rules back where a job took them away,
+       empties a cache grown past CacheSize, rebuilds what the runner's
        new release or a change to scaler/ needs, and restarts a scaler on it; running
        Linux jobs finish on the image they started on. The Windows scaler, whose stop
        ends its jobs, restarts once none is running, then the older runner is removed.
@@ -1496,6 +1560,7 @@ function Start-CiRunner {
                         break
                     }
                     Wait-CiDocker -Distro $config.Distro
+                    Set-CiFirewall -Distro $config.Distro
                     $limits = Set-CiLimit -Config $config
                     Limit-CiCache -Config $config
                     $release = Get-CiRunnerRelease
@@ -1520,6 +1585,10 @@ function Start-CiRunner {
             }
             Write-CiLog ("Serving {0} repos as '{1}': up to {2} jobs at once, sharing {3} CPUs ({4}) and {5:N1} GB, each told it has {6} CPUs." -f
                 $config.Repos.Count, $config.Name, $limits.MaxJobs, $limits.Cpus, $limits.AllowedCpus, ($limits.Memory / 1GB), $limits.JobCpus)
+            if ($config.DockerRepos) {
+                Write-CiLog ("Serving {0} repos' Docker jobs as '{1}-docker', the only jobs given the distro's Docker." -f
+                    $config.DockerRepos.Count, $config.Name)
+            }
             if ($config.WindowsRepos) {
                 Write-CiLog ("Serving {0} repos' Windows jobs as '{1}-windows': up to {2} at once." -f
                     $config.WindowsRepos.Count, $config.Name, $config.WindowsMaxJobs)
@@ -1578,6 +1647,7 @@ function Start-CiRunner {
                     $lastUpkeep = Get-Date
                     $upkeepFailed = $false
                     try {
+                        Set-CiFirewall -Distro $config.Distro
                         Limit-CiCache -Config $config
                         $release = Get-CiRunnerRelease
                         $newer = $null
@@ -1875,15 +1945,17 @@ function Get-CiRunnerStatus {
     $scaler = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command @(
         'docker', 'ps', '--filter', "name=^$script:ScalerContainer$", '--format', '{{.Status}}'
     )
-    Write-Host "Scaler: $(if ($scaler) { $scaler } else { 'not running' }), serving $($config.Repos.Count) repos as '$($config.Name)'."
+    Write-Host "Scaler: $(if ($scaler) { $scaler } else { 'not running' }), serving $($config.Repos.Count) repos as '$($config.Name)'$(if ($config.DockerRepos) { ", and $($config.DockerRepos.Count) repos' Docker jobs as '$($config.Name)-docker'" })."
     $limits = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command @(
         'systemctl', 'show', $script:Slice, '--property', 'AllowedCPUs,MemoryMax,MemoryCurrent'
     )
     $share = if (Test-Path -LiteralPath $script:LimitsPath) { (Get-Content -LiteralPath $script:LimitsPath -Raw | ConvertFrom-Json).JobCpus }
     Write-Host "Jobs' limits and use: $($limits -join ', ')$(if ($share) { "; each job told it has $share CPUs" })"
+    $fence = Invoke-CiDistro -Distro $config.Distro -AllowFailure -TimeoutSeconds 30 -Command $script:FirewallPath, 'check'
+    Write-Host "Private networks: $(if ($LASTEXITCODE -eq 0) { 'closed to every container' } else { "open to the containers, which the next start or upkeep closes: $($fence -join ' ')" })"
     try {
         $toolchain = Get-CiToolchain
-        Write-Host ("Toolchains baked: {0}; {1}." -f (($toolchain.Baked | ForEach-Object { "$($_.Tool -replace '^module:') $($_.Version)" }) -join ', '),
+        Write-Host ("Toolchains baked: {0}; {1}." -f (($toolchain.Baked | ForEach-Object { "$($_.Tool -replace '^(module|go):') $($_.Version)" }) -join ', '),
             $(if ($toolchain.Refreshed) { "the refresh last ran $($toolchain.Refreshed.ToString('yyyy-MM-dd HH:mm'))" } else { 'the refresh hasn''t run yet' }))
     } catch {
         Write-Host "Toolchains baked: can't say, $_"

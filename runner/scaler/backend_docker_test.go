@@ -5,6 +5,13 @@ import (
 	"testing"
 )
 
+func TestCacheVolume(t *testing.T) {
+	t.Parallel()
+	if got := cacheVolume("ci-cache", "site.example"); got != "ci-cache-site.example" {
+		t.Fatalf("cacheVolume() = %q, want %q", got, "ci-cache-site.example")
+	}
+}
+
 func TestJobEnv(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # repo/Sync-RunsOn.ps1, run in this process on scratch projects whose path holds a space and
 # a letter outside ASCII. Each case writes the project's workflows, runs the script with or
-# without -Check, and checks the lines it wrote, the exit code and the files after. The two
+# without -Check, and checks the lines it wrote, the exit code and the files after. The three
 # lines it holds a project to are read from the READMEs that give them.
 
 BeforeAll {
@@ -19,6 +19,7 @@ BeforeAll {
     $line = @{
         linux   = Get-DocumentedLine -File 'README.md' -Image 'ubuntu-24.04'
         windows = Get-DocumentedLine -File 'runner/README.md' -Image 'windows-2025'
+        docker  = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'runner/README.md')), "``(runs-on: [^``]*-docker[^``]*'ubuntu-24\.04' \}\})``").Groups[1].Value
     }
     $older = @{
         linux   = 'runs-on: ${{ github.event.pull_request.head.repo.fork && ''ubuntu-24.04'' || vars.CI_RUNNER || ''ubuntu-24.04'' }}'
@@ -59,12 +60,13 @@ AfterAll {
 }
 
 Describe 'Sync-RunsOn.ps1' {
-    It 'finds both lines in the READMEs' {
+    It 'finds the three lines in the READMEs' {
         $line.linux | Should -BeLike "runs-on: *dependabot/*vars.CI_RUNNER*"
         $line.windows | Should -BeLike "runs-on: *dependabot/*-windows*"
+        $line.docker | Should -BeLike 'runs-on: ${{ !(*dependabot/*-docker*'
     }
 
-    It 'passes the <kind> line the README gives, and leaves it alone' -ForEach @(@{ kind = 'linux' }, @{ kind = 'windows' }) {
+    It 'passes the <kind> line the README gives, and leaves it alone' -ForEach @(@{ kind = 'linux' }, @{ kind = 'windows' }, @{ kind = 'docker' }) {
         $text = Get-Workflow $line[$kind]
         $project = Initialize-Project @{ '.github/workflows/ci.yml' = $text }
         foreach ($check in $true, $false) {

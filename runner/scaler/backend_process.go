@@ -60,7 +60,7 @@ func listenerName() string {
 	return "Runner.Listener"
 }
 
-func (b *processBackend) workFolder(string, string) string { return "_work" }
+func (b *processBackend) workFolder(bool, string) string { return "_work" }
 
 func (b *processBackend) start(ctx context.Context, s spec) (string, error) {
 	dir := filepath.Join(b.jobsDir, s.name)

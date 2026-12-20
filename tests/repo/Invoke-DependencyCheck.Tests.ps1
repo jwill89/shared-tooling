@@ -436,6 +436,18 @@ updates:
             (Invoke-DependencyScan -Parameters @{ Path = $repo }).Warnings | Should -Be 'composer (.): composer outdated failed (exit 2)'
         }
 
+        It 'names a lock whose updates Composer can''t resolve, rather than counting them as held' {
+            $answers = $fake.Composer
+            $fake.Composer = {
+                if ($args -notcontains '--dry-run') { & $answers @args; return }
+                $global:LASTEXITCODE = 2
+                'Updating dependencies', '  Problem 1', '    - php is present at version 8.5.12 and cannot be modified by Composer', '    - roave/security-advisories dev-latest conflicts with php <8.5.14.'
+            }.GetNewClosure()
+            $run = Invoke-DependencyScan -Parameters @{ Path = $repo }
+            $run.Warnings | Should -Be "composer (.): composer update can't resolve composer.json, so no update can be taken: php is present at version 8.5.12 and cannot be modified by Composer roave/security-advisories dev-latest conflicts with php <8.5.14."
+            $run.Lines | Should -Not -Match 'held back'
+        }
+
         It 'reads no answer as nothing outdated' {
             $fake.Composer = { $global:LASTEXITCODE = 0 }
             (Invoke-DependencyScan -Parameters @{ Path = $repo }).Lines | Should -Be 'Up to date: Dependabot has nothing to open.'

@@ -7,7 +7,10 @@
 # Each entry is a line of toolchains.txt: tool, line, version, SHA-256 and URL. For each,
 # it fetches the URL, checks the SHA-256, puts the tool in place, checks the tool runs
 # and reports that version, and only then writes its .complete marker and adds the entry
-# to /opt/ci-runner/toolchains.txt:
+# to /opt/ci-runner/toolchains.txt. A Go tool's entry gives its module's h1: checksum and
+# its package in their place: it is built from source by the newest Go baked, which
+# checks every module it fetches against Go's checksum database, and its build's record
+# is then checked to name that package, version and checksum.
 #
 #   go, node, uv  RUNNER_TOOL_CACHE/<tool>/<version>/<arch>, with <arch>.complete beside
 #                 it, as @actions/tool-cache's find() takes it (x64 for go and node,
@@ -18,6 +21,8 @@
 #   dotnet        /usr/share/dotnet, the folder setup-dotnet installs into and reuses an
 #                 SDK from
 #   module:<name> PowerShell's modules for all users, from the checked package
+#   go:<name>     CI_GO_TOOLS/<package>@v<version>/<name>, which ci/Invoke-GoTool.ps1
+#                 and OSV-Scanner's script run in place of building the tool
 #
 # The job's user owns what it may add to beside them (the tool cache and .NET's folder),
 # as on a hosted runner. Run as the job's user, with no network,
@@ -30,6 +35,7 @@ set -euo pipefail
 
 record=/opt/ci-runner/toolchains.txt
 cache=${RUNNER_TOOL_CACHE:?RUNNER_TOOL_CACHE is not set}
+gotools=${CI_GO_TOOLS:?CI_GO_TOOLS is not set}
 dotnet_root=/usr/share/dotnet
 home=/home/runner
 user=runner
@@ -57,6 +63,20 @@ newest_uv() {
   echo "$found/uv"
 }
 
+# The newest Go in the tool cache, which builds the Go tools and reads their builds.
+newest_go() {
+  local found
+  found=$(find "$cache/go" -mindepth 2 -maxdepth 2 -name x64 -type d 2>/dev/null | sort -V | tail -n 1)
+  [ -n "$found" ] || fail 'a Go tool needs a Go baked before it, which builds it'
+  echo "$found/bin/go"
+}
+
+# Where a Go tool's build goes: its package and version, then the binary, named as go
+# install names it.
+gotool() {
+  echo "$gotools/$1@v$2/${1##*/}"
+}
+
 # Fetches a URL to a file and checks its SHA-256.
 fetch() {
   local url=$1 sum=$2 file=$3
@@ -65,9 +85,10 @@ fetch() {
     fail "$url has the SHA-256 $(sha256sum "$file" | cut -d' ' -f1), not the $sum recorded for it"
 }
 
-# Checks that a tool runs and reports its version.
+# Checks that a tool runs and reports its version; a Go tool, that its build's record
+# names its package, version and checksum.
 verify() {
-  local tool=$1 version=$2 said want path uv
+  local tool=$1 version=$2 sum=${3:-} url=${4:-} said want path uv
   case $tool in
     go)
       path=$(folder go "$version")/bin/go
@@ -103,6 +124,13 @@ verify() {
         '(Import-Module $env:NAME -RequiredVersion $env:VERSION -PassThru).Version.ToString()' 2>&1) ||
         fail "$tool $version doesn't import: $said"
       want=$version
+      ;;
+    go:*)
+      path=$(gotool "$url" "$version")
+      [ -x "$path" ] || fail "$tool $version isn't at $path"
+      said=$(cd / && GOTOOLCHAIN=local "$(newest_go)" version -m "$path" 2>&1) || fail "$tool $version's build can't be read: $said"
+      said=$(awk '$1 == "path" { p = $2 } $1 == "mod" { m = $3 " " $4 } END { print p " " m }' <<<"$said")
+      want="$url v$version $sum"
       ;;
     *) fail "unknown tool '$tool'" ;;
   esac
@@ -161,6 +189,16 @@ install_one() {
         }'
       verify "$tool" "$version"
       ;;
+    go:*)
+      path=$(gotool "$url" "$version")
+      rm -rf "$(dirname "$path")"
+      # A clean environment, so nothing set for the image turns off Go's checksum database
+      # or sends the build elsewhere; its caches are thrown away with the work folder.
+      env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME="$work" \
+        GOMODCACHE="$work/mod" GOCACHE="$work/build" GOBIN="$(dirname "$path")" GOTOOLCHAIN=local \
+        "$(newest_go)" install "$url@v$version" || fail "go install couldn't build $url@v$version"
+      verify "$tool" "$version" "$sum" "$url"
+      ;;
     *) fail "unknown tool '$tool'" ;;
   esac
   rm -rf "$work"
@@ -178,8 +216,17 @@ install() {
     read -r tool line version sum url extra <<<"$entry"
     [ -z "${extra:-}" ] && [ -n "${url:-}" ] || fail "'$entry' isn't tool, line, version, SHA-256 and URL"
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tool's version '$version' isn't a version"
-    [[ $sum =~ ^[0-9a-f]{64}$ ]] || fail "$tool $version's SHA-256 '$sum' isn't one"
-    [[ $url == https://* ]] || fail "$tool $version's URL '$url' isn't https"
+    case $tool in
+      go:*)
+        [[ $sum =~ ^h1:[A-Za-z0-9+/]{43}=$ ]] || fail "$tool $version's checksum '$sum' isn't a module's h1: checksum"
+        [[ $url =~ ^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~+-]+)+$ ]] || fail "$tool $version's package '$url' isn't a Go package"
+        [ "$tool" = "go:${url##*/}" ] || fail "$tool is built from $url, whose build go install names ${url##*/}"
+        ;;
+      *)
+        [[ $sum =~ ^[0-9a-f]{64}$ ]] || fail "$tool $version's SHA-256 '$sum' isn't one"
+        [[ $url == https://* ]] || fail "$tool $version's URL '$url' isn't https"
+        ;;
+    esac
     install_one "$tool" "$line" "$version" "$sum" "$url"
   done
 }
@@ -191,7 +238,7 @@ check() {
     case $tool in
       go | node | uv) [ -f "$(folder "$tool" "$version").complete" ] || fail "$tool $version has no .complete marker" ;;
     esac
-    verify "$tool" "$version"
+    verify "$tool" "$version" "$sum" "$url"
     echo "ok $tool $version"
   done <"$record"
   if [ -n "$runner" ]; then

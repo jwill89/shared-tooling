@@ -181,20 +181,21 @@ jobs:
 
       # Built from source with the module's toolchain: a prebuilt linter binary cannot
       # read export data from a newer Go than it was compiled with. Go's build cache keeps
-      # the build between runs.
+      # the build between runs; a self-hosted runner's image holds a build of the pinned
+      # version, which runs while the job's Go is no newer than the one that built it.
       - name: golangci-lint
         shell: pwsh
         env:
           VERSION: ${{ inputs.golangci-lint-version }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci-lint' -Command 'go run "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$VERSION" run'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'golangci-lint' -Command 'bash "$CI_TOOLS/go-tool.sh" "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$VERSION" run'
 
       - name: govulncheck
         shell: pwsh
         env:
           VERSION: ${{ inputs.govulncheck-version }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'govulncheck' -Command 'go run "golang.org/x/vuln/cmd/govulncheck@$VERSION" ./...'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'govulncheck' -Command 'bash "$CI_TOOLS/go-tool.sh" "golang.org/x/vuln/cmd/govulncheck@$VERSION" ./...'
 
       # The script `task shared:go:coverage` runs: go test -shuffle=on -covermode=atomic
       # with the coverpkg given, then the floor, with the exclusions given.

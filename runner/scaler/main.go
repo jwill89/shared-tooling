@@ -1,7 +1,8 @@
 // Command scaler runs GitHub Actions jobs for a set of repos, each on a fresh runner,
 // starting a runner only when a job is waiting for one.
 //
-// Each repo gets a runner scale set, which GitHub matches jobs to by its name. The
+// Each repo gets a runner scale set, which GitHub matches jobs to by its name, and a
+// repo whose jobs may use the distro's Docker a second, whose runners alone get it. The
 // scaler holds a long poll open on each, and when GitHub assigns a set jobs, it starts a
 // single-use runner per job; the runner takes its job and exits, and what it left is
 // removed. Nothing runs between jobs but the polls. MaxJobs caps the jobs running at
@@ -65,26 +66,27 @@ func run(log *slog.Logger) error {
 	}
 
 	p := newPool(config.MaxJobs)
-	scalers := make(map[string]*repoScaler, len(config.Repos))
-	for _, repo := range config.Repos {
-		scalers[repo] = newRepoScaler(repo, &config, p, b, log.With("repo", repo))
+	targets := config.targets()
+	scalers := make(map[string]*repoScaler, len(targets))
+	for _, t := range targets {
+		scalers[t.key()] = newRepoScaler(t, &config, p, b, log.With("repo", t.repo, "set", t.set))
 	}
 	left, err := b.running(ctx)
 	if err != nil {
 		return err
 	}
 	for _, f := range left {
-		if s := scalers[f.repo]; s != nil {
+		if s := scalers[target{repo: f.repo, docker: f.docker}.key()]; s != nil {
 			s.adopt(ctx, f)
 		} else {
 			b.remove(ctx, f.handle)
 		}
 	}
 
-	log.Info("serving", "backend", config.Backend, "repos", len(config.Repos), "maxJobs", config.MaxJobs)
+	log.Info("serving", "backend", config.Backend, "repos", len(config.Repos), "scaleSets", len(targets), "maxJobs", config.MaxJobs)
 	var wg sync.WaitGroup
-	for i, repo := range config.Repos {
-		s := scalers[repo]
+	for i, t := range targets {
+		s := scalers[t.key()]
 		wg.Go(func() {
 			// Staggered, so the repos don't all ask GitHub for tokens in the same instant.
 			select {

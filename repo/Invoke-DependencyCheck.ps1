@@ -46,7 +46,8 @@
     exact libc and brings it along, so libc moves only with sqlite.
 
     What a tool fails to answer (npm outdated's error, go list, composer outdated, PyPI,
-    gh) is left out with a warning naming it, rather than reading as up to date.
+    gh) is left out with a warning naming it, rather than reading as up to date. So is a
+    composer.json that composer update can't resolve, with Composer's reason.
 
 .PARAMETER Path
     The repo. Defaults to the current folder.
@@ -522,9 +523,17 @@ function Find-Update {
         # What an update would really do: composer outdated doesn't weigh the project's own
         # `conflict` holds, or a package another one holds back (a held phpstan keeps back the
         # rector that needs a newer one), so an in-range update counts only if the dry run takes it.
+        # One that resolves nothing (an advisory against the PHP composer.json names, say) is named,
+        # since every update would otherwise read as held back on purpose.
         $upgrades = @{}
-        foreach ($line in composer update --dry-run --with-all-dependencies --no-interaction --working-dir=$dir 2>&1) {
-            if ("$line" -match 'Upgrading (\S+) \((.+?) => (.+?)\)') { $upgrades[$Matches[1]] = $Matches[3] }
+        $dryRun = @(composer update --dry-run --with-all-dependencies --no-interaction --working-dir=$dir 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -ne 0) {
+            $reason = @($dryRun | Where-Object { $_ -match '^\s+- ' } | ForEach-Object { $_.Trim().TrimStart('- ') }) -join ' '
+            $script:skipped.Add("composer ($dir): composer update can't resolve composer.json, so no update can be taken: $(if ($reason) { $reason } else { "exit $LASTEXITCODE" })")
+            continue
+        }
+        foreach ($line in $dryRun) {
+            if ($line -match 'Upgrading (\S+) \((.+?) => (.+?)\)') { $upgrades[$Matches[1]] = $Matches[3] }
         }
         foreach ($package in @((($raw | Out-String) | ConvertFrom-Json).installed)) {
             if (-not $package.latest -or $package.latest -eq $package.version) { continue }

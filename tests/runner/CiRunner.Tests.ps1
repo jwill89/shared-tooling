@@ -7,7 +7,7 @@
 #                  given, too large or too small for the distro
 #   Read-CiConfig  the settings it refuses: Cpus, MaxJobs and JobCpus must each be a whole
 #                  number of 1 or more, IdleMinutes one of 0 or more, and Name at most 32
-#                  long with WindowsRepos
+#                  long with WindowsRepos and 33 with DockerRepos
 #   Remove-CiGitHubRunner
 #                  with gh mocked: it deregisters only this machine's runners, lists the
 #                  ones GitHub keeps as running a job in one warning, and warns apart for
@@ -27,12 +27,16 @@
 #                  with WSL, Docker, gh and the Windows scaler's stop mocked the same way:
 #                  WSL's list is read and its hang fails; a job counts from a Windows job's
 #                  folder or a Linux job's container, none in a distro that isn't running
-#                  and one when WSL doesn't answer; a stopped job's container goes before
-#                  the cache volume, and a volume Docker keeps is noted; a stop shuts the
+#                  and one when WSL doesn't answer; past CacheSize, the largest repos'
+#                  cache volumes go until the rest fit, and the one the repos shared goes
+#                  whatever its size, a stopped job's container first, and a volume Docker
+#                  keeps is noted; a stop shuts the
 #                  distro down when GitHub can't be reached; a public repo that doesn't hold
 #                  outside contributors' runs for approval is named, a private one isn't
 #                  asked about; and the Windows scaler restarts on a new runner only once no
 #                  Windows job runs, and the older runner and build go after it
+#   Set-CiFirewall with WSL mocked the same way: firewall.sh goes to the distro, where it is
+#                  installed and run; rules a check doesn't find fail it, saying why
 #   Get-CiSourceDigest
 #                  a build's digest is its files' in name order, CRs taken out, then its
 #                  build arguments
@@ -41,10 +45,10 @@
 #                  the alias; one that fails its check is removed and the alias stays; one
 #                  built already is only aliased
 #   Read-CiToolchain, Join-CiToolchain, Get-CiToolchainArgument
-#                  runner/toolchains.txt reads clean; each malformed line is refused,
-#                  naming the file and line; a found release is baked beside the recorded
-#                  versions only where newer, of a line still recorded; each kind is a
-#                  build argument of its own
+#                  runner/toolchains.txt reads clean, and bakes the version of each Go tool
+#                  the workflows pin; each malformed line is refused, naming the file and
+#                  line; a found release is baked beside the recorded versions only where
+#                  newer, of a line still recorded; each kind is a build argument of its own
 #   Find-CiNewestToolchain, Find-CiToolchain, Get-CiToolchain, Update-CiToolchain
 #                  with the publishers' answers mocked: each tool's newest release of its
 #                  line and the sum for the Linux x64 archive, a .NET SDK's SHA-512
@@ -175,6 +179,8 @@ Describe 'Read-CiConfig' {
         @{ Name = 'a name of 33 is taken without Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz0123456'"; Refusal = '' }
         @{ Name = 'a name of 33 is refused with Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz0123456'`n    WindowsRepos = @('app')"; Refusal = 'at most 32 long with WindowsRepos' }
         @{ Name = 'a name of 32 is taken with Windows repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz012345'`n    WindowsRepos = @('app')"; Refusal = '' }
+        @{ Name = 'a name of 34 is refused with Docker repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz01234567'`n    DockerRepos = @('app')"; Refusal = 'at most 33 long with DockerRepos' }
+        @{ Name = 'a name of 33 is taken with Docker repos'; Lines = "Name = 'abcdefghijklmnopqrstuvwxyz0123456'`n    DockerRepos = @('app')"; Refusal = '' }
     ) {
         Set-Content -LiteralPath $path -Value "@{`n    Owner = 'owner'`n    Repos = @('app')`n    $Lines`n}"
         $said = Get-Thrown { Read-CiConfig -Path $File } @{ File = $path }
@@ -582,27 +588,55 @@ Describe 'WSL, Docker, gh and the Windows scaler''s stop, played by mocks' {
 
     Context 'Limit-CiCache' {
         BeforeAll {
+            # Past the 30 GB limit by 10 GB, npm's store counted with the repos' volumes: the
+            # largest repo's volume is enough to go, and the one the repos shared before goes
+            # too.
             Use-Scene -Rules ($listed + @(
-                    , @('du -sb', 0, '40000000000')
+                    , @('du -sb', 0, @(
+                            "5000000000`t/var/lib/docker/volumes/ci-cache/_data"
+                            "25000000000`t/var/lib/docker/volumes/ci-cache-app/_data"
+                            "12000000000`t/var/lib/docker/volumes/ci-cache-site/_data"
+                            "3000000000`t/var/lib/docker/volumes/ci-npm/_data"
+                        ))
                     , @('status=exited', 0, 'dead1')
                     , @('docker ps --quiet --filter label=ci-runner\.job$', 0, @())
-                    , @('docker volume rm', 1, 'Error response from daemon: remove ci-cache: volume is in use')
+                    , @('docker volume rm ci-cache-app$', 1, 'Error response from daemon: remove ci-cache-app: volume is in use')
                 ))
             $said = Get-Thrown { Limit-CiCache -Config $Config } @{ Config = $config }
             $made = $calls.ToArray()
             $removed = [array]::IndexOf($made, @($made | Where-Object { $_ -match 'docker rm --force dead1 ' })[0])
             $volume = [array]::IndexOf($made, @($made | Where-Object { $_ -match 'docker volume rm' })[0])
+            $volumes = @($made | Where-Object { $_ -match 'docker volume rm \S+ ' } | ForEach-Object { $_ -replace '^.*docker volume rm (\S+) .*$', '$1' })
             $noted = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue)
         }
 
-        It 'removes a stopped job''s container before the volume' {
+        It 'empties the largest repo''s volume until the rest fit, and the one the repos shared' {
+            $volumes | Should -Be @('ci-cache', 'ci-cache-app') -Because "it called: $($made -join '; ')"
+        }
+
+        It 'removes a stopped job''s container before the volumes' {
             $removed | Should -BeGreaterOrEqual 0 -Because "it called: $($made -join '; ')"
             $volume | Should -BeGreaterThan $removed -Because "it called: $($made -join '; ')"
         }
 
         It 'notes a volume Docker keeps, and goes on' {
             $said | Should -BeNullOrEmpty
-            @($noted | Where-Object { $_ -match "Couldn't empty the Linux jobs' cache.*volume is in use" }) | Should -HaveCount 1 -Because "supervisor.log holds: $($noted -join ' | ')"
+            @($noted | Where-Object { $_ -match "Couldn't empty the ci-cache-app cache.*volume is in use" }) | Should -HaveCount 1 -Because "supervisor.log holds: $($noted -join ' | ')"
+            @($noted | Where-Object { $_ -match 'Emptied the cache all the repos shared before each had its own, at 4\.7 GB' }) | Should -HaveCount 1 -Because "supervisor.log holds: $($noted -join ' | ')"
+        }
+    }
+
+    Context 'Set-CiFirewall' {
+        It 'sends firewall.sh to the distro, where it is installed and run' {
+            Use-Scene
+            Get-Thrown { Set-CiFirewall -Distro 'ci-runner' } | Should -BeNullOrEmpty
+            $calls | Should -HaveCount 1
+            $calls[0] | Should -Match '^wsl\.exe -d ci-runner -u root --exec sh -c .*"\$0" install /usr/local/sbin/ci-firewall \[60 s\] with input$'
+        }
+
+        It 'fails when the rules aren''t in place, saying why' {
+            Use-Scene -Rules (, @('ci-firewall', 1, "The CI-PRIVATE chain doesn't hold the rules that keep the jobs off the private networks."))
+            Get-Thrown { Set-CiFirewall -Distro 'ci-runner' } | Should -Match "CI-PRIVATE chain doesn't hold the rules"
         }
     }
 
@@ -818,6 +852,7 @@ Describe 'Build-CiImage, with WSL and Docker played by mocks' {
 Describe 'The toolchains' {
     BeforeAll {
         $sum = 'a' * 64
+        $h1 = 'h1:' + ('A' * 43) + '='
         # An entry as Read-CiToolchain gives one, from its tool, line and version.
         function ConvertTo-Entry {
             param([string] $Spec)
@@ -835,8 +870,32 @@ Describe 'The toolchains' {
     Context 'Read-CiToolchain' {
         It 'reads runner/toolchains.txt, the one the image bakes' {
             $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
-            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+$'
-            $read | Where-Object { $_.Url -notmatch '^https://' } | Should -BeNullOrEmpty
+            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+, go:golangci-lint \S+, go:govulncheck \S+, go:osv-scanner \S+, go:actionlint \S+$'
+            $read | Where-Object { $_.Tool -notlike 'go:*' -and $_.Url -notmatch '^https://' } | Should -BeNullOrEmpty
+        }
+
+        It 'bakes the version of each Go tool the workflows pin' {
+            $root = Join-Path $PSScriptRoot '../..'
+            $goYml = Get-Content -Raw -LiteralPath (Join-Path $root '.github/workflows/go.yml')
+            $pinned = [ordered]@{
+                'go:golangci-lint' = [regex]::Match($goYml, '(?m)^\s+golangci-lint-version:(?:\r?\n\s+(?!default:)\S.*)*\r?\n\s+default:\s*v(\S+)').Groups[1].Value
+                'go:govulncheck'   = [regex]::Match($goYml, '(?m)^\s+govulncheck-version:(?:\r?\n\s+(?!default:)\S.*)*\r?\n\s+default:\s*v(\S+)').Groups[1].Value
+                'go:osv-scanner'   = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'repo/Invoke-VulnerabilityScan.ps1')), '\$scannerVersion = ''v(\S+)''').Groups[1].Value
+                'go:actionlint'    = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root '.github/workflows/ci.yml')), 'ACTIONLINT_VERSION: v(\S+)').Groups[1].Value
+            }
+            $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
+            foreach ($tool in $pinned.Keys) {
+                $pinned[$tool] | Should -Not -BeNullOrEmpty -Because "the pin of $tool should be found"
+                @($read | Where-Object { $_.Tool -eq $tool } | ForEach-Object Version) | Should -Contain $pinned[$tool] -Because "$tool is pinned at $($pinned[$tool])"
+            }
+        }
+
+        It 'reads a Go tool''s module checksum and package' {
+            Set-Content -LiteralPath $toolchainFile -Value "go:linter 1.2.3 1.2.3 $h1 example.com/lint/cmd/linter"
+            $read = @(InModuleScope CiRunner -Parameters @{ File = $toolchainFile } { Read-CiToolchain -Path $File })
+            Format-Entry $read | Should -Be 'go:linter 1.2.3'
+            $read[0].Sha256 | Should -BeExactly $h1
+            $read[0].Url | Should -BeExactly 'example.com/lint/cmd/linter'
         }
 
         It 'passes over comments and blank lines' {
@@ -858,8 +917,12 @@ Describe 'The toolchains' {
             @{ Name = 'a URL that isn''t https'; Lines = "go 1.27 1.27.4 {sum} http://example.com/g"; Refusal = 'the URL ''http://example.com/g''' }
             @{ Name = 'a version twice'; Lines = "go 1.27 1.27.4 {sum} https://example.com/g`ngo 1.27 1.27.4 {sum} https://example.com/h"; Refusal = 'line 2, lists go 1.27.4 a second time' }
             @{ Name = 'a Python with no uv'; Lines = "python 3.14 3.14.9 {sum} https://example.com/p"; Refusal = 'lists a Python but no uv' }
+            @{ Name = 'a Go tool following a line'; Lines = "go:linter 1 1.2.3 {h1} example.com/cmd/linter"; Refusal = 'has go:linter follow the line 1' }
+            @{ Name = 'a Go tool with a SHA-256'; Lines = "go:linter 1.2.3 1.2.3 {sum} example.com/cmd/linter"; Refusal = 'gives go:linter 1.2.3 the checksum ''aaaa' }
+            @{ Name = 'a Go tool with a URL'; Lines = "go:linter 1.2.3 1.2.3 {h1} https://example.com/cmd/linter"; Refusal = 'the package ''https://example.com/cmd/linter'', which isn''t a Go package' }
+            @{ Name = 'a Go tool named for another build'; Lines = "go:lint 1.2.3 1.2.3 {h1} example.com/cmd/linter"; Refusal = 'names go:lint, but go install names the build of example.com/cmd/linter linter' }
         ) {
-            Set-Content -LiteralPath $toolchainFile -Value $Lines.Replace('{sum}', $sum)
+            Set-Content -LiteralPath $toolchainFile -Value $Lines.Replace('{sum}', $sum).Replace('{h1}', $h1)
             Get-Thrown { Read-CiToolchain -Path $File } @{ File = $toolchainFile } | Should -BeLikeExactly "*$([WildcardPattern]::Escape($Refusal))*"
         }
     }
@@ -886,13 +949,15 @@ Describe 'The toolchains' {
 
     Context 'Get-CiToolchainArgument' {
         It 'gives each kind a build argument of its own, in the Dockerfile''s order' {
-            $arguments = @(InModuleScope CiRunner -Parameters @{ Toolchain = @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'go 1.27 1.27.5'), (ConvertTo-Entry 'module:Pester 5.9.1 5.9.1')) } {
+            $linter = [pscustomobject]@{ Tool = 'go:linter'; Line = '1.2.3'; Version = '1.2.3'; Sha256 = $h1; Url = 'example.com/cmd/linter' }
+            $arguments = @(InModuleScope CiRunner -Parameters @{ Toolchain = @((ConvertTo-Entry 'go 1.27 1.27.4'), (ConvertTo-Entry 'go 1.27 1.27.5'), (ConvertTo-Entry 'module:Pester 5.9.1 5.9.1'), $linter) } {
                     Get-CiToolchainArgument -Toolchain $Toolchain
                 })
-            ($arguments | ForEach-Object { ($_ -split '=')[0] }) -join ',' | Should -Be 'TOOLCHAINS_MODULES,TOOLCHAINS_UV,TOOLCHAINS_PYTHON,TOOLCHAINS_DOTNET,TOOLCHAINS_GO,TOOLCHAINS_NODE'
+            ($arguments | ForEach-Object { ($_ -split '=')[0] }) -join ',' | Should -Be 'TOOLCHAINS_MODULES,TOOLCHAINS_UV,TOOLCHAINS_PYTHON,TOOLCHAINS_DOTNET,TOOLCHAINS_GO,TOOLCHAINS_GOTOOLS,TOOLCHAINS_NODE'
             $arguments[0] | Should -Be "TOOLCHAINS_MODULES=module:Pester 5.9.1 5.9.1 $sum https://example.com/module:Pester-5.9.1.tar.gz"
             $arguments[4] | Should -Be "TOOLCHAINS_GO=go 1.27 1.27.4 $sum https://example.com/go-1.27.4.tar.gz;go 1.27 1.27.5 $sum https://example.com/go-1.27.5.tar.gz"
-            $arguments[5] | Should -Be 'TOOLCHAINS_NODE='
+            $arguments[5] | Should -Be "TOOLCHAINS_GOTOOLS=go:linter 1.2.3 1.2.3 $h1 example.com/cmd/linter"
+            $arguments[6] | Should -Be 'TOOLCHAINS_NODE='
         }
     }
 
@@ -1250,7 +1315,7 @@ Describe 'The upkeep''s schedule' {
             Mock Set-CiLimit -ModuleName CiRunner { [pscustomobject]@{ MaxJobs = 1; Cpus = 2; AllowedCpus = '0-1'; Memory = 2GB; JobCpus = 2 } }
             Mock Start-ThreadJob -ModuleName CiRunner { [pscustomobject]@{ State = 'Running' } }
             Mock Remove-Job -ModuleName CiRunner -RemoveParameterType Job { }
-            foreach ($name in 'Get-CiLoop', 'Get-CiUnsafeRepo', 'Wait-CiDocker', 'Remove-CiGitHubRunner', 'Get-CiScalerSetting', 'Invoke-CiDistro', 'Limit-CiPageCache', 'Stop-CiScaler') {
+            foreach ($name in 'Get-CiLoop', 'Get-CiUnsafeRepo', 'Wait-CiDocker', 'Set-CiFirewall', 'Remove-CiGitHubRunner', 'Get-CiScalerSetting', 'Invoke-CiDistro', 'Limit-CiPageCache', 'Stop-CiScaler') {
                 Mock $name -ModuleName CiRunner { }
             }
 
