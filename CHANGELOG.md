@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.10.2] - 2026-12-21
+
 ### Fixed
 
 - `Install-PythonEnvironment` closes the lock files uv leaves writable by every account in `<app dir>/python`, `cache` and `venvs`, so a deploy that installs Python or builds an environment leaves nothing there that another account can write, and `Test-RemotePermission -RootOwned` passes on those folders.
@@ -931,7 +933,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...HEAD
+[4.10.2]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...v4.10.2
 [4.10.1]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...v4.10.1
 [4.10.0]: https://github.com/jwill89/shared-tooling/compare/v4.9.0...v4.10.0
 [4.9.0]: https://github.com/jwill89/shared-tooling/compare/v4.8.0...v4.9.0
