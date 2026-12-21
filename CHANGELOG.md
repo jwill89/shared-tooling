@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-20
+
 ### Added
 
 - `docs.yml` and `task shared:docs:check` audit the repo's own workflows and actions with zizmor (`task shared:workflows:audit`, `lint/actions/zizmor.yml`), at the version `docs.yml`'s new `zizmor-version` input names, run by the uv its `uv-version` input names. It fails on a checkout that leaves its token on disk, an outside action named by a tag, a token with more permissions than its job uses, and the rest of zizmor's audits.
@@ -919,7 +921,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.9.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...HEAD
+[4.10.0]: https://github.com/jwill89/shared-tooling/compare/v4.9.0...v4.10.0
 [4.9.0]: https://github.com/jwill89/shared-tooling/compare/v4.8.0...v4.9.0
 [4.8.0]: https://github.com/jwill89/shared-tooling/compare/v4.7.0...v4.8.0
 [4.7.0]: https://github.com/jwill89/shared-tooling/compare/v4.6.0...v4.7.0
