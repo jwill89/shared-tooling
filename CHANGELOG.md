@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.10.1] - 2026-12-20
+
 ### Fixed
 
 - `Test-RemotePermission -Private` no longer reports a file open to others inside a folder they can't enter, which no other account can reach: an app writing files with a umask of 022 into its closed data folder failed every deploy. The path itself must still be closed, and anything below it that another account could reach.
@@ -925,7 +927,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...HEAD
+[4.10.1]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...v4.10.1
 [4.10.0]: https://github.com/jwill89/shared-tooling/compare/v4.9.0...v4.10.0
 [4.9.0]: https://github.com/jwill89/shared-tooling/compare/v4.8.0...v4.9.0
 [4.8.0]: https://github.com/jwill89/shared-tooling/compare/v4.7.0...v4.8.0
