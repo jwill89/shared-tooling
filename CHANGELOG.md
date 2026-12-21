@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- `Test-RemotePermission -Private` no longer reports a file open to others inside a folder they can't enter, which no other account can reach: an app writing files with a umask of 022 into its closed data folder failed every deploy. The path itself must still be closed, and anything below it that another account could reach.
+
 ## [4.10.0] - 2026-12-20
 
 ### Added

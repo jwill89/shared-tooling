@@ -8387,10 +8387,13 @@ function Test-RemotePermission {
     only with the sticky bit (/tmp's 1777), which lets no one rename another's entry. A
     symbolic link given is followed; one inside is passed over.
 
-    Nothing under a -Private path, it included, may grant others anything (no o bits): its
-    files' contents and names are for its owner and group alone. A -Private path inside a
-    -RootOwned one is passed over by the root check, as the folder the account writes in a
-    tree root owns.
+    A -Private path itself may grant others nothing (no o bits): its files' contents and
+    names are for its owner and group alone. Below it, whatever another account could reach,
+    through folders that all let others in (o+x), may grant them nothing either; what sits
+    inside a folder closed to them is out of their reach whatever its own mode, so an app
+    writing files with a umask of 022 into its closed data folder passes. A -Private path
+    inside a -RootOwned one is passed over by the root check, as the folder the account
+    writes in a tree root owns.
 
     A path that isn't on the host is a problem too, so a misnamed one can't pass. Each
     problem is a line naming the path, its owner and group and its mode, at most ten for
@@ -8497,7 +8500,9 @@ while IFS= read -r p; do
     problem "$p isn't on the host."
     continue
   fi
-  report private "$p" < <(find -H "$p" ! -type l -perm /007 -printf '%p\t%u:%g %m\n')
+  # Below the path, only what another account can reach: a folder it can't enter (no o+x)
+  # is reported for its own mode, if open, and not walked into.
+  report private "$p" < <(find -H "$p" ! -type l -perm /007 -printf '%p\t%u:%g %m\n' , -type d ! -perm -001 -prune)
 done <<<"$private"
 where="the $checked paths"
 if [ "$checked" -eq 1 ]; then where='the 1 path'; fi

@@ -2,8 +2,8 @@
 # Test-RemotePermission's shell, replayed as root on a Linux host: an app's tree that is as it
 # should be, then each way it can go wrong (a file of the service's own, a file its group can
 # write, a folder above that the service owns, a private file open to everyone, a missing
-# path, more problems than it lists), a private folder inside a root-owned tree, and a link
-# given as the path. The suite's folder sits in /var/tmp, which everyone may write with the
+# path, more problems than it lists), a private folder inside a root-owned tree, a file open to
+# others inside a private folder they can't enter, and a link given as the path. The suite's folder sits in /var/tmp, which everyone may write with the
 # sticky bit, so every case also checks that such a folder above passes. Its PowerShell side
 # is checked for the paths it refuses.
 
@@ -68,8 +68,7 @@ chmod 640 "$root/etc/app.env"
         @{ Name = 'a file of the service''s own in root''s tree'; Change = 'chown daemon "$app/plugin/package.zip"'; Line = '  {app}/plugin/package.zip is daemon:root, mode 644: it must be root''s, and no one else may write it.' }
         @{ Name = 'a file its group can write'; Change = 'chgrp daemon "$app/app"; chmod 775 "$app/app"'; Line = '  {app}/app is root:daemon, mode 775: it must be root''s, and no one else may write it.' }
         @{ Name = 'a folder above that the service owns'; Change = 'chown daemon "$root/opt"'; Line = '  {root}/opt, a folder above {app}, is daemon:root, mode 755: it must be root''s, and no one else may write it, or {app} can be replaced.' }
-        @{ Name = 'a private file open to everyone'; Change = 'chmod 644 "$app/data/app.db"'; Line = '  {app}/data/app.db is daemon:daemon, mode 644: every account on the host can reach it; it must be closed to others (chmod o-rwx).' }
-        @{ Name = 'a private folder others can enter'; Change = 'chmod 701 "$app/data/logs"'; Line = '  {app}/data/logs is daemon:daemon, mode 701: every account on the host can reach it; it must be closed to others (chmod o-rwx).' }
+        @{ Name = 'a private folder others can enter'; Change = 'chmod 701 "$app/data"'; Line = '  {app}/data is daemon:daemon, mode 701: every account on the host can reach it; it must be closed to others (chmod o-rwx).' }
         @{ Name = 'an env file open to everyone'; Change = 'chmod 644 "$root/etc/app.env"'; Line = '  {root}/etc/app.env is root:daemon, mode 644: every account on the host can reach it; it must be closed to others (chmod o-rwx).' }
         @{ Name = 'a path that isn''t there'; Change = 'rm "$root/etc/app.env"'; Line = '  {root}/etc/app.env isn''t on the host.' }
     ) {
@@ -79,12 +78,30 @@ chmod 640 "$root/etc/app.env"
         $r.Lines | Should -Be @($Line.Replace('{app}', $app).Replace('{root}', $root), 'Owners and modes: 1 problem in the 3 paths checked; nothing was changed.')
     }
 
+    It 'finds what others reach through a private folder they can enter, and nothing in a folder they can''t' {
+        Initialize-App -Change 'chmod 701 "$app/data"; chmod 644 "$app/data/app.db"; chmod 604 "$app/data/logs/app.log"'
+        $r = Invoke-LinuxHost (Test-RemotePermission -Private "$app/data" -AsScript)
+        $r.ExitCode | Should -Be 3 -Because $r.Output
+        $r.Lines | Should -Be @(
+            "  $app/data is daemon:daemon, mode 701: every account on the host can reach it; it must be closed to others (chmod o-rwx)."
+            "  $app/data/app.db is daemon:daemon, mode 644: every account on the host can reach it; it must be closed to others (chmod o-rwx)."
+            'Owners and modes: 2 problems in the 1 path checked; nothing was changed.'
+        )
+    }
+
+    It 'passes files open to others inside a private folder they can''t enter' {
+        Initialize-App -Change 'chmod 644 "$app/data/app.db"; chmod 755 "$app/data/logs"; chmod 644 "$app/data/logs/app.log"'
+        $r = Invoke-LinuxHost (Test-RemotePermission @checked -AsScript)
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Lines | Should -Be @('Owners and modes are as they should be in the 3 paths checked.')
+    }
+
     It 'lists ten problems under a path, and counts the rest' {
-        Initialize-App -Change 'for i in $(seq 1 13); do printf x > "$app/data/f$i"; chmod 604 "$app/data/f$i"; done'
+        Initialize-App -Change 'chmod 701 "$app/data"; for i in $(seq 1 13); do printf x > "$app/data/f$i"; chmod 604 "$app/data/f$i"; done'
         $r = Invoke-LinuxHost (Test-RemotePermission -Private "$app/data" -AsScript)
         $r.ExitCode | Should -Be 3
         @($r.Lines | Where-Object { $_ -like '*every account on the host can reach it*' }) | Should -HaveCount 10
-        $r.Lines | Should -Contain "  ...and 3 more under $app/data."
+        $r.Lines | Should -Contain "  ...and 4 more under $app/data."
         $r.Lines[-1] | Should -Be 'Owners and modes: 11 problems in the 1 path checked; nothing was changed.'
     }
 

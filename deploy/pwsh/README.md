@@ -230,7 +230,7 @@ Copies of live data:
 
 Owners and modes:
 
-- `Test-RemotePermission`: checks that each `-RootOwned` path, everything under it and every folder above it belongs to root with no write for anyone else (a folder above may be open to all only with the sticky bit), and that nothing under a `-Private` path grants others anything; a `-Private` folder inside a `-RootOwned` one is the account's. It lists each problem with the path's owner and mode, ten at most for each path given, and throws, changing nothing. Run it at the end of every deploy, after the smoke check.
+- `Test-RemotePermission`: checks that each `-RootOwned` path, everything under it and every folder above it belongs to root with no write for anyone else (a folder above may be open to all only with the sticky bit), and that a `-Private` path, and anything below it another account could reach, grants others nothing; a `-Private` folder inside a `-RootOwned` one is the account's. It lists each problem with the path's owner and mode, ten at most for each path given, and throws, changing nothing. Run it at the end of every deploy, after the smoke check.
 
 Service memory:
 
