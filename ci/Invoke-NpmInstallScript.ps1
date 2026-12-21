@@ -16,6 +16,12 @@ order:
 A plain `npm rebuild` would run the project's own install scripts before its
 dependencies', so the dependencies are named.
 
+A dependency's install script runs only where package.json's allowScripts approves it:
+the rebuild is strict, so one neither approved nor denied fails the step, and a denied
+one is passed over. Before anything runs, it checks that the front end's .npmrc sets
+the same for the developer's machine, strict-allow-scripts=true and a min-release-age
+of some days, and stops where it doesn't.
+
 Run it from the folder holding package.json and package-lock.json.
 
 .EXAMPLE
@@ -26,6 +32,18 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+
+# npm reads the .npmrc beside package.json, as it does on the developer's machine.
+$setting = @{}
+foreach ($name in 'strict-allow-scripts', 'min-release-age') {
+    $setting[$name] = "$(npm config get $name)".Trim()
+    if ($LASTEXITCODE) {
+        throw "npm config get $name failed (exit $LASTEXITCODE)."
+    }
+}
+if ($setting['strict-allow-scripts'] -ne 'true' -or $setting['min-release-age'] -notmatch '^[1-9][0-9]*$') {
+    throw "The front end's .npmrc gives strict-allow-scripts=$($setting['strict-allow-scripts']) and min-release-age=$($setting['min-release-age']): set strict-allow-scripts=true and min-release-age=3 there (standards/packages.md)."
+}
 
 $lock = Get-Content -LiteralPath 'package-lock.json' -Raw | ConvertFrom-Json -AsHashtable
 if (-not $lock.Contains('packages')) {
@@ -45,12 +63,12 @@ $names = @(foreach ($entry in $lock.packages.GetEnumerator()) {
     }) | Sort-Object -Unique
 
 if ($names) {
-    Write-Host "Running the install scripts of $(@($names).Count) dependencies: $($names -join ', ')"
+    Write-Host "Running the install scripts package.json's allowScripts approves, of the $(@($names).Count) dependencies that have them: $($names -join ', ')"
     # An array, so npm gets each name as one argument.
-    $arguments = @('rebuild') + @($names)
+    $arguments = @('rebuild', '--strict-allow-scripts') + @($names)
     npm @arguments
     if ($LASTEXITCODE) {
-        throw "npm rebuild failed (exit $LASTEXITCODE)."
+        throw "npm rebuild failed (exit $LASTEXITCODE): a dependency's install script failed, or isn't in package.json's allowScripts (npm install-scripts approve or deny)."
     }
 }
 

@@ -203,6 +203,37 @@ updates:
             $fake.Calls -join "`n" | Should -Not -BeLikeExactly '*shared*'
         }
 
+        It 'leaves out a release younger than the project''s min-release-age, save a package it exempts' {
+            # npm config get answers from the project's .npmrc; npm view's dates are eslint's.
+            $fake.Answers = $npmAnswers
+            $fake.Time = [ordered]@{
+                created         = '2025-01-01T00:00:00.000Z'
+                '9.0.0'         = '2025-01-01T00:00:00.000Z'
+                '9.4.0'         = '2025-06-01T00:00:00.000Z'
+                '9.39.1'        = [datetime]::UtcNow.AddDays(-1).ToString('o')
+                '9.40.0-beta.1' = '2025-06-02T00:00:00.000Z'
+            } | ConvertTo-Json
+            $fake.Exempt = '@awesome.me/*,next-*'
+            $fake.Npm = {
+                if ($args[0] -eq 'config') {
+                    $global:LASTEXITCODE = 0
+                    if ($args[2] -eq 'min-release-age') { '3' } else { $fake.Exempt }
+                } elseif ($args[0] -eq 'view' -and $args[2] -eq 'time') {
+                    $global:LASTEXITCODE = 0
+                    if ($args[1] -eq 'eslint') { $fake.Time } else { $global:LASTEXITCODE = 1 }
+                } else {
+                    & $fake.Answers @args
+                }
+            }
+            $run = Invoke-DependencyScan -Parameters @{ Path = $repo }
+            $run.Thrown | Should -BeNullOrEmpty -Because $run.Output
+            $run.Lines | Should -Contain '    eslint 9.0.0 -> 9.4.0 (minor)'
+            $run.Lines | Should -Contain '  npm (web) next-major 2.0.0 -> 3.0.0'
+            $fake.Calls | Should -Contain 'npm config get min-release-age --prefix web'
+            $fake.Calls | Should -Contain 'npm view eslint time --json --prefix web'
+            $fake.Calls | Should -Not -Contain 'npm view next-major time --json --prefix web'
+        }
+
         It 'returns the updates as objects with -PassThru, saying what it left out as warnings' {
             $null = New-Item -ItemType Directory -Path (Join-Path $repo 'app')
             Add-ScratchFile -Repo $repo -File @{ 'app/package.json' = '{}'; 'app/package-lock.json' = '{}' }
@@ -246,7 +277,7 @@ updates:
             $run.Hosted | Should -Be '== npm (web): vue, eslint, pinned'
             $fake.Calls | Should -Contain "node $takeUpdates web vue@3.5.13 eslint@9.39.1 pinned@1.4.0"
             $after = @($fake.Calls | Select-Object -Skip ([array]::IndexOf($fake.Calls.ToArray(), "node $takeUpdates web vue@3.5.13 eslint@9.39.1 pinned@1.4.0")))
-            $after[1..3] | Should -Be @('npm install --no-audit --prefix web', 'npm ci --dry-run --no-audit --no-fund --prefix web', 'npm outdated --json --prefix web')
+            $after[1..4] | Should -Be @('npm install --no-audit --prefix web', 'npm ci --dry-run --no-audit --no-fund --prefix web', 'npm config get min-release-age --prefix web', 'npm outdated --json --prefix web')
         }
 
         It 'says how many it took without -PassThru' {

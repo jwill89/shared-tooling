@@ -104,16 +104,31 @@ function Get-NpmNewestInMajor {
     # The newest release in the installed version's major (0.x counted as one major, as
     # Get-UpdateKind counts it), prereleases left out; $null when the registry has none newer.
     # Asked only when "latest" is a major away, since npm outdated says nothing in between.
-    param([string] $Directory, [string] $Name, [string] $Current)
+    # npm view takes no notice of the project's min-release-age, which npm install keeps to,
+    # so with -Cutoff a release published after it is left out too.
+    param([string] $Directory, [string] $Name, [string] $Current, [Nullable[datetime]] $Cutoff)
     $parts = Get-VersionPart $Current
     if (-not $parts) { return $null }
     $raw = npm view "$Name@$($parts[0]).x" version --json --prefix $Directory 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $raw) { return $null }
+    $published = $null
+    if ($null -ne $Cutoff) {
+        $times = npm view $Name time --json --prefix $Directory 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $times) { return $null }
+        $published = $times | Out-String | ConvertFrom-Json -AsHashtable
+    }
     # npm lists them in the registry's order, which needn't be the versions' own.
     $newest = $null
     foreach ($version in @($raw | Out-String | ConvertFrom-Json)) {
         $parsed = $null
         if (-not [System.Management.Automation.SemanticVersion]::TryParse("$version", [ref]$parsed) -or $parsed.PreReleaseLabel) { continue }
+        if ($published) {
+            # ConvertFrom-Json reads an ISO date as a DateTime, which keeps its instant.
+            $when = $published["$version"]
+            if (-not $when) { continue }
+            if ($when -isnot [datetime]) { $when = [datetimeoffset]::Parse("$when", [cultureinfo]::InvariantCulture) }
+            if ([datetimeoffset]$when -gt $Cutoff) { continue }
+        }
         if (-not $newest -or (Test-NewerVersion "$version" $newest)) { $newest = "$version" }
     }
     if ($newest -and (Test-NewerVersion $newest $Current)) { $newest } else { $null }
@@ -449,6 +464,11 @@ function Find-Update {
         if (-not $dir) { $dir = '.' }
         if (-not (Test-InScope npm $dir)) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $dir 'node_modules'))) { $script:skipped.Add("npm ($dir): not installed; run npm ci there first"); continue }
+        # The project's .npmrc can hold npm to releases some days old (min-release-age), save
+        # the packages min-release-age-exclude names; npm outdated already keeps to it.
+        $wait = "$(npm config get min-release-age --prefix $dir 2>$null)".Trim()
+        $cutoff = if ($LASTEXITCODE -eq 0 -and $wait -match '^[1-9][0-9]*$') { [datetime]::UtcNow.AddDays(-1 * [int]$wait) } else { $null }
+        $exempt = @(if ($null -ne $cutoff) { "$(npm config get min-release-age-exclude --prefix $dir 2>$null)".Trim() -split ',' | Where-Object { $_ -and $_ -ne 'null' } })
         # A dependency named by alias, path, git or URL has no registry range of its own to
         # raise: npm:vue@^2 under the name vue2 would be looked up as a package called vue2.
         $manifest = Get-Content -Raw -LiteralPath (Join-Path $dir 'package.json') | ConvertFrom-Json -AsHashtable
@@ -481,7 +501,8 @@ function Find-Update {
             # new major, raising a pinned version or a ~ range as it raises a ^ one. npm's
             # "wanted" stays inside the range, so it never shows a pin's updates.
             $latestIsMajor = -not $info.latest -or (Get-UpdateKind $info.current $info.latest) -eq 'major'
-            $target = if (-not $latestIsMajor) { $info.latest } else { (Get-NpmNewestInMajor -Directory $dir -Name $name -Current $info.current) ?? $info.wanted }
+            $held = if ($null -ne $cutoff -and -not ($exempt | Where-Object { $name -like $_ })) { $cutoff } else { $null }
+            $target = if (-not $latestIsMajor) { $info.latest } else { (Get-NpmNewestInMajor -Directory $dir -Name $name -Current $info.current -Cutoff $held) ?? $info.wanted }
             if ($target -and (Test-NewerVersion $target $info.current)) {
                 Add-Update -Ecosystem npm -Directory $dir -Name $name -Current $info.current -Target $target -Kind (Get-UpdateKind $info.current $target) -InRange $true
             }

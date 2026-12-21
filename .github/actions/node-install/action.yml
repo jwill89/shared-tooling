@@ -44,7 +44,8 @@ runs:
     # runner/README.md), so a job there installs from it and nothing goes to GitHub's
     # cache, which takes minutes to fill over a home connection and saves a later job
     # seconds. On GitHub's runners node_modules comes back
-    # whole while nothing it was built from has changed: the lockfile, the Node version,
+    # whole while nothing it was built from has changed: the lockfile, package.json
+    # (whose allowScripts says which install scripts ran), the .npmrc, the Node version,
     # and the shared packages, which are copied in at install (install-links). When
     # something has changed (a bumped package, a shared-tooling release, a Dependabot
     # branch), npm's download cache comes back from the newest earlier run, this branch's
@@ -56,7 +57,7 @@ runs:
       id: keys
       shell: bash
       env:
-        MODULES: node-modules-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir), inputs.node-version-file || format('{0}/.nvmrc', inputs.dir), format('{0}/lint/web/*.js', inputs.shared-path), format('{0}/lint/web/*.json', inputs.shared-path), format('{0}/test/a11y/*.js', inputs.shared-path), format('{0}/test/a11y/*.json', inputs.shared-path)) }}
+        MODULES: node-modules-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir), format('{0}/.npmrc', inputs.dir), format('{0}/package.json', inputs.dir), inputs.node-version-file || format('{0}/.nvmrc', inputs.dir), format('{0}/lint/web/*.js', inputs.shared-path), format('{0}/lint/web/*.json', inputs.shared-path), format('{0}/test/a11y/*.js', inputs.shared-path), format('{0}/test/a11y/*.json', inputs.shared-path)) }}
         DOWNLOADS: npm-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.dir)) }}
         RESTORE: ${{ inputs.fontawesome != 'true' || !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
       run: |

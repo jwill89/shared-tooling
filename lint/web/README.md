@@ -77,13 +77,15 @@ A project with more findings than it can fix at once sets an option to `false` i
 
 The project holds shared-tooling as a submodule at `shared/`, so from a front end in `frontend/` or `web/` the package is at `../shared/lint/web`.
 
-1. Tell npm to install local packages as copies, not links. Add to the front end's tracked `.npmrc`:
+1. Tell npm to install local packages as copies, not links, to run no dependency's install script that `package.json` doesn't approve, and to take no release under three days old ([packages.md](../../standards/packages.md#adding-a-dependency)). Add to the front end's tracked `.npmrc`:
 
    ```ini
    install-links=true
+   strict-allow-scripts=true
+   min-release-age=3
    ```
 
-   Without it npm makes a symlink and installs none of the package's dependencies, and ESLint can't find its plugins.
+   Without the first, npm makes a symlink and installs none of the package's dependencies, and ESLint can't find its plugins. CI's install stops when either of the others is missing.
 
 2. Install it with its peers:
 

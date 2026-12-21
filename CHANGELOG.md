@@ -8,6 +8,18 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `standards/packages.md`: a front end's tracked `.npmrc` sets `strict-allow-scripts=true`, so npm runs a dependency's install script only where `package.json`'s `allowScripts` approves it and stops on one it neither approves nor denies, and `min-release-age=3`, so npm takes no release under three days old.
+
+### Changed
+
+- `task shared:deps` and `task push` offer no npm release younger than the front end's `min-release-age`, which `npm install` would refuse.
+
+### Security
+
+- `web.yml` and `e2e.yml` run a dependency's install script only where `package.json`'s `allowScripts` approves it, pass over one it denies, and stop on one it names neither way, as npm does on the developer's machine. Their install also stops when the front end's `.npmrc` doesn't set `strict-allow-scripts=true` and a `min-release-age`.
+
 ## [4.8.0] - 2026-12-20
 
 ### Added
