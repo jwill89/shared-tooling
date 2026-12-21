@@ -5672,6 +5672,8 @@ function Install-PythonEnvironment {
         refuses a package whose hash doesn't match and one that has no wheel to install, so
         no package's build code runs on the host. The marker is written, and then the whole
         environment given to -Owner;
+      - nothing under <AppDir>/python, cache or venvs is left writable by group or others:
+        uv makes its lock files writable by every account, each time it runs;
       - the new folder's .venv becomes a link to it;
       - the folder's own bytecode is compiled with that Python (python -m compileall),
         which also refuses a file that doesn't parse, and what that writes takes the
@@ -5770,6 +5772,11 @@ else
   touch "$py_mark"
   if [ -n "$py_owner" ]; then chown -R "$py_owner:$py_group" "$py_env"; fi
 fi
+# uv makes its lock files writable by every account, in the Python installs, its cache and each
+# environment it builds, so whatever it left open there is closed.
+for py_tree in "$py_app/python" "$py_app/cache" "$py_app/venvs"; do
+  if [ -d "$py_tree" ]; then find "$py_tree" ! -type l -perm /022 -exec chmod go-w {} +; fi
+done
 rm -rf "$new/.venv"
 ln -s "$py_env" "$new/.venv"
 chown -h --reference="$new" "$new/.venv"

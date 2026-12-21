@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- `Install-PythonEnvironment` closes the lock files uv leaves writable by every account in `<app dir>/python`, `cache` and `venvs`, so a deploy that installs Python or builds an environment leaves nothing there that another account can write, and `Test-RemotePermission -RootOwned` passes on those folders.
+
 ## [4.10.1] - 2026-12-20
 
 ### Fixed

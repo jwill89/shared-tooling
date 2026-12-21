@@ -2,8 +2,9 @@
 # Install-PythonEnvironment's shell, replayed as root on a Linux host with a stand-in for uv at
 # <app>/bin/uv, which logs each call, makes an environment on the host's own python3, and
 # fails a pip install whose requirements say so: an environment built, reused, replaced and
-# removed, the refusals before anything is built, a failed or cut-off build, and the bytecode
-# compiled as -Owner. One case runs it as Switch-RemoteDirectory's -BeforeSwap.
+# removed, the refusals before anything is built, a failed or cut-off build, the lock files uv
+# leaves open closed, and the bytecode compiled as -Owner. One case runs it as
+# Switch-RemoteDirectory's -BeforeSwap.
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../../deploy/pwsh/SharedDeploy.psd1') -Force
@@ -15,17 +16,20 @@ BeforeAll {
 
     $uv = @'
 #!/bin/sh
-# A stand-in for uv: python install and venv as uv would leave them, on the host's python3;
-# pip install fails when the requirements hold fail-me.
+# A stand-in for uv: python install and venv as uv would leave them, on the host's python3,
+# each leaving a lock file writable by every account as uv does; pip install fails when the
+# requirements hold fail-me.
 app=$(dirname "$(dirname "$0")")
 echo "$1 $2" >> "$app/uv.log"
 last() { for a in "$@"; do :; done; printf '%s' "$a"; }
+lock() { mkdir -p "$(dirname "$1")"; touch "$1"; chmod 666 "$1"; }
 case "$1" in
-  python) exit 0 ;;
-  venv) env=$(last "$@"); mkdir -p "$env/bin"; ln -sf "$(command -v python3)" "$env/bin/python" ;;
+  python) lock "$UV_PYTHON_INSTALL_DIR/.lock" ;;
+  venv) env=$(last "$@"); mkdir -p "$env/bin"; ln -sf "$(command -v python3)" "$env/bin/python"; lock "$env/.lock" ;;
   pip)
     req=
     while [ $# -gt 0 ]; do if [ "$1" = -r ]; then req=$2; fi; shift; done
+    lock "$UV_CACHE_DIR/wheels-v7/pypi/flask/3.1.3-py3-none-any.lock"
     if grep -q fail-me "$req"; then echo 'no wheel for fail-me' >&2; exit 1; fi ;;
 esac
 '@
@@ -76,6 +80,19 @@ Describe 'Install-PythonEnvironment' -Tag RemoteShell {
         $lines[0] | Should -Be "$app/venvs/$venv"
         $lines[1] | Should -Be 'marked'
         $lines[2] | Should -BeLike 'main.cpython-*.pyc'
+    }
+
+    It 'leaves nothing uv made writable by group or others, <Case>' -ForEach @(
+        @{ Case = 'built'; Runs = 1 }
+        @{ Case = 'reused'; Runs = 2 }
+    ) {
+        Initialize-App
+        foreach ($run in 1..$Runs) {
+            $r = Invoke-Environment
+            $r.ExitCode | Should -Be 0 -Because $r.Output
+        }
+        $lines = (Invoke-LinuxHost "find '$app/python' '$app/cache' '$app/venvs' -name '*.lock' -printf '%m\n' | sort -u; find '$app/python' '$app/cache' '$app/venvs' ! -type l -perm /022").Lines | Where-Object { $_ }
+        $lines | Should -Be '644' -Because 'each lock file uv left open is closed, and nothing else is open'
     }
 
     It 'reuses the environment while the version and requirements stay the same' {

@@ -200,7 +200,7 @@ Folder swaps:
 
 Python environments:
 
-- `Install-PythonEnvironment`: returns the shell for `Switch-RemoteDirectory -BeforeSwap` that installs the exact Python the new folder's `.python-version` names (`uv python install` into `<app dir>/python`), builds the environment its hashed requirements pin in `<app dir>/venvs/<key>` from wheels alone (`--no-build`; keyed by the Python and the requirements, reused while neither changes, a completion marker written, then given to `-Owner`), links it as the folder's `.venv`, compiles the folder's bytecode as `-Owner` (`runuser`), so root never runs a Python the service's user holds, and removes environments no folder links to (the new one, the live one and `<live>.old` keep theirs).
+- `Install-PythonEnvironment`: returns the shell for `Switch-RemoteDirectory -BeforeSwap` that installs the exact Python the new folder's `.python-version` names (`uv python install` into `<app dir>/python`), builds the environment its hashed requirements pin in `<app dir>/venvs/<key>` from wheels alone (`--no-build`; keyed by the Python and the requirements, reused while neither changes, a completion marker written, then given to `-Owner`), closes whatever uv left writable by group or others under `<app dir>/python`, `cache` and `venvs` (uv makes its lock files writable by every account), links it as the folder's `.venv`, compiles the folder's bytecode as `-Owner` (`runuser`), so root never runs a Python the service's user holds, and removes environments no folder links to (the new one, the live one and `<live>.old` keep theirs).
 
 PHP pools, cron files and worker units:
 
