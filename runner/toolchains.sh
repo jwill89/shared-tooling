@@ -21,8 +21,8 @@
 #   dotnet        /usr/share/dotnet, the folder setup-dotnet installs into and reuses an
 #                 SDK from
 #   module:<name> PowerShell's modules for all users, from the checked package
-#   go:<name>     CI_GO_TOOLS/<package>@v<version>/<name>, which ci/Invoke-GoTool.ps1
-#                 and OSV-Scanner's script run in place of building the tool
+#   go:<name>     CI_GO_TOOLS/<package>@v<version>/<name>, which ci/go-tool.sh and
+#                 OSV-Scanner's script run in place of building the tool
 #
 # The job's user owns what it may add to beside them (the tool cache and .NET's folder),
 # as on a hosted runner. Run as the job's user, with no network,
@@ -71,10 +71,20 @@ newest_go() {
   echo "$found/bin/go"
 }
 
-# Where a Go tool's build goes: its package and version, then the binary, named as go
-# install names it.
+# The name go install gives a package's build: its last element, or the one before it
+# when that is a major version (example.com/tool/v8 builds tool).
+gobin() {
+  local name=${1##*/} rest
+  if [[ $name =~ ^v([2-9][0-9]*|1[0-9]+)$ && $1 == */*/* ]]; then
+    rest=${1%/*}
+    name=${rest##*/}
+  fi
+  echo "$name"
+}
+
+# Where a Go tool's build goes: its package and version, then the binary.
 gotool() {
-  echo "$gotools/$1@v$2/${1##*/}"
+  echo "$gotools/$1@v$2/$(gobin "$1")"
 }
 
 # Fetches a URL to a file and checks its SHA-256.
@@ -220,7 +230,7 @@ install() {
       go:*)
         [[ $sum =~ ^h1:[A-Za-z0-9+/]{43}=$ ]] || fail "$tool $version's checksum '$sum' isn't a module's h1: checksum"
         [[ $url =~ ^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~+-]+)+$ ]] || fail "$tool $version's package '$url' isn't a Go package"
-        [ "$tool" = "go:${url##*/}" ] || fail "$tool is built from $url, whose build go install names ${url##*/}"
+        [ "$tool" = "go:$(gobin "$url")" ] || fail "$tool is built from $url, whose build go install names $(gobin "$url")"
         ;;
       *)
         [[ $sum =~ ^[0-9a-f]{64}$ ]] || fail "$tool $version's SHA-256 '$sum' isn't one"

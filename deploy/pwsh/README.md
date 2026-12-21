@@ -228,6 +228,10 @@ Copies of live data:
 - `Copy-LiveFolder`: the same for a folder: a fresh `.tar.gz` made on the host (as `-Owner`, through `runuser`) into the SSH user's `~/.shared-deploy` and checked with `gzip -t`, a checked download kept as `<folder>-<time>.tar.gz` in a local folder, the newest three kept, the host's copy removed. The archive is kept, not unpacked.
 - `Sync-LiveFolder`: for a folder too large to archive on the host, a copy of it in a local folder, brought up to date: only the files that are new or changed (by size and modification time) are fetched, in batches streamed as tar straight from the host, with nothing written there but each batch's list of names, and each file checked against the host's SHA-256 before it takes its place. A local file the host no longer has stays unless `-Delete` is passed; `-Exclude` reads as `Install-BackupTimer`'s does. On Windows a name Windows can't hold is skipped and listed, and on Windows and macOS so is one that differs from another only in case.
 
+Owners and modes:
+
+- `Test-RemotePermission`: checks that each `-RootOwned` path, everything under it and every folder above it belongs to root with no write for anyone else (a folder above may be open to all only with the sticky bit), and that nothing under a `-Private` path grants others anything; a `-Private` folder inside a `-RootOwned` one is the account's. It lists each problem with the path's owner and mode, ten at most for each path given, and throws, changing nothing. Run it at the end of every deploy, after the smoke check.
+
 Service memory:
 
 - `Get-ServiceMemory`: reads each service's memory on the host, now and at its peak since it last started (systemd's `MemoryPeak`), with its `MemoryMax=` and twice the peak rounded up to a multiple of 16M, to set the cap from. It changes nothing.
@@ -679,6 +683,12 @@ $entry = [regex]::Match((Get-Content -Raw (Join-Path $tree 'web\dist\index.html'
 Invoke-SmokeCheck -SiteUrl $settings.SiteUrl -Version $release.Tag -EntryScript $entry -Attempts 5 -Rollback {
     Restore-ServiceBinary -ServiceName $settings.ServiceName -Binary "$($settings.RemoteOptDir)/example"
 }
+```
+
+The check of owners and modes that ends a deploy, after the smoke check: a service's program, its plugin package and the folders above them are root's alone, and its data folder, logs and env file are closed to other accounts. A PHP site lists its code and `vendor/` as root's, and its `.env`, data, caches and logs as private:
+
+```powershell
+Test-RemotePermission -RootOwned '/opt/example' -Private '/opt/example/data', '/var/log/example', '/etc/example/env'
 ```
 
 A service's memory, read for its `MemoryMax=` after a stretch of normal use, before the next deploy restarts it, from a short script of its own or a switch of the deploy script. The peak, the cap and the date go in `docs/ops.md`:

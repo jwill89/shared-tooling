@@ -25,6 +25,11 @@ BeforeAll {
         linux   = 'runs-on: ${{ github.event.pull_request.head.repo.fork && ''ubuntu-24.04'' || vars.CI_RUNNER || ''ubuntu-24.04'' }}'
         windows = 'runs-on: ${{ !github.event.pull_request.head.repo.fork && vars.CI_RUNNER && format(''{0}-windows'', vars.CI_RUNNER) || ''windows-2025'' }}'
     }
+    # Each line as it was before scheduled runs went to GitHub's runners.
+    $unscheduled = @{}
+    foreach ($kind in 'linux', 'windows', 'docker') {
+        $unscheduled[$kind] = $line[$kind].Replace("github.event_name == 'schedule' || ", '')
+    }
 
     # A workflow of one job, its runs-on line or lines as given, at the job's indent.
     function Get-Workflow {
@@ -61,9 +66,12 @@ AfterAll {
 
 Describe 'Sync-RunsOn.ps1' {
     It 'finds the three lines in the READMEs' {
-        $line.linux | Should -BeLike "runs-on: *dependabot/*vars.CI_RUNNER*"
-        $line.windows | Should -BeLike "runs-on: *dependabot/*-windows*"
-        $line.docker | Should -BeLike 'runs-on: ${{ !(*dependabot/*-docker*'
+        $line.linux | Should -BeLike "runs-on: *schedule*dependabot/*vars.CI_RUNNER*"
+        $line.windows | Should -BeLike "runs-on: *schedule*dependabot/*-windows*"
+        $line.docker | Should -BeLike 'runs-on: ${{ !(*schedule*dependabot/*-docker*'
+        foreach ($kind in $unscheduled.Keys) {
+            $unscheduled[$kind] | Should -Not -BeLike '*schedule*'
+        }
     }
 
     It 'passes the <kind> line the README gives, and leaves it alone' -ForEach @(@{ kind = 'linux' }, @{ kind = 'windows' }, @{ kind = 'docker' }) {
@@ -71,7 +79,7 @@ Describe 'Sync-RunsOn.ps1' {
         $project = Initialize-Project @{ '.github/workflows/ci.yml' = $text }
         foreach ($check in $true, $false) {
             $run = Invoke-Sync $project -Check:$check
-            $run.Lines | Should -Be "Jobs that may run on a self-hosted runner: 1, each keeping other repos' code and Dependabot's branches off it."
+            $run.Lines | Should -Be "Jobs that may run on a self-hosted runner: 1, each sending scheduled runs, other repos' code and Dependabot's branches to GitHub's runners."
             $run.Code | Should -Be 0
         }
         Get-Text $project | Should -BeExactly $text
@@ -95,12 +103,12 @@ Describe 'Sync-RunsOn.ps1' {
         $run = Invoke-Sync $project -Check
         $run.Code | Should -Be 1
         $run.Lines | Should -HaveCount 2
-        $run.Lines[0] | Should -Be ".github/workflows/ci.yml:3:5: this job can run another repo's pull request, or a Dependabot branch, on a self-hosted runner."
+        $run.Lines[0] | Should -Be ".github/workflows/ci.yml:3:5: this job can run a scheduled run, another repo's pull request or a Dependabot branch on a self-hosted runner."
         Get-Text $project | Should -BeExactly $text
 
         $run = Invoke-Sync $project
         $run.Code | Should -Be 0 -Because $run.Output
-        $run.Lines | Should -Be ".github/workflows/ci.yml: line 3 now sends other repos' pull requests and Dependabot's branches to GitHub's runners."
+        $run.Lines | Should -Be ".github/workflows/ci.yml: line 3 now sends scheduled runs, other repos' pull requests and Dependabot's branches to GitHub's runners."
         Get-Text $project | Should -BeExactly (Get-Workflow $line[$kind])
         (Invoke-Sync $project -Check).Code | Should -Be 0
     }
@@ -123,8 +131,23 @@ Describe 'Sync-RunsOn.ps1' {
         $run.Lines | Should -HaveCount 2
         $run.Lines[0] | Should -BeLike '*: line 4 now *'
         $run.Lines[1] | Should -BeLike '*: line 10 now *'
-        $both = '# Another repo''s pull request, and Dependabot''s branches, run on GitHub''s runners, never', '# on a self-hosted one.'
-        Get-Text $project | Should -BeExactly ((Get-Workflow ($both + $line.linux)) + (Get-Workflow $own, $line.linux))
+        $now = '# A scheduled run, another repo''s pull request, and Dependabot''s branches run on', '# GitHub''s runners, never on a self-hosted one.'
+        Get-Text $project | Should -BeExactly ((Get-Workflow ($now + $line.linux)) + (Get-Workflow $own, $line.linux))
+    }
+
+    It 'rewrites the <kind> line that leaves scheduled runs on a self-hosted runner, and the comment it had, keeping the line count' -ForEach @(@{ kind = 'linux' }, @{ kind = 'windows' }, @{ kind = 'docker' }) {
+        $before = '# Another repo''s pull request, and Dependabot''s branches, run on GitHub''s runners, never', '# on a self-hosted one.'
+        $now = '# A scheduled run, another repo''s pull request, and Dependabot''s branches run on', '# GitHub''s runners, never on a self-hosted one.'
+        $own = '# Built where the tests run.'
+        $project = Initialize-Project @{ '.github/workflows/ci.yml' = (Get-Workflow ($before + $unscheduled[$kind])) + (Get-Workflow $own, $unscheduled[$kind]) }
+        $run = Invoke-Sync $project -Check
+        $run.Code | Should -Be 1
+        $run.Lines[0] | Should -BeLike '*ci.yml:5:5: this job can run a scheduled run*'
+        $run = Invoke-Sync $project
+        $run.Code | Should -Be 0 -Because $run.Output
+        $run.Lines[0] | Should -BeLike '*: line 5 now *'
+        $run.Lines[1] | Should -BeLike '*: line 11 now *'
+        Get-Text $project | Should -BeExactly ((Get-Workflow ($now + $line[$kind])) + (Get-Workflow $own, $line[$kind]))
     }
 
     It 'keeps a file''s CRLF line endings' {

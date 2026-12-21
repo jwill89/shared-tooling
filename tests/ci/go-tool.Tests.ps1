@@ -101,6 +101,15 @@ Describe 'go-tool.sh' -Skip:$missing {
         )
     }
 
+    It 'finds the build of a package that ends in a major version under the element before it, as go install names it' {
+        $scanner = 'example.com/owner/scanner/v8'
+        $path = "$goTools/$scanner@v8.1.0/scanner"
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path)
+        Copy-Item -LiteralPath $baked -Destination $path
+        $run = Invoke-GoTool -ArgumentList "$scanner@v8.1.0", 'git'
+        $run.Lines | Should -Be @('the baked build, with:', '[git]')
+    }
+
     It 'builds it with go run when the image holds another version' {
         $run = Invoke-GoTool -ArgumentList "$tool@v1.2.4", '-x'
         $run.Lines | Should -Be @('go run, with:', "[$tool@v1.2.4]", '[-x]')

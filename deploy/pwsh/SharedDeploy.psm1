@@ -8368,6 +8368,154 @@ done
 
 #endregion
 
+#region Owners and modes
+
+function Test-RemotePermission {
+    <#
+    .SYNOPSIS
+    Checks owners and modes on the host: what the app runs belongs to root alone, and what holds its secrets is closed to every other account. Changes nothing.
+
+    .DESCRIPTION
+    For the end of a deploy, so a change of owner or mode that would let one account on the
+    host reach another's data, or replace what a service runs, shows the next time the
+    project deploys. One remote call on the held connection, as the SSH user, who must be
+    root to read every folder.
+
+    Each -RootOwned path, and everything under it, must belong to root, with no write for
+    its group or others; so must every folder above it, up to /, since whoever can write a
+    folder can replace what is in it. A folder above it may be open to everyone's writes
+    only with the sticky bit (/tmp's 1777), which lets no one rename another's entry. A
+    symbolic link given is followed; one inside is passed over.
+
+    Nothing under a -Private path, it included, may grant others anything (no o bits): its
+    files' contents and names are for its owner and group alone. A -Private path inside a
+    -RootOwned one is passed over by the root check, as the folder the account writes in a
+    tree root owns.
+
+    A path that isn't on the host is a problem too, so a misnamed one can't pass. Each
+    problem is a line naming the path, its owner and group and its mode, at most ten for
+    each path given. With any, it throws, and nothing on the host was changed.
+
+    .PARAMETER RootOwned
+    Absolute paths that root alone may change: a service's binary, /opt/<app>, a plugin
+    package it hands out, a PHP site's code and vendor/.
+
+    .PARAMETER Private
+    Absolute paths that hold secrets or private data: a database and its folder, an env
+    file, logs, a framework's cached settings.
+
+    .PARAMETER AsScript
+    Return the remote script instead of running it.
+
+    .PARAMETER Connection
+    The connection to use; by default the one Open-DeployConnection stored.
+
+    .PARAMETER NoRetry
+    Never retry, even after a dropped connection.
+
+    .EXAMPLE
+    Test-RemotePermission -RootOwned '/opt/example' -Private '/opt/example/data', '/etc/example/env'
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [ValidateScript({ foreach ($path in $_) { Assert-RemoteFilePath -Value $path -What 'RootOwned' }; $true })]
+        [string[]]$RootOwned = @(),
+
+        [ValidateScript({ foreach ($path in $_) { Assert-RemoteFilePath -Value $path -What 'Private' }; $true })]
+        [string[]]$Private = @(),
+
+        [switch]$AsScript,
+
+        [object]$Connection,
+
+        [switch]$NoRetry
+    )
+    if (-not ($RootOwned.Count + $Private.Count)) {
+        throw 'Give Test-RemotePermission a -RootOwned or a -Private path to check.'
+    }
+    $variable = [ordered]@{
+        root_owned = $RootOwned -join "`n"
+        private    = $Private -join "`n"
+    }
+    $body = @'
+problems=0
+problem() {
+  echo "  $1" >&2
+  problems=$((problems + 1))
+}
+# Whether a path is a -Private one or inside one.
+is_private() {
+  local q
+  while IFS= read -r q; do
+    [ -n "$q" ] || continue
+    case "$1/" in "$q"/*) return 0 ;; esac
+  done <<<"$private"
+  return 1
+}
+# Each line find printed (path, a tab, owner:group and mode) as a problem, at most ten.
+report() {
+  local f info shown=0 more=0
+  while IFS=$'\t' read -r f info; do
+    if [ "$1" = root ] && is_private "$f"; then continue; fi
+    if [ "$shown" -lt 10 ]; then
+      if [ "$1" = root ]; then
+        problem "$f is ${info% *}, mode ${info##* }: it must be root's, and no one else may write it."
+      else
+        problem "$f is ${info% *}, mode ${info##* }: every account on the host can reach it; it must be closed to others (chmod o-rwx)."
+      fi
+      shown=$((shown + 1))
+    else
+      more=$((more + 1))
+    fi
+  done
+  if [ "$more" -gt 0 ]; then problem "...and $more more under $2."; fi
+}
+checked=0
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  checked=$((checked + 1))
+  if [ ! -e "$p" ]; then
+    problem "$p isn't on the host."
+    continue
+  fi
+  report root "$p" < <(find -H "$p" ! -type l \( ! -user root -o -perm /022 \) -printf '%p\t%u:%g %m\n')
+  d=$(dirname -- "$(readlink -f -- "$p")")
+  while :; do
+    set -- $(stat -c '%U:%G %a' -- "$d")
+    if [ "${1%%:*}" != root ] || { [ $((8#$2 & 8#022)) -ne 0 ] && [ $((8#$2 & 8#1000)) -eq 0 ]; }; then
+      problem "$d, a folder above $p, is $1, mode $2: it must be root's, and no one else may write it, or $p can be replaced."
+    fi
+    [ "$d" = / ] && break
+    d=$(dirname -- "$d")
+  done
+done <<<"$root_owned"
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  checked=$((checked + 1))
+  if [ ! -e "$p" ]; then
+    problem "$p isn't on the host."
+    continue
+  fi
+  report private "$p" < <(find -H "$p" ! -type l -perm /007 -printf '%p\t%u:%g %m\n')
+done <<<"$private"
+where="the $checked paths"
+if [ "$checked" -eq 1 ]; then where='the 1 path'; fi
+if [ "$problems" -gt 0 ]; then
+  what="$problems problems"
+  if [ "$problems" -eq 1 ]; then what='1 problem'; fi
+  echo "Owners and modes: $what in $where checked; nothing was changed." >&2
+  exit 3
+fi
+echo "Owners and modes are as they should be in $where checked."
+'@
+    $remote = Join-ShellScript -Variable $variable -Body @($body)
+    if ($AsScript) { return $remote }
+    Invoke-RemoteFlow -Connection $Connection -Script $remote -NoRetry:$NoRetry -FailureMessage "Owners or modes on the host aren't as they should be, as listed above; nothing was changed"
+}
+
+#endregion
+
 #region Smoke check
 
 function Add-DeployToken {
@@ -8665,5 +8813,6 @@ Export-ModuleMember -Alias 'Fail' -Function @(
     'Copy-LiveFolder'
     'Sync-LiveFolder'
     'Get-ServiceMemory'
+    'Test-RemotePermission'
     'Invoke-SmokeCheck'
 )

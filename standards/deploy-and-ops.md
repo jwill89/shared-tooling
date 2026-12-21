@@ -64,6 +64,7 @@ The shared deploy module (SharedDeploy, in `deploy/pwsh`) does most of a deploy.
 - A failed start or smoke check puts the pre-deploy database snapshot back only where the project opts in with `-RestoreDatabaseOnRollback`. [module]
 - A project that takes uploads during a deploy doesn't opt in: its database stays as the migrations left it, and the module prints the snapshot's restore command. [module]
 - Each project lists what can only be checked on production in its `docs/ops.md`, and checks it right after each deploy in a fresh browser tab with the console open. [review]
+- Every deploy ends by checking owners and modes on the host (`Test-RemotePermission`): what the app runs, hands out or loads as code belongs to root alone, folders above it too (`-RootOwned`), and its databases, env file, logs and cached settings are closed to other accounts (`-Private`). It fails the deploy, changing nothing, so a change that opens them shows at once. [module]
 
 ## Host setup and server config
 

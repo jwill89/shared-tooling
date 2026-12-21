@@ -1,15 +1,23 @@
 #Requires -Version 7.4
-# repo/Sync-RepoFiles.ps1, run in this process on scratch repos whose path holds a space and a
-# letter outside ASCII, each holding the .editorconfig, .gitattributes, CLAUDE.md and AGENTS.md
-# a case needs, and once with -Check on this repo itself, as its docs check runs it. Each case
-# checks the exit code, the warnings, and what is on disk after.
+# repo/Sync-RepoFiles.ps1, run in this process on scratch git repos whose path holds a space
+# and a letter outside ASCII, each holding the .editorconfig, .gitattributes, CLAUDE.md and
+# AGENTS.md a case needs, and once with -Check on this repo itself, as its docs check runs it.
+# Each case checks the exit code, the warnings, and what is on disk after, the pre-commit hook
+# in the clone's hooks folder among it; the hook itself runs in bash where there is one.
+
+BeforeDiscovery {
+    Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Force
+    $noBash = -not (Find-Bash)
+}
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Force
     $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPath
     $sync = Join-Path $source 'repo/Sync-RepoFiles.ps1'
     $scratch = Get-ScratchFolder -Name 'repo-files-test'
-    $null = New-Item -ItemType Directory -Path $scratch
+    $git = Enter-ScratchGit -Folder $scratch
+    $saved = Save-Environment -Name 'GITHUB_ACTIONS'
+    Write-EnvironmentVariable -Name 'GITHUB_ACTIONS' -Value $null
     $marker = '# ---- project: lines below this one are this repo''s own ----'
     $shared = @{}
     foreach ($name in 'editorconfig', 'gitattributes') {
@@ -29,6 +37,7 @@ BeforeAll {
         param([System.Collections.IDictionary] $File = @{}, [switch] $NoAgents)
         $repo = Join-Path $scratch ([guid]::NewGuid().ToString('N').Substring(0, 8))
         $null = New-Item -ItemType Directory -Path $repo
+        Invoke-Checked { git init -q $repo }
         $all = [ordered]@{}
         if (-not $NoAgents) {
             $all['AGENTS.md'] = "# AGENTS.md`n"
@@ -62,9 +71,17 @@ BeforeAll {
         param([string] $Path)
         [IO.File]::ReadAllText($Path)
     }
+
+    # Where the repo's pre-commit hook goes.
+    function Get-HookPath {
+        param([string] $Repo)
+        Join-Path $Repo '.git/hooks/pre-commit'
+    }
 }
 
 AfterAll {
+    Restore-Environment -Saved $saved
+    Exit-ScratchGit -Saved $git
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 
@@ -74,7 +91,7 @@ Describe 'Sync-RepoFiles.ps1' {
         $run = Invoke-Sync -Parameters @{ Path = $repo }
         $run.Thrown | Should -BeNullOrEmpty -Because $run.Output
         $run.Code | Should -Be 0 -Because $run.Output
-        $run.Lines | Should -Be @('Wrote .editorconfig', 'Wrote .gitattributes', 'Wrote CLAUDE.md')
+        $run.Lines | Should -Be @('Wrote .editorconfig', 'Wrote .gitattributes', 'Wrote CLAUDE.md', 'Wrote the pre-commit hook')
         Read-Text (Join-Path $repo '.editorconfig') | Should -BeExactly ($shared.editorconfig.TrimEnd("`n") + "`n`n$marker`n")
         Read-Text (Join-Path $repo '.gitattributes') | Should -BeExactly ($shared.gitattributes.TrimEnd("`n") + "`n`n$marker`n")
         Read-Text (Join-Path $repo 'CLAUDE.md') | Should -BeExactly (Get-ClaudeForm -Repo $repo)
@@ -97,7 +114,50 @@ Describe 'Sync-RepoFiles.ps1' {
         $null = Invoke-Sync -Parameters @{ Path = $repo }
         $run = Invoke-Sync -Parameters @{ Path = $repo }
         $run.Code | Should -Be 0
-        $run.Lines | Should -Be @('.editorconfig is current', '.gitattributes is current', 'CLAUDE.md is current')
+        $run.Lines | Should -Be @('.editorconfig is current', '.gitattributes is current', 'CLAUDE.md is current', 'The pre-commit hook is current')
+    }
+
+    It 'writes a pre-commit hook that runs the staged secret scan through task, with LF endings' {
+        $repo = Initialize-Repo
+        $null = Invoke-Sync -Parameters @{ Path = $repo }
+        $hook = Read-Text (Get-HookPath -Repo $repo)
+        $hook | Should -BeLikeExactly "#!/bin/sh`n*"
+        $hook | Should -BeLikeExactly "*`nexec task --silent shared:secrets:staged`n"
+        $hook | Should -Not -BeLikeExactly "*`r*"
+        if (-not $IsWindows) {
+            [IO.File]::GetUnixFileMode((Get-HookPath -Repo $repo)) | Should -BeExactly ([IO.UnixFileMode]'UserRead, UserWrite, UserExecute, GroupRead, GroupExecute, OtherRead, OtherExecute')
+        }
+    }
+
+    It 'rewrites a pre-commit hook it wrote that has since changed' {
+        $repo = Initialize-Repo
+        $null = Invoke-Sync -Parameters @{ Path = $repo }
+        [IO.File]::WriteAllText((Get-HookPath -Repo $repo), "#!/bin/sh`n# Written by shared-tooling's task shared:repo:sync, which rewrites it: an older one.`nexit 0`n")
+        $run = Invoke-Sync -Parameters @{ Path = $repo }
+        $run.Code | Should -Be 0 -Because $run.Output
+        $run.Lines | Should -Contain 'Wrote the pre-commit hook'
+        Read-Text (Get-HookPath -Repo $repo) | Should -BeLikeExactly '*shared:secrets:staged*'
+    }
+
+    It 'leaves a pre-commit hook of the repo''s own alone and fails, saying what it should run' {
+        $repo = Initialize-Repo
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Get-HookPath -Repo $repo))
+        [IO.File]::WriteAllText((Get-HookPath -Repo $repo), "#!/bin/sh`necho ours`n")
+        $run = Invoke-Sync -Parameters @{ Path = $repo }
+        $run.Code | Should -Be 1
+        $run.Output | Should -BeLikeExactly "*pre-commit is a hook of the repo's own, so the shared one, which runs gitleaks over each commit, isn't installed. Have that hook run ?task --silent shared:secrets:staged? too.*"
+        Read-Text (Get-HookPath -Repo $repo) | Should -BeExactly "#!/bin/sh`necho ours`n"
+    }
+
+    It 'lets the commit through with a warning where task is not installed' -Skip:$noBash {
+        $repo = Initialize-Repo
+        $null = Invoke-Sync -Parameters @{ Path = $repo }
+        $bash = Find-Bash
+        # PATH holds only the folder of bash itself, which has no task.
+        $output = & { $env:PATH = Split-Path -Parent $bash; & $bash (Get-HookPath -Repo $repo) 2>&1 }
+        $code = $LASTEXITCODE
+        $code | Should -Be 0
+        "$output" | Should -BeLikeExactly "*pre-commit: task isn't on PATH, so this commit wasn't checked for secrets; CI checks it after the push.*"
     }
 
     It 'leaves a file with no marker alone and fails, saying where the marker goes' {
@@ -148,6 +208,24 @@ Describe 'Sync-RepoFiles.ps1' {
             Test-Path -LiteralPath (Join-Path $repo 'CLAUDE.md') | Should -BeFalse
         }
 
+        It 'fails when the clone has no pre-commit hook, writing none, and leaves the hook alone in CI' {
+            $repo = Initialize-Repo
+            $null = Invoke-Sync -Parameters @{ Path = $repo }
+            Remove-Item -LiteralPath (Get-HookPath -Repo $repo)
+            $run = Invoke-Sync -Parameters @{ Path = $repo; Check = $true }
+            $run.Code | Should -Be 1
+            $run.Output | Should -BeLikeExactly "*This clone's pre-commit hook, which runs gitleaks over each commit, is missing; run task shared:repo:sync, which writes it.*"
+            Test-Path -LiteralPath (Get-HookPath -Repo $repo) | Should -BeFalse
+            $env:GITHUB_ACTIONS = 'true'
+            try {
+                $run = Invoke-Sync -Parameters @{ Path = $repo; Check = $true }
+            } finally {
+                $env:GITHUB_ACTIONS = $null
+            }
+            $run.Code | Should -Be 0 -Because $run.Output
+            $run.Output | Should -Not -BeLikeExactly '*pre-commit*'
+        }
+
         It 'passes a repo that is current' {
             $repo = Initialize-Repo
             $null = Invoke-Sync -Parameters @{ Path = $repo }
@@ -157,7 +235,13 @@ Describe 'Sync-RepoFiles.ps1' {
         }
 
         It 'passes this repo, whose CLAUDE.md imports standards/README.md from its own root' {
-            $run = Invoke-Sync -Parameters @{ Path = $source; Check = $true }
+            # As CI checks it: whether this clone has the hook is this machine's own matter.
+            $env:GITHUB_ACTIONS = 'true'
+            try {
+                $run = Invoke-Sync -Parameters @{ Path = $source; Check = $true }
+            } finally {
+                $env:GITHUB_ACTIONS = $null
+            }
             $run.Code | Should -Be 0 -Because $run.Output
             $run.Lines | Should -Contain 'CLAUDE.md is current'
         }

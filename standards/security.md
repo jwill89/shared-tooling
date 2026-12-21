@@ -23,6 +23,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - Every page's CSP sets `frame-ancestors 'none'`. [test]
 - HSTS is set in each site's own vhost, in its port-443 block (`Header always set Strict-Transport-Security "max-age=31536000"`), not server-wide, so a site carries it wherever it moves ([deploy-and-ops.md](deploy-and-ops.md#apache-and-cloudflare)). [review]
 - A shared or unlisted page sends `X-Robots-Tag: noindex`. [review]
+- No answer names the server's software and its version (`X-Powered-By`, a `Server` header with a version), and none shows an error's detail: a stack trace, a source file on the server, a database's error, or an address on a private network. The end-to-end suite's security check holds every answer it sees to this and to the headers above ([testing.md](testing.md#end-to-end-playwright)). [test]
 
 ## Sign-in and sessions
 
@@ -133,6 +134,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 ## Secrets
 
 - No secret is ever committed. `.env`, the deploy config and any real config file that holds one are git-ignored beside a tracked `.example` that documents each setting with an empty placeholder. [review]
+- gitleaks reads every commit in the repo's history in CI, and each commit before it is made, through the pre-commit hook `task shared:repo:sync` installs. A finding that is no secret, such as a made-up token a test uses, goes in `.gitleaksignore` by its fingerprint, under a comment saying why. [CI]
 - An SSH key lives outside the repo, named by its path. Personal values, such as an alert email, come from `.env` at deploy time. [review]
 - shared-tooling is public: no host, key, token or personal value goes in it. Each comes from the project's git-ignored deploy config or its environment. [review]
 - A Go service's production secrets live only on the droplet, in a root-owned 0600 `EnvironmentFile`. [review]
@@ -157,4 +159,5 @@ The audit jobs each stack runs, and how packages are added and updated, are in [
 - A security fix comes from the package itself. A framework's security release is applied even before the advisory database lists it. [review]
 - A finding in code the app never runs waits for its package's own fix, never a forced version. [review]
 - A security problem is reported privately to the maintainer, never in a public issue. [review]
-- A workflow names an action from outside GitHub's own `actions/` by the full commit of an exact release, with the release in a comment after it (`uses: owner/action@<commit> # v1.2.3`): its owner can move a tag to other code, and a commit can't change. Dependabot updates the two together. [review]
+- A workflow names an action from outside GitHub's own `actions/` by the full commit of an exact release, with the release in a comment after it (`uses: owner/action@<commit> # v1.2.3`): its owner can move a tag to other code, and a commit can't change. Dependabot updates the two together. [lint: zizmor]
+- zizmor audits every workflow and action with `lint/actions/zizmor.yml`: among the rest, a checkout leaves no token on disk for later steps (`persist-credentials: false`), a job's token has only the permissions it uses, and no value from a pull request or an issue is run as shell. [lint: zizmor]

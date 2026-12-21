@@ -34,7 +34,7 @@ jobs:
         scaler: runner/scaler/** lint/go/** test/go/**
         python: test/python/** lint/python/**
         workflows: .github/**
-        web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs
+        web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs scripts/test-e2e-security.mjs
         # The coverage floor counts every PowerShell file, so a change to any of them runs it;
         # the runner's suite reads runner/toolchains.txt.
         tests: '**/*.ps1' '**/*.psm1' '**/*.psd1' tests/** test/pwsh/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs runner/toolchains.txt
@@ -77,9 +77,9 @@ jobs:
   python:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).python
-    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
-    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
-    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
       RUFF_VERSION: 0.17.5
@@ -126,9 +126,9 @@ jobs:
   workflows:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).workflows
-    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
-    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
-    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
       ACTIONLINT_VERSION: v1.7.12
@@ -172,9 +172,9 @@ jobs:
   web:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).web
-    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
-    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
-    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
     steps:
@@ -205,6 +205,11 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Presets load' -Command 'node scripts/test-presets.mjs'
+      # The end-to-end security check, on made-up answers.
+      - name: End-to-end security check
+        shell: pwsh
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'End-to-end security check' -Command 'node scripts/test-e2e-security.mjs'
       - name: CI report
         id: ci-report
         if: failure()
@@ -225,9 +230,9 @@ jobs:
   tests:
     needs: changes
     if: fromJSON(needs.changes.outputs.areas).tests
-    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
-    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
-    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
       # As repo/Taskfile.yml's PESTER_VERSION and the Taskfile's PESTER_FLOOR.

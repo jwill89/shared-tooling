@@ -114,6 +114,10 @@ const loads = [
       !('maxWorkers' in vitestWith(m, 'two')),
   ],
   ['test/e2e/playwright.js', (m) => m.playwrightDefaults.testDir === 'e2e'],
+  [
+    'test/e2e/security.js',
+    (m) => typeof m.watchSecurity === 'function' && m.RULES.includes('csp'),
+  ],
 ]
 
 // What each ESLint config reports on its fixtures, as `file rule`. The fixtures' .d.ts

@@ -68,7 +68,7 @@ Every rule ends with how it is checked:
 
 | Mark | Meaning |
 | --- | --- |
-| [lint: tool rule] | A shared linter config fails the build: ESLint, Stylelint, golangci-lint, PHPStan, PHP CS Fixer, ruff, mypy, the .NET analyzers, PSScriptAnalyzer or markdownlint |
+| [lint: tool rule] | A shared linter config fails the build: ESLint, Stylelint, golangci-lint, PHPStan, PHP CS Fixer, ruff, mypy, the .NET analyzers, PSScriptAnalyzer, markdownlint or zizmor |
 | [axe] | Each site's end-to-end suite runs axe (`test/a11y`), which enforces WCAG 2.2 AA, the floor under the AAA target |
 | [test] | A project's own tests hold it |
 | [CI] | A shared workflow checks it on every push |

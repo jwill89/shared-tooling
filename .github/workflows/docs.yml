@@ -9,6 +9,8 @@ name: Docs and repo files
 #   - its own jobs' runs-on lines, none sending another repo's pull request or a Dependabot
 #     branch to a self-hosted runner;
 #   - its own artifact uploads, each saying how many days GitHub keeps it;
+#   - its own workflows and actions, with zizmor and lint/actions/zizmor.yml;
+#   - every commit in its history, with gitleaks, for a key, token or password;
 #   - its changelogs: every version heading, and Unreleased, has its compare link.
 # Go-only repos need no Node locally for the Markdown: the VS Code extension lints in
 # the editor, and this runs it here.
@@ -35,22 +37,36 @@ on:
         description: The changelogs whose compare links are checked, separated by spaces; a repo with two parts versioned apart lists both.
         type: string
         default: CHANGELOG.md
+      zizmor-version:
+        description: The zizmor release.
+        type: string
+        default: 1.33.1
+      uv-version:
+        description: The uv release, which runs zizmor.
+        type: string
+        default: 0.13.5
+      gitleaks-version:
+        description: The gitleaks release.
+        type: string
+        default: 8.30.1
 
 permissions:
   contents: read
 
 jobs:
   docs:
-    # Another repo's pull request, and Dependabot's branches, run on GitHub's runners, never
-    # on a self-hosted one; the rest on the runners CI_RUNNER names, when it is set.
-    runs-on: ${{ (github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
       CI_TOOLS: ${{ github.workspace }}/${{ inputs.shared-path }}/ci
     steps:
+      # Every commit, for gitleaks to read.
       - uses: actions/checkout@v7
         with:
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -102,6 +118,41 @@ jobs:
           SHARED: ${{ inputs.shared-path }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Artifact uploads set retention-days' -Command 'pwsh -NoProfile -File "$SHARED/repo/Test-ArtifactRetention.ps1" -Path .'
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+          # zizmor is one wheel, fetched at its pinned version each run.
+          enable-cache: false
+
+      # With the job's token, zizmor also asks GitHub whether each pinned commit is its
+      # action's, and whether an action has an advisory.
+      - name: Workflows and actions (zizmor)
+        shell: pwsh
+        env:
+          SHARED: ${{ inputs.shared-path }}
+          VERSION: ${{ inputs.zizmor-version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Workflows and actions (zizmor)' -Command 'pwsh -NoProfile -File "$SHARED/repo/Invoke-WorkflowAudit.ps1" -Path . -Version "$VERSION"'
+
+      # gitleaks is built with go run, from the Go that shared-tooling's own module names,
+      # into Go's caches, which come back from GitHub's cache until the version moves. A
+      # self-hosted runner's image holds a build of the pinned release (ci/go-tool.sh).
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.shared-path }}/lint/go/go.mod
+          cache-dependency-path: ${{ inputs.shared-path }}/.github/workflows/docs.yml
+          # A self-hosted runner keeps Go's caches itself (runner/README.md).
+          cache: ${{ runner.environment == 'github-hosted' }}
+
+      - name: No secrets in the history (gitleaks)
+        shell: pwsh
+        env:
+          SHARED: ${{ inputs.shared-path }}
+          VERSION: ${{ inputs.gitleaks-version }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'No secrets in the history (gitleaks)' -Command 'pwsh -NoProfile -File "$SHARED/repo/Invoke-SecretScan.ps1" -Path . -Version "$VERSION"'
 
       - name: CHANGELOG compare links
         shell: pwsh

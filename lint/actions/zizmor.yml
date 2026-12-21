@@ -1,0 +1,20 @@
+# zizmor's settings for every repo's workflows and actions (repo/Invoke-WorkflowAudit.ps1).
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # GitHub's own actions, and shared-tooling's workflows and actions, by an exact tag;
+        # any other by the full commit of an exact release, the release in a comment after it.
+        actions/*: ref-pin
+        github/*: ref-pin
+        jwill89/shared-tooling/*: ref-pin
+        "*": hash-pin
+  # Dependabot waits three days before a version update unless told otherwise, as npm waits
+  # in each front end (min-release-age), and not at all before a security update.
+  dependabot-cooldown:
+    config:
+      days: 3
+  # The shared actions come from the shared/ submodule, checked out into the workspace, so
+  # they are named by their path there.
+  self-repository:
+    disable: true

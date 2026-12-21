@@ -35,6 +35,8 @@ vars:
   PSSCRIPTANALYZER_VERSION: 1.25.0
   PESTER_VERSION: 5.9.1
   MARKDOWNLINT_CLI2_VERSION: 0.24.0
+  ZIZMOR_VERSION: 1.33.1
+  GITLEAKS_VERSION: 8.30.1
 
 tasks:
   lint:scripts:
@@ -63,13 +65,15 @@ tasks:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-RepoFiles.ps1" -Path . -Check
 
   docs:check:
-    desc: Everything docs.yml checks - the Markdown, the repo files and CLAUDE.md, the shared workflow refs, which jobs may run on a self-hosted runner, how long artifacts are kept, the CHANGELOG links (CHANGELOGS='CHANGELOG.md plugin/CHANGELOG.md')
+    desc: Everything docs.yml checks - the Markdown, the repo files and CLAUDE.md, the shared workflow refs, which jobs may run on a self-hosted runner, how long artifacts are kept, the workflows and actions (zizmor), secrets in the history (gitleaks), the CHANGELOG links (CHANGELOGS='CHANGELOG.md plugin/CHANGELOG.md')
     cmds:
       - task: lint:md
       - task: repo:check
       - task: version:check
       - task: runs-on:check
       - task: artifacts:check
+      - task: workflows:audit
+      - task: secrets
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Update-ChangelogLinks.ps1" -Check -Path "{{.CHANGELOGS | default "CHANGELOG.md"}}"
 
   golangci:sync:
@@ -189,6 +193,21 @@ tasks:
     desc: Hold Dependabot's alerts to the osv-scanner.toml files - dismiss the ones they pass over, with their reasons, and open again the ones whose entry has gone or run out (-- -WhatIf to see first)
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Sync-DependabotAlerts.ps1" -Path . {{.CLI_ARGS}}
+
+  workflows:audit:
+    desc: zizmor over the repo's workflows and actions, with the shared settings, as docs.yml runs it
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Invoke-WorkflowAudit.ps1" -Path . -Version {{.ZIZMOR_VERSION}}
+
+  secrets:
+    desc: gitleaks over every commit in the repo's history, as docs.yml runs it, passing over what .gitleaksignore lists
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Invoke-SecretScan.ps1" -Path . -Version {{.GITLEAKS_VERSION}}
+
+  secrets:staged:
+    desc: gitleaks over what the next commit adds, as the pre-commit hook task shared:repo:sync installs runs it
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Invoke-SecretScan.ps1" -Path . -Version {{.GITLEAKS_VERSION}} -Staged
 
   vuln:
     desc: Scan every lockfile with OSV-Scanner, as CI's osv job does, honoring each osv-scanner.toml

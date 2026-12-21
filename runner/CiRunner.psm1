@@ -488,8 +488,12 @@ function Read-CiToolchain {
             if ($url -cnotmatch '^[a-z0-9.-]+\.[a-z]+(/[A-Za-z0-9._~+-]+)+$') {
                 throw "$where gives $tool $version the package '$url', which isn't a Go package."
             }
-            if ($tool -cne "go:$(($url -split '/')[-1])") {
-                throw "$where names $tool, but go install names the build of $url $(($url -split '/')[-1])."
+            # go install names the build for the package's last element, or the one before it
+            # when that is a major version (example.com/tool/v8 builds tool).
+            $parts = $url -split '/'
+            $name = $parts[-1] -cmatch '^v([2-9][0-9]*|1[0-9]+)$' -and $parts.Count -gt 2 ? $parts[-2] : $parts[-1]
+            if ($tool -cne "go:$name") {
+                throw "$where names $tool, but go install names the build of $url $name."
             }
         } else {
             if ($sha256 -notmatch '^[0-9a-f]{64}$') {

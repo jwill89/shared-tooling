@@ -58,6 +58,7 @@
         'Copy-LiveFolder'
         'Sync-LiveFolder'
         'Get-ServiceMemory'
+        'Test-RemotePermission'
         'Invoke-SmokeCheck'
     )
     CmdletsToExport      = @()

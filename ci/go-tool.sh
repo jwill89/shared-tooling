@@ -26,7 +26,15 @@ go_line() {
   echo $((BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
 }
 
-baked=${CI_GO_TOOLS:+$CI_GO_TOOLS/$tool/${package##*/}}
+# The build's name, as go install gives it: the package's last element, or the one before
+# it when that is a major version (example.com/tool/v8 builds tool).
+name=${package##*/}
+if [[ $name =~ ^v([2-9][0-9]*|1[0-9]+)$ && $package == */*/* ]]; then
+  name=${package%/*}
+  name=${name##*/}
+fi
+
+baked=${CI_GO_TOOLS:+$CI_GO_TOOLS/$tool/$name}
 if [ -n "$baked" ] && [ -x "$baked" ]; then
   built='' job=''
   if command -v go >/dev/null; then

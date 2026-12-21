@@ -1,5 +1,5 @@
 {
   "private": true,
-  "description": "Marks playwright.js as an ES module. Projects import it by path (../shared/test/e2e/playwright.js), never install it; without this, Node reads it as CommonJS.",
+  "description": "Marks playwright.js and security.js as ES modules. Projects import them by path (../shared/test/e2e/playwright.js), never install them; without this, Node reads them as CommonJS.",
   "type": "module"
 }

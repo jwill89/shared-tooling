@@ -76,13 +76,14 @@ tasks:
       - node scripts/test-presets.mjs
 
   test:
-    desc: Every suite in the repo - the Go modules' tests with their coverage, as go.yml runs them; the presets; repo/npm-take-updates.mjs on made-up lockfiles; the Pester suites in tests/, held to their coverage floor; then the deploy module's remote shell replayed as root (in WSL Ubuntu on Windows, through sudo on Linux)
+    desc: Every suite in the repo - the Go modules' tests with their coverage, as go.yml runs them; the presets; test/e2e/security.js on made-up answers; repo/npm-take-updates.mjs on made-up lockfiles; the Pester suites in tests/, held to their coverage floor; then the deploy module's remote shell replayed as root (in WSL Ubuntu on Windows, through sudo on Linux)
     cmds:
       - task: shared:go:coverage
         vars: { DIR: lint/go, FLOOR: '0' }
       - task: shared:go:coverage
         vars: { DIR: runner/scaler, FLOOR: '0' }
       - task: presets
+      - node scripts/test-e2e-security.mjs
       - node scripts/test-npm-take-updates.mjs
       - task: shared:test:pwsh
         vars: { EXCLUDE_TAG: RemoteShell, FLOOR: '{{.PESTER_FLOOR}}' }

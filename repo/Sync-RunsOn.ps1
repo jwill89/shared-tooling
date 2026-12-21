@@ -3,15 +3,17 @@
 
 <#
 .SYNOPSIS
-    Writes the runs-on line of each job that may run on a self-hosted runner, so another
-    repo's pull request and Dependabot's branches go to GitHub's runners instead.
+    Writes the runs-on line of each job that may run on a self-hosted runner, so a scheduled
+    run, another repo's pull request and Dependabot's branches go to GitHub's runners instead.
 
 .DESCRIPTION
     A job reaches the self-hosted runners through the repo's CI_RUNNER variable. It shares
     that machine and its caches with every other job, and a Windows one runs there as the
     machine's user, so code nobody on the repo has read must not run in it: a pull request
     from another repo (one since deleted included), and a Dependabot branch, which brings in
-    packages as they are published.
+    packages as they are published. A scheduled run goes to GitHub's runners too: the
+    self-hosted ones run only while started, and one would wait for them until GitHub
+    canceled it, a day later.
 
     Every runs-on in .github/workflows that reads vars.CI_RUNNER must be one of three
     lines, whatever release of GitHub's image each names: a Linux job's, a Windows job's,
@@ -22,8 +24,8 @@
       runs-on: ${{ !(<others>) && vars.CI_RUNNER && format('{0}-docker', vars.CI_RUNNER) || 'ubuntu-24.04' }}
 
     where <others> is the condition in $others below. A line in an older form, one that
-    leaves out forks alone or nobody, is rewritten in place, keeping the image it names, and
-    so is the comment above it that names forks alone. A line in any other form is reported
+    leaves out no scheduled run, forks alone or nobody, is rewritten in place, keeping the
+    image it names, and so is the comment above it that an older form had. A line in any other form is reported
     and left as it is. With -Check nothing is written, and each line that isn't one of the
     three is reported.
 
@@ -54,29 +56,34 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-# True for a pull request from another repo, and for a Dependabot branch's pushes and pull
-# requests.
-$others = "github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')"
+# True for a scheduled run, for a pull request from another repo, and for a Dependabot
+# branch's pushes and pull requests.
+$others = "github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')"
+# The same, before scheduled runs were in it.
+$unscheduled = "github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')"
 
 # Each kind of runner's line, and the older forms it replaces. IMAGE is GitHub's image.
 $forms = @(
     @{
         Line  = "($others) && 'IMAGE' || vars.CI_RUNNER || 'IMAGE'"
-        Older = "github.event.pull_request.head.repo.fork && 'IMAGE' || vars.CI_RUNNER || 'IMAGE'", "vars.CI_RUNNER || 'IMAGE'"
+        Older = "($unscheduled) && 'IMAGE' || vars.CI_RUNNER || 'IMAGE'", "github.event.pull_request.head.repo.fork && 'IMAGE' || vars.CI_RUNNER || 'IMAGE'", "vars.CI_RUNNER || 'IMAGE'"
     }
     @{
         Line  = "!($others) && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'"
-        Older = "!github.event.pull_request.head.repo.fork && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'", "vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'"
+        Older = "!($unscheduled) && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'", "!github.event.pull_request.head.repo.fork && vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'", "vars.CI_RUNNER && format('{0}-windows', vars.CI_RUNNER) || 'IMAGE'"
     }
     @{
         Line  = "!($others) && vars.CI_RUNNER && format('{0}-docker', vars.CI_RUNNER) || 'IMAGE'"
-        Older = @()
+        Older = @("!($unscheduled) && vars.CI_RUNNER && format('{0}-docker', vars.CI_RUNNER) || 'IMAGE'")
     }
 )
 
-# The comment above an older line, and what replaces it, indented as it was.
-$olderComment = '# A pull request from a fork runs on GitHub''s runners, never on a self-hosted one.'
-$comment = '# Another repo''s pull request, and Dependabot''s branches, run on GitHub''s runners, never', '# on a self-hosted one.'
+# The comments an older line had above it, and what replaces them, indented as they were.
+$olderComments = @(
+    , @('# A pull request from a fork runs on GitHub''s runners, never on a self-hosted one.')
+    , @('# Another repo''s pull request, and Dependabot''s branches, run on GitHub''s runners, never', '# on a self-hosted one.')
+)
+$comment = '# A scheduled run, another repo''s pull request, and Dependabot''s branches run on', '# GitHub''s runners, never on a self-hosted one.'
 
 # Whether a runs-on value, its spaces taken out, is the expression given, naming any image;
 # the image is in $Matches.image.
@@ -144,20 +151,25 @@ foreach ($file in $files) {
         $number = $i + 1 - $added
         if ($Check -or -not $want) {
             $problems++
-            Write-Output "${name}:${number}:$($indent.Length + 1): this job can run another repo's pull request, or a Dependabot branch, on a self-hosted runner."
+            Write-Output "${name}:${number}:$($indent.Length + 1): this job can run a scheduled run, another repo's pull request or a Dependabot branch on a self-hosted runner."
             continue
         }
         $lines.RemoveRange($i, $last - $i + 1)
         $lines.Insert($i, "${indent}runs-on: $want")
-        if ($i -and $lines[$i - 1] -eq "$indent$olderComment") {
-            $lines.RemoveAt($i - 1)
-            $lines.InsertRange($i - 1, [string[]] @($comment | ForEach-Object { "$indent$_" }))
-            $i++
-            $added++
+        foreach ($older in $olderComments) {
+            $count = $older.Count
+            if ($i -lt $count -or (@($lines.GetRange($i - $count, $count)) -join "`n") -cne (@($older | ForEach-Object { "$indent$_" }) -join "`n")) {
+                continue
+            }
+            $lines.RemoveRange($i - $count, $count)
+            $lines.InsertRange($i - $count, [string[]] @($comment | ForEach-Object { "$indent$_" }))
+            $i += $comment.Count - $count
+            $added += $comment.Count - $count
+            break
         }
         $written++
         $changed = $true
-        Write-Output "${name}: line $number now sends other repos' pull requests and Dependabot's branches to GitHub's runners."
+        Write-Output "${name}: line $number now sends scheduled runs, other repos' pull requests and Dependabot's branches to GitHub's runners."
     }
     if ($changed) {
         [IO.File]::WriteAllText($file.FullName, $lines -join $newline)
@@ -173,6 +185,6 @@ if ($problems) {
     exit 1
 }
 if (-not $written) {
-    Write-Output $(if ($right) { "Jobs that may run on a self-hosted runner: $right, each keeping other repos' code and Dependabot's branches off it." } else { 'No job reads CI_RUNNER.' })
+    Write-Output $(if ($right) { "Jobs that may run on a self-hosted runner: $right, each sending scheduled runs, other repos' code and Dependabot's branches to GitHub's runners." } else { 'No job reads CI_RUNNER.' })
 }
 exit 0

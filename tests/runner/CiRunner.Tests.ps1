@@ -870,7 +870,7 @@ Describe 'The toolchains' {
     Context 'Read-CiToolchain' {
         It 'reads runner/toolchains.txt, the one the image bakes' {
             $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
-            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+, go:golangci-lint \S+, go:govulncheck \S+, go:osv-scanner \S+, go:actionlint \S+$'
+            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+, go:golangci-lint \S+, go:govulncheck \S+, go:osv-scanner \S+, go:actionlint \S+, go:gitleaks \S+$'
             $read | Where-Object { $_.Tool -notlike 'go:*' -and $_.Url -notmatch '^https://' } | Should -BeNullOrEmpty
         }
 
@@ -882,6 +882,7 @@ Describe 'The toolchains' {
                 'go:govulncheck'   = [regex]::Match($goYml, '(?m)^\s+govulncheck-version:(?:\r?\n\s+(?!default:)\S.*)*\r?\n\s+default:\s*v(\S+)').Groups[1].Value
                 'go:osv-scanner'   = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'repo/Invoke-VulnerabilityScan.ps1')), '\$scannerVersion = ''v(\S+)''').Groups[1].Value
                 'go:actionlint'    = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root '.github/workflows/ci.yml')), 'ACTIONLINT_VERSION: v(\S+)').Groups[1].Value
+                'go:gitleaks'      = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root '.github/workflows/docs.yml')), '(?m)^\s+gitleaks-version:(?:\r?\n\s+(?!default:)\S.*)*\r?\n\s+default:\s*(\S+)').Groups[1].Value
             }
             $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
             foreach ($tool in $pinned.Keys) {
@@ -896,6 +897,12 @@ Describe 'The toolchains' {
             Format-Entry $read | Should -Be 'go:linter 1.2.3'
             $read[0].Sha256 | Should -BeExactly $h1
             $read[0].Url | Should -BeExactly 'example.com/lint/cmd/linter'
+        }
+
+        It 'names a Go tool whose package ends in a major version for the element before it, as go install does' {
+            Set-Content -LiteralPath $toolchainFile -Value "go:scanner 8.1.0 8.1.0 $h1 example.com/owner/scanner/v8"
+            $read = @(InModuleScope CiRunner -Parameters @{ File = $toolchainFile } { Read-CiToolchain -Path $File })
+            Format-Entry $read | Should -Be 'go:scanner 8.1.0'
         }
 
         It 'passes over comments and blank lines' {
@@ -921,6 +928,8 @@ Describe 'The toolchains' {
             @{ Name = 'a Go tool with a SHA-256'; Lines = "go:linter 1.2.3 1.2.3 {sum} example.com/cmd/linter"; Refusal = 'gives go:linter 1.2.3 the checksum ''aaaa' }
             @{ Name = 'a Go tool with a URL'; Lines = "go:linter 1.2.3 1.2.3 {h1} https://example.com/cmd/linter"; Refusal = 'the package ''https://example.com/cmd/linter'', which isn''t a Go package' }
             @{ Name = 'a Go tool named for another build'; Lines = "go:lint 1.2.3 1.2.3 {h1} example.com/cmd/linter"; Refusal = 'names go:lint, but go install names the build of example.com/cmd/linter linter' }
+            @{ Name = 'a Go tool named for its major version'; Lines = "go:v8 8.1.0 8.1.0 {h1} example.com/owner/scanner/v8"; Refusal = 'names go:v8, but go install names the build of example.com/owner/scanner/v8 scanner' }
+            @{ Name = 'a Go tool named for the element before a v1'; Lines = "go:tools 1.2.3 1.2.3 {h1} example.com/tools/v1"; Refusal = 'names go:tools, but go install names the build of example.com/tools/v1 v1' }
         ) {
             Set-Content -LiteralPath $toolchainFile -Value $Lines.Replace('{sum}', $sum).Replace('{h1}', $h1)
             Get-Thrown { Read-CiToolchain -Path $File } @{ File = $toolchainFile } | Should -BeLikeExactly "*$([WildcardPattern]::Escape($Refusal))*"

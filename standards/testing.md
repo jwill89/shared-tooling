@@ -99,6 +99,7 @@ What every project tests, how it tests it, and where each stack keeps and runs i
 
 - Each site's basic suite opens every main page by its address and checks that it shows its data. [test]
 - Every main page loads with no page error and no CSP refusal, and passes axe as [accessibility.md](accessibility.md#target-and-checks) sets the bar. [test]
+- A fixture every spec uses runs `test/e2e`'s `watchSecurity` on the page and expects `problems()` empty at the end: every page and API answer the specs see is held to the headers [security.md](security.md#headers-and-csp) asks for, names no server software or version, shows no error's detail or private network address, and sets no cookie a script can read or another site can send. A rule a project can't meet is passed over by name with its reason (`skip`), as is a cookie its own script reads (`scriptCookies`). [test]
 - One more spec runs the key user flow. [review]
 - CI runs the suite through `e2e.yml`, after the backend and front-end jobs pass (the caller's `needs:`). [CI]
 - Specs find elements by role and label (`getByRole`, `getByLabel`), never by a Bulma, PrimeVue or Tailwind class, so they test what assistive technology sees and still pass when an app swaps in the component kit. [review]

@@ -8,6 +8,24 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `docs.yml` and `task shared:docs:check` audit the repo's own workflows and actions with zizmor (`task shared:workflows:audit`, `lint/actions/zizmor.yml`), at the version `docs.yml`'s new `zizmor-version` input names, run by the uv its `uv-version` input names. It fails on a checkout that leaves its token on disk, an outside action named by a tag, a token with more permissions than its job uses, and the rest of zizmor's audits.
+- `docs.yml` and `task shared:docs:check` read every commit in the repo's history with gitleaks (`task shared:secrets`) for a key, token or password, at the version `docs.yml`'s new `gitleaks-version` input names, and `docs.yml` now checks out the whole history for it. A finding that is no secret goes in `.gitleaksignore` by its fingerprint.
+- `task shared:repo:sync`, which `task shared:update` runs, installs a pre-commit hook in the clone that runs gitleaks over what each commit adds (`task shared:secrets:staged`), and lets the commit through with a warning where `task` isn't installed. `task shared:repo:check` fails while the clone has no hook, or has one of its own in its place.
+- `standards/security.md`: gitleaks reads each commit, and zizmor each workflow and action.
+- `test/e2e/security.js`: `watchSecurity`, a passive security check for the end-to-end suites, run from a fixture every spec uses. It holds every page and API answer the specs see to the headers `standards/security.md` asks for, and fails on a header that names the server's software and version, an error's detail or a private network address in a body, and a cookie a script can read or that SameSite doesn't keep to the site. `standards/testing.md` asks every suite to run it.
+- `Test-RemotePermission` in the deploy module checks owners and modes on the host at the end of a deploy: what the app runs, hands out or loads as code belongs to root alone, with the folders above it (`-RootOwned`), and its databases, env file, logs and cached settings are closed to other accounts (`-Private`). It lists each problem and fails, changing nothing. `standards/deploy-and-ops.md` has every deploy end with it.
+
+### Changed
+
+- `standards/security.md`: naming an outside action by the full commit of an exact release is checked by zizmor.
+- A scheduled run goes to GitHub's runners even where `CI_RUNNER` is set, since the self-hosted runners run only while started, so a weekly scan (`.github/workflows/scan.yml`, README.md) runs on time. The shared workflows' jobs do so now; `task shared:update` rewrites the project's own `runs-on` lines that read `CI_RUNNER`, and the comment above each, and `docs.yml` fails a line in the older form.
+
+### Fixed
+
+- `ci/go-tool.sh` and the self-hosted runners' image name a Go tool whose package ends in a major version, such as `example.com/tool/v8`, for the element before it, as `go install` does, so the image's build of it is found.
+
 ## [4.9.0] - 2026-12-20
 
 ### Added
