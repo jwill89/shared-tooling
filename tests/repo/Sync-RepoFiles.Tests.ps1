@@ -153,9 +153,14 @@ Describe 'Sync-RepoFiles.ps1' {
         $repo = Initialize-Repo
         $null = Invoke-Sync -Parameters @{ Path = $repo }
         $bash = Find-Bash
-        # PATH holds only the folder of bash itself, which has no task.
-        $output = & { $env:PATH = Split-Path -Parent $bash; & $bash (Get-HookPath -Repo $repo) 2>&1 }
-        $code = $LASTEXITCODE
+        # PATH holds only the folder of bash itself, which has no task. It is the process's,
+        # so the suites after this one would be without it too.
+        $savedPath = $env:PATH
+        try {
+            $env:PATH = Split-Path -Parent $bash
+            $output = & $bash (Get-HookPath -Repo $repo) 2>&1
+            $code = $LASTEXITCODE
+        } finally { $env:PATH = $savedPath }
         $code | Should -Be 0
         "$output" | Should -BeLikeExactly "*pre-commit: task isn't on PATH, so this commit wasn't checked for secrets; CI checks it after the push.*"
     }

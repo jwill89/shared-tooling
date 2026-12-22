@@ -32,9 +32,9 @@ jobs:
       areas: |
         go: lint/go/** test/go/**
         scaler: runner/scaler/** lint/go/** test/go/**
-        python: test/python/** lint/python/**
+        python: test/python/** test/e2e/** lint/python/**
         workflows: .github/**
-        web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs scripts/test-e2e-security.mjs
+        web: lint/web/** test/a11y/** test/web/** test/e2e/** scripts/test-presets.mjs scripts/test-e2e-security.mjs scripts/test-e2e-api.mjs
         # The coverage floor counts every PowerShell file, so a change to any of them runs it;
         # the runner's suite reads runner/toolchains.txt.
         tests: '**/*.ps1' '**/*.psm1' '**/*.psd1' tests/** test/pwsh/** repo/npm-take-updates.mjs scripts/test-npm-take-updates.mjs runner/toolchains.txt
@@ -94,20 +94,20 @@ jobs:
           version: 0.13.5
           cache-dependency-glob: lint/python/ruff.toml
           cache-suffix: ruff-${{ env.RUFF_VERSION }}-mypy-${{ env.MYPY_VERSION }}
-      # The shared ruff config loads, linting and formatting test/python's script, at the
-      # versions the Taskfile's lint:python runs.
+      # The shared ruff config loads, linting and formatting test/python's script and
+      # test/e2e's hooks, at the versions the Taskfile's lint:python runs.
       - name: ruff check
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff check' -Command 'uvx "ruff@$RUFF_VERSION" check --config lint/python/ruff.toml --no-cache test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff check' -Command 'uvx "ruff@$RUFF_VERSION" check --config lint/python/ruff.toml --no-cache test/python test/e2e'
       - name: ruff format
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff format' -Command 'uvx "ruff@$RUFF_VERSION" format --check --config lint/python/ruff.toml --no-cache test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'ruff format' -Command 'uvx "ruff@$RUFF_VERSION" format --check --config lint/python/ruff.toml --no-cache test/python test/e2e'
       - name: mypy
         shell: pwsh
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'mypy' -Command 'uvx "mypy@$MYPY_VERSION" --strict test/python'
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'mypy' -Command 'uvx "mypy@$MYPY_VERSION" --strict --ignore-missing-imports test/python test/e2e'
       - name: CI report
         id: ci-report
         if: failure()
@@ -210,6 +210,15 @@ jobs:
         shell: pwsh
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'End-to-end security check' -Command 'node scripts/test-e2e-security.mjs'
+      # The API attack, on small servers of its own, with and without holes; uv runs Schemathesis.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.5
+          enable-cache: false
+      - name: API attack
+        shell: pwsh
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'API attack' -Command 'node scripts/test-e2e-api.mjs'
       - name: CI report
         id: ci-report
         if: failure()
@@ -246,6 +255,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+      # The taint analysis' suite runs the real Psalm, which it installs with Composer.
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer
       - name: npm update script
         shell: pwsh
         run: |

@@ -1,4 +1,5 @@
 node_modules/
+vendor/
 
 # Build output: binaries, Go test binaries and coverage profiles, front-end builds,
 # coverage reports and Playwright's results.

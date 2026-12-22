@@ -1,8 +1,8 @@
 # Weekly updates for what shared-tooling pins for every project: the GitHub Actions its
-# reusable workflows use, lint/web's and test/a11y's npm packages, lint/go's and the
-# runners' scaler's Go modules, and the runners' base images. Projects can't update these themselves, since they reach them through the
-# shared/ submodule; a merged update reaches them with the next release (`task release`,
-# then `task shared:update` in each). Minors and patches come grouped, one pull request
+# reusable workflows use, lint/web's and test/a11y's npm packages, lint/php's Psalm, lint/go's
+# and the runners' scaler's Go modules, and the runners' base images. Projects can't update
+# these themselves, since they reach them through the shared/ submodule; a merged update
+# reaches them with the next release (`task release`, then `task shared:update` in each). Minors and patches come grouped, one pull request
 # per ecosystem; majors one by one.
 #
 # A tool lint/web declares as a peer (ESLint, Prettier, Stylelint, TypeScript) moves
@@ -34,6 +34,17 @@ updates:
       day: monday
     groups:
       npm-minor:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  # Psalm, which lint/php's taint analysis runs.
+  - package-ecosystem: composer
+    directory: /lint/php/psalm
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      composer-minor:
         patterns: ['*']
         update-types: [minor, patch]
 

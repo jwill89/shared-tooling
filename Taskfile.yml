@@ -39,11 +39,12 @@ tasks:
       - task: lint:workflows
 
   lint:python:
-    desc: The shared ruff config loads, linting and formatting test/python's script, which mypy --strict checks too, at the versions CI runs
+    desc: The shared ruff config loads, linting and formatting test/python's script and test/e2e's hooks, which mypy --strict checks too, at the versions CI runs
     cmds:
-      - uvx ruff@{{.RUFF_VERSION}} check --config lint/python/ruff.toml --no-cache test/python
-      - uvx ruff@{{.RUFF_VERSION}} format --check --config lint/python/ruff.toml --no-cache test/python
-      - uvx mypy@{{.MYPY_VERSION}} --strict test/python
+      - uvx ruff@{{.RUFF_VERSION}} check --config lint/python/ruff.toml --no-cache test/python test/e2e
+      - uvx ruff@{{.RUFF_VERSION}} format --check --config lint/python/ruff.toml --no-cache test/python test/e2e
+      # The hooks import Schemathesis, which only its own run has.
+      - uvx mypy@{{.MYPY_VERSION}} --strict --ignore-missing-imports test/python test/e2e
 
   lint:go:
     desc: The golangci sync tool, linted by the template it ships, and its advisories
@@ -76,7 +77,7 @@ tasks:
       - node scripts/test-presets.mjs
 
   test:
-    desc: Every suite in the repo - the Go modules' tests with their coverage, as go.yml runs them; the presets; test/e2e/security.js on made-up answers; repo/npm-take-updates.mjs on made-up lockfiles; the Pester suites in tests/, held to their coverage floor; then the deploy module's remote shell replayed as root (in WSL Ubuntu on Windows, through sudo on Linux)
+    desc: Every suite in the repo - the Go modules' tests with their coverage, as go.yml runs them; the presets; test/e2e/security.js on made-up answers; test/e2e/api.js on small servers, with holes and without; repo/npm-take-updates.mjs on made-up lockfiles; the Pester suites in tests/, held to their coverage floor; then the deploy module's remote shell replayed as root (in WSL Ubuntu on Windows, through sudo on Linux)
     cmds:
       - task: shared:go:coverage
         vars: { DIR: lint/go, FLOOR: '0' }
@@ -84,6 +85,7 @@ tasks:
         vars: { DIR: runner/scaler, FLOOR: '0' }
       - task: presets
       - node scripts/test-e2e-security.mjs
+      - node scripts/test-e2e-api.mjs
       - node scripts/test-npm-take-updates.mjs
       - task: shared:test:pwsh
         vars: { EXCLUDE_TAG: RemoteShell, FLOOR: '{{.PESTER_FLOOR}}' }

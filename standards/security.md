@@ -78,6 +78,7 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 - Another account's private resource, a private or expired item, or an unapproved submission answers exactly like an unknown id (404), never 403. [test]
 - Role checks run before the record is looked up, so a refused request learns nothing about what exists. [test]
 - A public response has its own type holding only public fields, so a column added to storage can't leak through it. [test]
+- `openapi.public.txt`, at the project's root, lists every field the API's document lets a visitor who isn't signed in be sent. A field added to one of those answers fails CI until the list is written again (`task shared:api:public -- -Update`), and before it is, someone makes sure anyone at all may see it. A listed field only some callers get says who in a note after it, and has a test that the others don't. [CI]
 - What a viewer may not see (staff-only fields, secret settings such as webhook URLs, figures that would reveal a private arrangement) is left out where the body is built, never hidden by the page or filtered route by route. [review]
 - CSRF is stopped by an origin check, not tokens: a state-changing request is refused unless `Sec-Fetch-Site` and `Origin` (or, failing those, `Referer`) name an allowed origin. SameSite=Lax cookies back it up. [test]
 - Go uses `http.CrossOriginProtection` for that check. [review]
@@ -87,7 +88,8 @@ API statuses and the cache baseline are in [api-and-realtime.md](api-and-realtim
 ## Input and output
 
 - Enforced by gosec in the shared golangci config, for Go: queries built from strings, file paths taken from input, weak random numbers and servers without header timeouts. [lint: golangci-lint gosec]
-- PHP binds every SQL value through prepared statements or the query builder, and never pastes input into a query. [review]
+- PHP binds every SQL value through prepared statements or the query builder, and never pastes input into a query. [CI]
+- Psalm's taint analysis follows what a request brings through a PHP project's code, and fails where it reaches SQL, a file's path, a page's HTML, a header, a command or an outbound address unchecked (`task shared:php:taint`, `php.yml`'s `taint-source`). A name that goes in SQL, such as a column's, comes from the code's own list, never from the request. A finding no visitor can cause is passed over beside the code, with the reason (`@psalm-suppress`, `@psalm-taint-escape`). [CI]
 - Anything random that users rely on (ids, tokens, shuffles) comes from a CSPRNG in every language. [review]
 - The server validates input at every layer: the API schema (with a pattern on required text), the handler's invariants and the database constraints. [test]
 - Numbers are capped so arithmetic on them can't overflow. [review]

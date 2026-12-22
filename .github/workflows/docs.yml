@@ -154,6 +154,11 @@ jobs:
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'No secrets in the history (gitleaks)' -Command 'pwsh -NoProfile -File "$SHARED/repo/Invoke-SecretScan.ps1" -Path . -Version "$VERSION"'
 
+      - name: What visitors can be sent (openapi.public.txt)
+        shell: pwsh
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'What visitors can be sent (openapi.public.txt)' -Command 'pwsh -NoProfile -File "$SHARED/repo/Test-PublicField.ps1" -Path .'
+
       - name: CHANGELOG compare links
         shell: pwsh
         env:

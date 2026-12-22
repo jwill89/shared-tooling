@@ -8,6 +8,15 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `test/e2e/api.js`: `attackApi`, which attacks a project's API from its OpenAPI document with Schemathesis, run by uv, against a server on this machine: made-up requests to every operation, as a visitor and as each kind of user at once. It returns a line for each server error, operation that answers without its sign-in, object one user reads of another's, answer with a field the document doesn't list, input taken that the document rules out, and answer that shows an error's detail or the server's version, and for a run that was signed out or turned away by a rate limit. A 502, 503 or 504 isn't counted, since the server may be without an outside service it needs. `standards/testing.md` asks for it in every site with an API.
+- `e2e.yml`'s `api-script` input names the npm script that runs that attack, after the suite, and its `uv-version` input the uv it uses.
+- `task shared:api:public` (`repo/Test-PublicField.ps1`), which `docs.yml` and `task shared:docs:check` run: it fails when the project's OpenAPI document lets a visitor who isn't signed in be sent a field `openapi.public.txt`, at the repo's root, doesn't list. A project with an `openapi.json` and no list fails until `task shared:api:public -- -Update` writes one.
+- `task shared:php:taint` (`lint/php/Invoke-TaintAnalysis.ps1`), and `php.yml`'s `taint-source`, `taint-autoload` and `taint-stub` inputs: Psalm's taint analysis, which fails where something a request brings reaches SQL, a file's path, a page's HTML or the like unchecked, and where it meets a class it can't find. It is off until `taint-source` names the code.
+- `task shared:go:fuzz` (`test/go/Invoke-GoFuzz.ps1`), which runs each fuzz test of a Go module for a time, and `fuzz.yml`, a workflow that does so from a project's weekly run.
+- `standards/testing.md`: what reads bytes or text from outside the app has a fuzz test. `standards/security.md`: the list of public fields, and the taint analysis.
+
 ## [4.10.2] - 2026-12-21
 
 ### Fixed

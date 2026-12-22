@@ -46,6 +46,10 @@ on:
         description: The npm script that runs the suite.
         type: string
         default: test:e2e
+      api-script:
+        description: The npm script that attacks the API (test/e2e/api.js), run after the suite, on a server of its own (test:api). Empty leaves it out.
+        type: string
+        default: ''
       fontawesome:
         description: Install from the Font Awesome Pro registry (needs the FONTAWESOME_TOKEN secret, which callers pass from their FONTAWESOME_NPM_TOKEN).
         type: boolean
@@ -75,7 +79,7 @@ on:
         type: string
         default: requirements-dev.txt
       uv-version:
-        description: The uv release, with python-version-file, checked against its published checksum.
+        description: The uv release, with python-version-file or api-script, checked against its published checksum.
         type: string
         default: 0.13.5
       download-artifact:
@@ -168,9 +172,11 @@ jobs:
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'composer install' -Command 'composer install --prefer-dist --no-interaction --no-progress'
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: inputs.python-version-file != ''
+        if: inputs.python-version-file != '' || inputs.api-script != ''
         with:
           version: ${{ inputs.uv-version }}
+          # What api-script fetches comes in a few seconds, so it isn't worth a cache of its own.
+          enable-cache: ${{ inputs.python-version-file != '' && 'auto' || 'false' }}
           cache-dependency-glob: ${{ inputs.python-requirements }}
 
       # The exact Python the file names, fetched by uv, then the pinned packages; uv refuses
@@ -210,6 +216,16 @@ jobs:
         shell: pwsh
         env:
           SCRIPT: ${{ inputs.script }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "npm run $env:SCRIPT" -Command 'npm run "$SCRIPT"'
+
+      # Schemathesis on every operation of the API (test/e2e/api.js), which uv runs.
+      - name: API attack
+        if: inputs.api-script != ''
+        working-directory: ${{ inputs.dir }}
+        shell: pwsh
+        env:
+          SCRIPT: ${{ inputs.api-script }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "npm run $env:SCRIPT" -Command 'npm run "$SCRIPT"'
 

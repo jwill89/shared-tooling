@@ -1,0 +1,18 @@
+{
+    "name": "jwill89/taint-analysis",
+    "description": "The Psalm that lint/php/Invoke-TaintAnalysis.ps1 runs, in a folder of its own so its packages never meet a project's.",
+    "license": "MIT",
+    "type": "project",
+    "require": {
+        "php": ">=8.3.16",
+        "vimeo/psalm": "7.44.0"
+    },
+    "config": {
+        "allow-plugins": false,
+        "platform": {
+            "php": "8.3.16"
+        },
+        "preferred-install": "dist",
+        "sort-packages": true
+    }
+}

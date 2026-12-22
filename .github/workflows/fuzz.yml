@@ -1,0 +1,96 @@
+name: Fuzz
+
+# Every fuzz test of a Go module, each for a time, through the script `task shared:go:fuzz`
+# runs (test/go/Invoke-GoFuzz.ps1). go.yml already runs their seeds and saved finds with the
+# rest of the tests; this is where they make up input of their own, which takes time a push
+# shouldn't wait for, so a project calls it from its weekly workflow (README.md, Adding it to
+# a project).
+#
+#   fuzz:
+#     uses: jwill89/shared-tooling/.github/workflows/fuzz.yml@v1.0.0
+#     with:
+#       # When a package the fuzz tests are in embeds the front end's build.
+#       embed-stand-in: web/index.html
+#       download-path: web/dist
+#
+# A crash fails the job, whose log prints the input that caused it. Run the same test
+# locally, where the input is saved in testdata/fuzz, fix the code and commit both.
+
+on:
+  workflow_call:
+    inputs:
+      dir:
+        description: The Go module's folder, relative to the repo.
+        type: string
+        default: .
+      seconds:
+        description: How long each fuzz test runs.
+        type: number
+        default: 30
+      download-path:
+        description: Where embed-stand-in's file goes, relative to the repo.
+        type: string
+        default: web/dist
+      embed-stand-in:
+        description: A file put in download-path in place of the front end's build that the module embeds (web/index.html).
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    # A scheduled run, another repo's pull request, and Dependabot's branches run on GitHub's
+    # runners, never on a self-hosted one; the rest on the runners CI_RUNNER names, when set.
+    runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
+    env:
+      # Each check runs through ci/Invoke-CiCheck.ps1, which records it for the run's report.
+      CI_TOOLS: ${{ github.workspace }}/shared/ci
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.dir }}/go.mod
+          cache-dependency-path: ${{ inputs.dir }}/go.sum
+          # A self-hosted runner keeps Go's caches itself (runner/README.md).
+          cache: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Stand-in for the front end's build
+        if: inputs.embed-stand-in != ''
+        shell: bash
+        env:
+          STAND_IN: ${{ inputs.embed-stand-in }}
+          EMBED_PATH: ${{ inputs.download-path }}
+        run: |
+          mkdir -p "$EMBED_PATH"
+          cp "$STAND_IN" "$EMBED_PATH/"
+
+      - name: Fuzz tests
+        shell: pwsh
+        env:
+          MODULE_DIR: ${{ inputs.dir }}
+          FUZZ_SECONDS: ${{ inputs.seconds }}
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Fuzz tests' -Command 'pwsh -NoProfile -File shared/test/go/Invoke-GoFuzz.ps1 -Path "$MODULE_DIR" -Seconds "$FUZZ_SECONDS"'
+
+      # On a failure, the job's checks go up for report.yml to merge into the run's report.
+      - name: CI report
+        id: ci-report
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        run: '& "$env:CI_TOOLS/Complete-CiReport.ps1"'
+
+      - name: Upload the CI report
+        if: failure() && steps.ci-report.outputs.name != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.ci-report.outputs.name }}
+          path: ${{ runner.temp }}/ci-report
+          retention-days: 7
+          if-no-files-found: ignore

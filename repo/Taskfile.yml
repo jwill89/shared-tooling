@@ -74,6 +74,7 @@ tasks:
       - task: artifacts:check
       - task: workflows:audit
       - task: secrets
+      - task: api:public
       - pwsh -NoProfile -File "{{.SHARED}}/repo/Update-ChangelogLinks.ps1" -Check -Path "{{.CHANGELOGS | default "CHANGELOG.md"}}"
 
   golangci:sync:
@@ -85,6 +86,11 @@ tasks:
     desc: Fail if the Go module's .golangci.yml differs from what the template makes
     cmds:
       - go run -C "{{.SHARED}}/lint/go" . -check {{.CLI_ARGS}}
+
+  api:public:
+    desc: Fail if the API could send a visitor who isn't signed in a field openapi.public.txt doesn't list, as docs.yml checks (-- -Update writes the list)
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/repo/Test-PublicField.ps1" -Path . {{.CLI_ARGS}}
 
   changelog:links:
     desc: Write the compare link under each CHANGELOG.md heading (-- -Path plugin/CHANGELOG.md -TagPrefix plugin-v for a second part)
@@ -102,6 +108,18 @@ tasks:
       vars: [FLOOR]
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/test/go/Invoke-GoCoverage.ps1" -Path "{{.DIR | default "."}}" -Floor {{.FLOOR}} -Exclude "{{.EXCLUDE}}" -CoverPkg "{{.COVERPKG}}"
+
+  go:fuzz:
+    desc: Every fuzz test of a Go module, each for a time, as fuzz.yml runs them each week (DIR=backend SECONDS=30; RUN=FuzzName for some; -- ./internal/media for one package)
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/test/go/Invoke-GoFuzz.ps1" -Path "{{.DIR | default "."}}" -Seconds {{.SECONDS | default "30"}}{{if .RUN}} -Run "{{.RUN}}"{{end}} {{.CLI_ARGS}}
+
+  php:taint:
+    desc: Psalm's taint analysis - fails where something a request brings reaches SQL, a file's path, a page's HTML or the like unchecked, as php.yml's taint-source does (DIR=backend SOURCE="app routes public/index.php"; AUTOLOAD= and STUB= for a framework that isn't one of its packages)
+    requires:
+      vars: [SOURCE]
+    cmds:
+      - pwsh -NoProfile -File "{{.SHARED}}/lint/php/Invoke-TaintAnalysis.ps1" -Path "{{.DIR | default "."}}" -Source "{{.SOURCE}}"{{if .AUTOLOAD}} -Autoload "{{.AUTOLOAD}}"{{end}}{{if .STUB}} -Stub "{{.STUB}}"{{end}}
 
   web:specs:
     desc: Type-check a front end's Vitest specs under its tsconfig.vitest.json, as web.yml does (DIR=web; -- --fix writes or fixes the file instead)

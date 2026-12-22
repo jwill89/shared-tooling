@@ -38,6 +38,18 @@ on:
         description: composer commands to run, in order, separated by spaces or newlines.
         type: string
         default: audit validate lint rector:check stan test
+      taint-source:
+        description: The folders and files of the project's own code that serve requests, and what they call, relative to dir, for Psalm's taint analysis (app routes public/index.php). Empty leaves it out.
+        type: string
+        default: ''
+      taint-autoload:
+        description: The autoloader that finds the classes that code uses, relative to dir, when the framework isn't one of its packages.
+        type: string
+        default: vendor/autoload.php
+      taint-stub:
+        description: A stub file, relative to dir, marking the methods a framework Psalm doesn't know hands the request through.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -100,6 +112,19 @@ jobs:
             & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name "composer $command" -Command 'composer "$COMMAND"' -Group
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+
+      # What a request brings, followed to SQL, a file's path, a page's HTML and the like. Psalm
+      # is installed in shared-tooling's folder, from its own lock file.
+      - name: Taint analysis
+        if: inputs.taint-source != ''
+        shell: pwsh
+        env:
+          TAINT_SOURCE: ${{ inputs.taint-source }}
+          TAINT_AUTOLOAD: ${{ inputs.taint-autoload }}
+          TAINT_STUB: ${{ inputs.taint-stub }}
+          TAINT_SCRIPT: ${{ github.workspace }}/shared/lint/php/Invoke-TaintAnalysis.ps1
+        run: |
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Taint analysis' -Command 'pwsh -NoProfile -File "$TAINT_SCRIPT" -Path . -Source "$TAINT_SOURCE" -Autoload "$TAINT_AUTOLOAD" -Stub "$TAINT_STUB"'
 
       # On a failure, the job's checks go up for report.yml to merge into the run's report.
       - name: CI report
