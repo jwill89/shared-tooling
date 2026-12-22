@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.11.0] - 2026-12-22
+
 ### Added
 
 - `test/e2e/api.js`: `attackApi`, which attacks a project's API from its OpenAPI document with Schemathesis, run by uv, against a server on this machine: made-up requests to every operation, as a visitor and as each kind of user at once. It returns a line for each server error, operation that answers without its sign-in, object one user reads of another's, answer with a field the document doesn't list, input taken that the document rules out, and answer that shows an error's detail or the server's version, and for a run that was signed out or turned away by a rate limit. A 502, 503 or 504 isn't counted, since the server may be without an outside service it needs. `standards/testing.md` asks for it in every site with an API.
@@ -942,7 +944,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...HEAD
+[4.11.0]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...v4.11.0
 [4.10.2]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...v4.10.2
 [4.10.1]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...v4.10.1
 [4.10.0]: https://github.com/jwill89/shared-tooling/compare/v4.9.0...v4.10.0
