@@ -40,7 +40,7 @@ vars:
 
 tasks:
   lint:scripts:
-    desc: PSScriptAnalyzer, with the shared settings, on every tracked PowerShell file
+    desc: PSScriptAnalyzer, with the shared settings, on every PowerShell file git doesn't ignore
     cmds:
       - pwsh -NoProfile -File "{{.SHARED}}/lint/pwsh/Invoke-ScriptLint.ps1" -AnalyzerVersion {{.PSSCRIPTANALYZER_VERSION}}
 

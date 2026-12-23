@@ -7,8 +7,9 @@
 import { deepStrictEqual, ok, rejects } from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { attackApi, closeAnswers, openRequests } from '../test/e2e/api.js'
 
 const json = (schema) => ({ content: { 'application/json': { schema } } })
@@ -118,7 +119,8 @@ async function notesApi(...holes) {
   const server = createServer((request, response) => {
     const chunks = []
     request.on('data', (chunk) => chunks.push(chunk))
-    request.on('end', () => {
+    request.on('end', async () => {
+      if (has('slow')) await sleep(1500)
       const send = (status, body) => {
         response.writeHead(status, {
           'Content-Type': 'application/json',
@@ -262,7 +264,9 @@ const cases = {
   'a sound API has no problem': async () => deepStrictEqual(await attack([]), []),
   'each hole is found': async () => {
     const holes = ['server-error', 'open', 'extra-field', 'unchecked', 'error-detail', 'version']
-    const problems = await attack([...holes, 'open-stream', 'busy', 'others', 'undeleted'])
+    const more = ['open-stream', 'busy', 'others', 'undeleted']
+    // Longer, as the last holes only show once a run gets to asking one thing after another.
+    const problems = await attack([...holes, ...more], { seconds: 40 })
     has(problems, 'not_a_server_error', 'GET /count', 'visitor')
     has(problems, 'error-detail', 'GET /count', 'visitor')
     has(problems, 'ignored_auth', 'GET /notes', 'visitor')
@@ -323,6 +327,10 @@ const cases = {
     const users = { ann: { Cookie: 'session=ann' } }
     has(await attack([], { users, peers: [], endsSession: [] }), 'signed-out', '*', 'ann')
   },
+  'an operation the run never got to is a problem': async () => {
+    const problems = await attack(['slow'], { users: { visitor: {} }, peers: [], seconds: 3 })
+    has(problems, 'not-tried', '', 'visitor')
+  },
   'only a server on this machine is attacked': () =>
     rejects(attackApi({ spec, url: 'https://notes.example.com' }), /only attacks a server on this/),
   'what is let be needs a reason, a rule and an operation there is': async () => {
@@ -369,8 +377,10 @@ const cases = {
 }
 
 let failed = 0
-await Promise.all(
-  Object.entries(cases).map(async ([name, run]) => {
+const waiting = Object.entries(cases)
+const runCases = async () => {
+  for (let next = waiting.shift(); next; next = waiting.shift()) {
+    const [name, run] = next
     try {
       await run()
       console.log(`ok    ${name}`)
@@ -378,7 +388,13 @@ await Promise.all(
       failed++
       console.log(`FAIL  ${name}\n${error.stack}`)
     }
-  }),
-)
+  }
+}
+// An attack is up to three Schemathesis runs, each busy on a processor of its own. More at
+// once than there is room for, and their seconds pass before they have sent much. A job on
+// a self-hosted runner sees every processor, and is told its share of them in CI_CPUS.
+const cpus = Number(process.env.CI_CPUS) || availableParallelism()
+const atOnce = Math.max(1, Math.floor(cpus / 4))
+await Promise.all(Array.from({ length: atOnce }, runCases))
 await rm(work, { recursive: true, force: true })
 process.exit(failed > 0 ? 1 : 0)

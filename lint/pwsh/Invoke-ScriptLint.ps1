@@ -3,15 +3,16 @@
 
 <#
 .SYNOPSIS
-    Runs PSScriptAnalyzer, with the shared settings, on every PowerShell file the repo
-    tracks.
+    Runs PSScriptAnalyzer, with the shared settings, on every PowerShell file of the repo
+    git doesn't ignore.
 
 .DESCRIPTION
     The one way every repo lints its scripts: `task shared:lint:scripts` locally and the
-    shared pwsh.yml workflow in CI both run this, so the two can't drift. Tracked files
-    only, so an ignored deploy.config.ps1 is never read, and the shared-tooling
-    submodule's own files are left to its CI. A tracked file deleted in the working tree
-    and not yet committed is skipped.
+    shared pwsh.yml workflow in CI both run this, so the two can't drift. A new file not
+    yet added to git is linted too, or its findings would first show in CI. An ignored one,
+    such as deploy.config.ps1, is never read, and the shared-tooling submodule's own files
+    are left to its CI. A tracked file deleted in the working tree and not yet committed is
+    skipped.
 
     PSScriptAnalyzer 1.25.0 races with itself on a large file when it starts cold: it
     throws a NullReferenceException, or "more than one dynamic module in each dynamic
@@ -80,7 +81,7 @@ $crash = $null
 Push-Location -LiteralPath $Path
 try {
     # A tracked file deleted but not yet committed is still listed; there is nothing to lint.
-    $files = @(Get-GitOutput -Argument ls-files, '*.ps1', '*.psm1', '*.psd1' | Where-Object { Test-Path -LiteralPath $_ })
+    $files = @(Get-GitOutput -Argument ls-files, '--cached', '--others', '--exclude-standard', '--', '*.ps1', '*.psm1', '*.psd1' | Where-Object { Test-Path -LiteralPath $_ })
     $findings = foreach ($file in $files) {
         $pass = 'UseCorrectCasing'
         try {

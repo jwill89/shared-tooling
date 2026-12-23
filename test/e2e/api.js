@@ -63,6 +63,7 @@ const PEERS_CHECK = 'object_level_authorization'
  * an API's answers, whose errors are where a server says too much.
  */
 const OWN_RULES = [
+  'not-tried',
   'signed-out',
   'turned-away',
   'version-header',
@@ -265,7 +266,7 @@ const CHECK_OF = {
 /** Runs Schemathesis as one user, and returns its report and every answer it got. */
 async function attackAs(name, settings) {
   const { work, users, headers, peers, knownValues, url, seconds, workers, seed } = settings
-  const { endsSession, leaveOut, log } = settings
+  const { operations, endsSession, leaveOut, log } = settings
   const file = (ending) => path.join(work, `${name}.${ending}`)
   const signedIn = Object.entries(users).filter(([, headers]) => Object.keys(headers).length > 0)
   const isPeer = peers.includes(name)
@@ -284,7 +285,9 @@ async function attackAs(name, settings) {
   if (known.length > 0) {
     config.push('[parameters]')
     for (const [index, [parameter]] of known.entries()) {
-      config.push(`${JSON.stringify(parameter)} = { dictionary = "known${String(index)}", probability = 0.9 }`)
+      config.push(
+        `${JSON.stringify(parameter)} = { dictionary = "known${String(index)}", probability = 0.9 }`,
+      )
     }
   }
   if (Object.keys(users[name]).length > 0) {
@@ -299,8 +302,11 @@ async function attackAs(name, settings) {
       config.push(`peers = ${JSON.stringify(peers)}`)
     }
   }
-  const out = [...Object.keys(leaveOut), ...(Object.keys(users[name]).length > 0 ? endsSession : [])]
-  for (const operation of new Set(out)) {
+  const out = new Set([
+    ...Object.keys(leaveOut),
+    ...(Object.keys(users[name]).length > 0 ? endsSession : []),
+  ])
+  for (const operation of out) {
     config.push('[[operations]]', `include-name = ${JSON.stringify(operation)}`, 'enabled = false')
   }
   await writeFile(file('toml'), config.join('\n'))
@@ -349,7 +355,8 @@ async function attackAs(name, settings) {
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
-  return { name, report, answers, said }
+  const toTry = [...operations].filter((operation) => !out.has(operation))
+  return { name, report, answers, said, toTry }
 }
 
 /** An answer as security.js reads one. */
@@ -385,7 +392,7 @@ function signedOut(answers, guardedOnes) {
 }
 
 /** What one user's run found, each as its rule, operation, user and what is wrong. */
-async function found({ name, report, answers }, guardedOnes) {
+async function found({ name, report, answers, toTry }, guardedOnes) {
   const problems = []
   const add = (rule, operation, what) => problems.push({ rule, operation, name, what })
   for (const { type, code, title, operations } of report.failures) {
@@ -401,6 +408,16 @@ async function found({ name, report, answers }, guardedOnes) {
     )
   }
   const byOperation = Map.groupBy(answers, (answer) => answer.operation)
+  // A slow machine can spend all of the time starting Schemathesis, and nothing sent finds nothing.
+  for (const operation of toTry) {
+    if (!byOperation.get(operation)?.some(({ itsOwn }) => itsOwn)) {
+      add(
+        'not-tried',
+        operation,
+        'the run ended before a single request to it; give it more seconds',
+      )
+    }
+  }
   for (const [operation, got] of byOperation) {
     const tried = got.filter(({ itsOwn }) => itsOwn)
     const away = tried.filter(({ status }) => status === 429).length
@@ -492,7 +509,7 @@ export async function attackApi({
     await writeFile(path.join(work, 'openapi.json'), JSON.stringify(given))
     const settings = {
       ...{ work, users, headers, peers, knownValues, url, seconds, workers, seed },
-      ...{ endsSession, leaveOut, log },
+      ...{ operations, endsSession, leaveOut, log },
     }
     const runs = await Promise.all(Object.keys(users).map((name) => attackAs(name, settings)))
 

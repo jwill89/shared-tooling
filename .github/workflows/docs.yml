@@ -156,6 +156,8 @@ jobs:
 
       - name: What visitors can be sent (openapi.public.txt)
         shell: pwsh
+        env:
+          SHARED: ${{ inputs.shared-path }}
         run: |
           & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'What visitors can be sent (openapi.public.txt)' -Command 'pwsh -NoProfile -File "$SHARED/repo/Test-PublicField.ps1" -Path .'
 

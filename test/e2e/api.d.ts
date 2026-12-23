@@ -9,6 +9,7 @@ export type ApiRule =
   | 'content_type_conformance'
   | 'negative_data_rejection'
   | 'object_level_authorization'
+  | 'not-tried'
   | 'signed-out'
   | 'turned-away'
   | 'version-header'

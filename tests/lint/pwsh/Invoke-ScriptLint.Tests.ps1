@@ -29,7 +29,7 @@ BeforeAll {
         'tests/Thing.Tests.ps1' = "BeforeAll {`n    `$want = 1`n}`n`nDescribe 'Thing' {`n    It 'reads it' {`n        `$want | Should -Be 1`n    }`n}`n"
     }
 
-    # A repo tracking the files given, and one tracked file deleted since and one never added.
+    # A repo tracking the files given, and one tracked file deleted since and one git ignores.
     function Initialize-Repo {
         param([System.Collections.IDictionary] $File)
         $all = [ordered]@{}
@@ -39,7 +39,8 @@ BeforeAll {
         $all['gone.ps1'] = "gci`n"
         $repo = Initialize-ScratchRepo -Path (Join-Path $scratch ([guid]::NewGuid().ToString('N').Substring(0, 8))) -File $all
         Remove-Item -LiteralPath (Join-Path $repo 'gone.ps1')
-        Add-ScratchFile -Repo $repo -File @{ 'untracked.ps1' = "gci`n" }
+        Add-ScratchFile -Repo $repo -File @{ 'ignored.ps1' = "gci`n" }
+        Add-Content -LiteralPath (Join-Path $repo '.git/info/exclude') -Value 'ignored.ps1'
         $repo
     }
 
@@ -68,11 +69,19 @@ AfterAll {
 }
 
 Describe 'Invoke-ScriptLint.ps1' -Skip:$noAnalyzer {
-    It 'passes a repo whose tracked scripts have no findings, skipping one deleted and one never added' {
+    It 'passes a repo whose tracked scripts have no findings, skipping one deleted and one git ignores' {
         $run = Invoke-Lint -Parameters @{ Path = (Initialize-Repo -File $clean); AnalyzerVersion = $version }
         $run.Thrown | Should -BeNullOrEmpty -Because $run.Output
         $run.Code | Should -Be 0 -Because $run.Output
         $run.Lines | Should -Be '3 files, 0 findings'
+    }
+
+    It 'lints a script not yet added to git' {
+        $repo = Initialize-Repo -File $clean
+        Add-ScratchFile -Repo $repo -File @{ 'new.ps1' = "gci`n" }
+        $run = Invoke-Lint -Parameters @{ Path = $repo; AnalyzerVersion = $version }
+        $run.Code | Should -Be 1 -Because $run.Output
+        $run.Lines[-1] | Should -Be '4 files, 1 findings'
     }
 
     It 'prints each finding as path:line:col: severity rule: message, and fails' {

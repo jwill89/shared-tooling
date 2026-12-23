@@ -8,6 +8,15 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `task shared:lint:scripts` (`lint/pwsh/Invoke-ScriptLint.ps1`) also lints a script not yet added to git, whose findings used to show first in CI.
+
+### Fixed
+
+- `docs.yml`'s check of `openapi.public.txt` couldn't find its script, so the docs job of every project on 4.11.0 failed.
+- `attackApi` (`test/e2e/api.js`) reports an operation it never sent a request to, as `not-tried`. On a slow machine it could run out of time before it had sent anything, and pass.
+
 ## [4.11.0] - 2026-12-22
 
 ### Added

@@ -67,15 +67,19 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "go couldn't list the packages of $Path."
     }
-    $targets = @(foreach ($line in $packages) {
-            $name, $folder, $files = $line -split '\|'
-            foreach ($file in $files -split ',' | Where-Object { $_ }) {
-                Select-String -LiteralPath (Join-Path $folder $file) -Pattern '^func (Fuzz\w*)\(\w+ \*testing\.F\)' |
-                    ForEach-Object { [pscustomobject]@{ Package = $name; Name = $_.Matches[0].Groups[1].Value } }
+    $targets = [System.Collections.Generic.List[object]]::new()
+    foreach ($line in $packages) {
+        $name, $folder, $files = $line -split '\|'
+        foreach ($file in $files -split ',' | Where-Object { $_ }) {
+            foreach ($found in Select-String -LiteralPath (Join-Path $folder $file) -Pattern '^func (Fuzz\w*)\(\w+ \*testing\.F\)') {
+                $test = $found.Matches[0].Groups[1].Value
+                if ($test -match $Run) {
+                    $targets.Add([pscustomobject]@{ Package = $name; Name = $test })
+                }
             }
-        }) | Where-Object Name -Match $Run
-    $targets = @($targets)
-    if (-not $targets) {
+        }
+    }
+    if (-not $targets.Count) {
         throw "$Path has no fuzz test$(if ($Run -ne '.') { " whose name matches $Run" })."
     }
 
@@ -93,7 +97,9 @@ try {
         }
     }
     if ($failed.Count) {
-        Write-Output '' 'These failed:' ($failed | ForEach-Object { "  $_" })
+        Write-Output ''
+        Write-Output 'These failed:'
+        $failed | ForEach-Object { "  $_" }
         exit 1
     }
     Write-Output "Fuzz tests: $($targets.Count), none found a crash."

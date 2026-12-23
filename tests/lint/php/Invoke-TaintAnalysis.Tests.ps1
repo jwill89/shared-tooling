@@ -6,8 +6,8 @@
 
 BeforeDiscovery {
     $noPhp = -not (Get-Command php -CommandType Application -ErrorAction SilentlyContinue) -or
-        -not (Get-Command composer -ErrorAction SilentlyContinue) -or
-        [version] (php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION;') -lt '8.3.16'
+    -not (Get-Command composer -ErrorAction SilentlyContinue) -or
+    [version] (php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION;') -lt '8.3.16'
 }
 
 BeforeAll {

@@ -7,7 +7,7 @@
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Force
-    $scan = Join-Path $PSScriptRoot '../../repo/Invoke-SecretScan.ps1'
+    $scan = (Resolve-Path (Join-Path $PSScriptRoot '../../repo/Invoke-SecretScan.ps1')).Path
     $goTool = Join-Path (Split-Path -Parent $scan) '../ci/go-tool.sh'
     $scratch = Get-ScratchFolder -Name 'secret-scan-test'
     $null = New-Item -ItemType Directory -Force -Path $scratch
