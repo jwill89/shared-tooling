@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.11.2] - 2026-12-23
+
 ### Fixed
 
 - `attackApi` (`test/e2e/api.js`) with `emptyIsLeftOut` sent an optional list in the address as a value per item, even where the document says it is joined by commas. A server that reads the first value alone then answered a list that was too long, and the attack reported it as `negative_data_rejection`.
@@ -963,7 +965,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...HEAD
+[4.11.2]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...v4.11.2
 [4.11.1]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...v4.11.1
 [4.11.0]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...v4.11.0
 [4.10.2]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...v4.10.2
