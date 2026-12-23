@@ -27,7 +27,15 @@ const DOCUMENT = {
   paths: {
     '/count': {
       get: {
-        parameters: [{ name: 'from', in: 'query', schema: { type: 'integer' } }],
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'integer' } },
+          {
+            name: 'hours',
+            in: 'query',
+            explode: false,
+            schema: { type: ['array', 'null'], items: { type: 'integer' }, maxItems: 3 },
+          },
+        ],
         responses: answers(200, {
           type: 'object',
           properties: { count: { type: 'integer' } },
@@ -151,7 +159,12 @@ async function notesApi(...holes) {
       }
       if (pathname === '/count') {
         if (method !== 'GET') return refuse(405)
-        const from = url.searchParams.getAll('from')
+        const from = url.searchParams.getAll('from').filter((one) => one !== '' || !has('nulls'))
+        // A list joined by commas, of which a server reads the first given and no other.
+        const given = url.searchParams.get('hours') ?? ''
+        const hours = given === '' && has('nulls') ? [] : given.split(',')
+        const listed = hours.length <= 3 && hours.every((one) => /^-?\d+$/.test(one))
+        if (url.searchParams.has('hours') && !listed) return refuse(400)
         if (from.length > 1 || (from.length === 1 && !/^-?\d+$/.test(from[0]))) {
           const trace = 'at /srv/notes/count.js:12:3'
           return refuse(400, has('error-detail') ? trace : undefined)
@@ -308,6 +321,17 @@ const cases = {
     deepStrictEqual(await attack(holes, { users, peers: [], emptyIsLeftOut: true }), [])
     const problems = await attack(holes, { users, peers: [] })
     has(problems, 'negative_data_rejection', 'POST /weather', 'visitor')
+  },
+  'a list that may be nothing is still a list': () => {
+    const typeOf = (schema) => {
+      const operation = { parameters: [{ name: 'q', in: 'query', schema }], responses: {} }
+      const { paths } = openRequests({ paths: { '/notes': { get: operation } } }, true)
+      return paths['/notes'].get.parameters[0].schema.type
+    }
+    deepStrictEqual(typeOf({ type: 'array' }), ['array', 'string'])
+    deepStrictEqual(typeOf({ type: ['array', 'null'] }), ['array', 'null', 'string'])
+    deepStrictEqual(typeOf({ type: 'string' }), ['string'])
+    deepStrictEqual(typeOf(ref('Hours')), undefined)
   },
   'most requests carry a value given for a parameter': async () => {
     const asked = []

@@ -233,7 +233,13 @@ export function openRequests(document, emptyIsLeftOut) {
   for (const { operation } of operationsOf(doc)) {
     for (const parameter of operation.parameters ?? []) {
       if (emptyIsLeftOut && parameter.in === 'query' && !parameter.required && parameter.schema) {
-        parameter.schema = { anyOf: [parameter.schema, { type: 'string', maxLength: 0 }] }
+        const { type } = parameter.schema
+        parameter.schema = {
+          // The types beside the choice too, since Schemathesis reads only those to tell a
+          // list. One it can't tell goes out as a value per item, whatever `explode` says.
+          ...(type && { type: [...new Set([type, 'string'].flat())] }),
+          anyOf: [parameter.schema, { type: 'string', maxLength: 0 }],
+        }
       }
     }
     for (const [kind, { schema }] of Object.entries(operation.requestBody?.content ?? {})) {

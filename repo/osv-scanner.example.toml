@@ -16,15 +16,19 @@
 #   effectiveUntil = 2030-01-31
 #   reason = "Build tooling only (example-build); the fix, example 2.0.1, is outside its ^1.4.0."
 
-# glob's and minimatch's advisories need no entry. Their old copies come with js-beautify 2
-# (through @vue/test-utils) and workbox-build 7 (through vite-plugin-pwa), whose ranges take
-# no fixed release, so package.json overrides them, for whichever of the two the lockfile has:
+# domutils', glob's and minimatch's advisories need no entry. Their old copies come with
+# htmlparser2 9 (through lint/web's postcss-html), js-beautify 2 (through @vue/test-utils) and
+# workbox-build 7 (through vite-plugin-pwa), whose ranges take no fixed release, so
+# package.json overrides them, for whichever of the three the lockfile has:
 #
 #   "overrides": {
+#     "htmlparser2": { "domutils": "^4.1.0" },
 #     "js-beautify": { "editorconfig": "^4.0.3", "glob": "^14.0.6" },
 #     "workbox-build": { "glob": "^14.0.6" }
 #   }
 #
+# postcss-html uses only htmlparser2's parser, which never calls domutils. Override domutils
+# there, not htmlparser2: postcss-html counts on where version 9 says an attribute ends.
 # Only js-beautify's command line loads its two, which @vue/test-utils never runs, and
 # workbox-build calls only globSync, which glob 14 keeps. Override glob there, never minimatch
 # alone: glob 11 finds no files with minimatch 11, so the service worker's precache comes out

@@ -8,6 +8,14 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- `attackApi` (`test/e2e/api.js`) with `emptyIsLeftOut` sent an optional list in the address as a value per item, even where the document says it is joined by commas. A server that reads the first value alone then answered a list that was too long, and the attack reported it as `negative_data_rejection`.
+
+### Security
+
+- `repo/osv-scanner.example.toml` gives the `package.json` override that clears domutils' six advisories of 22 December 2026 (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr and four more), which every project with `lint/web` has through postcss-html. Only linting reaches it. A project adds the override itself, since npm reads overrides from the project's own `package.json` alone.
+
 ## [4.11.1] - 2026-12-22
 
 ### Changed

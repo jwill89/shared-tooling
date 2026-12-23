@@ -79,5 +79,10 @@
   "devDependencies": {
     "vue": "^3.5.47",
     "vue-tsc": "^3.4.1"
+  },
+  "overrides": {
+    "htmlparser2": {
+      "domutils": "^4.1.0"
+    }
   }
 }
