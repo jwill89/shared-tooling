@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.11.1] - 2026-12-22
+
 ### Changed
 
 - `task shared:lint:scripts` (`lint/pwsh/Invoke-ScriptLint.ps1`) also lints a script not yet added to git, whose findings used to show first in CI.
@@ -953,7 +955,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...HEAD
+[4.11.1]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...v4.11.1
 [4.11.0]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...v4.11.0
 [4.10.2]: https://github.com/jwill89/shared-tooling/compare/v4.10.1...v4.10.2
 [4.10.1]: https://github.com/jwill89/shared-tooling/compare/v4.10.0...v4.10.1
