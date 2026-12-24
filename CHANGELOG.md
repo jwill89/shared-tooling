@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.13.0] - 2026-12-24
+
 ### Added
 
 - `ci/Get-Dalamud.ps1` fetches the Dalamud files a plugin compiles against, held to one Dalamud release by its checksum. A project whose own workflow fetches `latest.zip` can call it instead.
@@ -1011,7 +1013,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.12.1...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.13.0...HEAD
+[4.13.0]: https://github.com/jwill89/shared-tooling/compare/v4.12.1...v4.13.0
 [4.12.1]: https://github.com/jwill89/shared-tooling/compare/v4.12.0...v4.12.1
 [4.12.0]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...v4.12.0
 [4.11.2]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...v4.11.2
