@@ -20,8 +20,9 @@
     `task shared:repo:sync` installs runs it. Without, it reads every commit, as the shared
     docs.yml workflow runs it, which checks out the whole history for it.
 
-    gitleaks is built from source at the version given (ci/go-tool.sh, or go run on
-    Windows), so it needs Go, except on the self-hosted runners, whose image holds the build.
+    gitleaks is built from source at the version given, once, into the user's cache folder,
+    and later runs use that build as it is, so a commit doesn't wait on Go. Only that first
+    run needs Go, and none does on the self-hosted runners, whose image holds the build.
 
 .PARAMETER Path
     The repo. Defaults to the current folder.
@@ -49,21 +50,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'GoTool.psm1') -Force
 
-$tool = "github.com/zricethezav/gitleaks/v8@v$Version"
 # gitleaks looks for .gitleaksignore in the folder it runs from unless told where.
 $arguments = @('git', '--no-banner', '--verbose', '--redact=100', '--gitleaks-ignore-path', $Path)
 $arguments += $Staged ? @('--pre-commit', '--staged', '--log-level', 'warn') : @('--log-level', 'info')
 $arguments += $Path
 
-if ($IsWindows) {
-    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-        throw 'Go is not on PATH: gitleaks is built with go run. Install Go (https://go.dev/dl/) and try again.'
-    }
-    go run $tool @arguments
-} else {
-    bash (Join-Path -Path $PSScriptRoot -ChildPath '../ci/go-tool.sh') $tool @arguments
-}
+$gitleaks = Install-GoTool -Name gitleaks -Program gitleaks -Package github.com/zricethezav/gitleaks/v8 -Version "v$Version"
+& $gitleaks @arguments
 $code = $LASTEXITCODE
 if ($code -ne 0) {
     $what = $Staged ? 'the staged changes' : "$Path's history"

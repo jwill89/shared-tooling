@@ -117,3 +117,9 @@ tasks:
     desc: Set up the self-hosted runners on this machine - the WSL distro with Docker, the config and the task that runs them
     cmds:
       - pwsh -NoProfile -Command "Import-Module ./runner/CiRunner.psm1; Install-CiRunner"
+
+  runner:token:
+    desc: Save a GitHub token of the runners' own, limited to the repos they serve, for them to use in place of gh's (it asks for the token)
+    interactive: true
+    cmds:
+      - pwsh -NoProfile -Command "Import-Module ./runner/CiRunner.psm1; Set-CiToken"

@@ -1,39 +1,24 @@
 #Requires -Version 7.6
 # repo/Invoke-SecretScan.ps1, run in this process on a scratch folder whose path holds a space
-# and a letter outside ASCII, with stand-ins for go (on Windows, where the script runs
-# gitleaks with go run) and bash (elsewhere, where it runs ci/go-tool.sh), each recording its
-# arguments and exiting as a case sets. Each case checks the arguments gitleaks got and the
-# error the script stopped with.
+# and a letter outside ASCII, with stand-ins for Install-GoTool, recording the build it is
+# asked for, and for the gitleaks it returns, recording its arguments and exiting as a case
+# sets. Each case checks both and the error the script stopped with.
 
 BeforeAll {
     Import-Module (Join-Path $PSScriptRoot '../Scratch.psm1') -Force
     $scan = (Resolve-Path (Join-Path $PSScriptRoot '../../repo/Invoke-SecretScan.ps1')).Path
-    $goTool = Join-Path (Split-Path -Parent $scan) '../ci/go-tool.sh'
     $scratch = Get-ScratchFolder -Name 'secret-scan-test'
     $null = New-Item -ItemType Directory -Force -Path $scratch
 
     $fake = @{}
-    function go {
-        $fake.Ran = 'go'
+    function Install-GoTool {
+        param([string]$Name, [string]$Program, [string]$Package, [string]$Version)
+        $fake.Asked = "$Name, $Program from $Package@$Version"
+        'Invoke-GitleaksBuild'
+    }
+    function Invoke-GitleaksBuild {
         $fake.Arguments = @($args | ForEach-Object { "$_" })
         $global:LASTEXITCODE = $fake.Code
-    }
-    function bash {
-        $fake.Ran = 'bash'
-        $fake.Arguments = @($args | ForEach-Object { "$_" })
-        $global:LASTEXITCODE = $fake.Code
-    }
-
-    # The arguments gitleaks itself gets, after go run's or go-tool.sh's own.
-    function Get-GitleaksArgument {
-        if ($IsWindows) {
-            $fake.Ran | Should -Be 'go'
-            $fake.Arguments[0..1] | Should -Be @('run', 'github.com/zricethezav/gitleaks/v8@v8.30.1')
-        } else {
-            $fake.Ran | Should -Be 'bash'
-            $fake.Arguments[0..1] | Should -Be @($goTool, 'github.com/zricethezav/gitleaks/v8@v8.30.1')
-        }
-        $fake.Arguments[2..($fake.Arguments.Count - 1)]
     }
 
     # Runs the script in this process; returns the error it stopped with.
@@ -54,18 +39,23 @@ AfterAll {
 Describe 'Invoke-SecretScan.ps1' {
     BeforeEach {
         $fake.Code = 0
-        $fake.Ran = $null
+        $fake.Asked = $null
         $fake.Arguments = $null
     }
 
     It 'reads every commit of the repo, listing what it finds without the value, under the repo''s .gitleaksignore' {
         Invoke-Scan | Should -BeNullOrEmpty
-        Get-GitleaksArgument | Should -Be @('git', '--no-banner', '--verbose', '--redact=100', '--gitleaks-ignore-path', $scratch, '--log-level', 'info', $scratch)
+        $fake.Arguments | Should -Be @('git', '--no-banner', '--verbose', '--redact=100', '--gitleaks-ignore-path', $scratch, '--log-level', 'info', $scratch)
+    }
+
+    It 'runs the build of the release given' {
+        Invoke-Scan | Should -BeNullOrEmpty
+        $fake.Asked | Should -BeExactly 'gitleaks, gitleaks from github.com/zricethezav/gitleaks/v8@v8.30.1'
     }
 
     It 'reads only the staged changes with -Staged' {
         Invoke-Scan -Staged | Should -BeNullOrEmpty
-        Get-GitleaksArgument | Should -Be @('git', '--no-banner', '--verbose', '--redact=100', '--gitleaks-ignore-path', $scratch, '--pre-commit', '--staged', '--log-level', 'warn', $scratch)
+        $fake.Arguments | Should -Be @('git', '--no-banner', '--verbose', '--redact=100', '--gitleaks-ignore-path', $scratch, '--pre-commit', '--staged', '--log-level', 'warn', $scratch)
     }
 
     It 'fails when gitleaks does, saying what to do with <Name>' -ForEach @(

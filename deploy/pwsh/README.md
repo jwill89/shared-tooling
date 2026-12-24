@@ -378,6 +378,33 @@ When the file is already in place, enabled and alone on its names, the deploy ru
 
 `Install-ServiceBinary -VhostPath` is still taken from deploys written before the file was named after the service, for a `.conf` file in `sites-available`. Certbot never edits these files; [deploy-and-ops.md](../../standards/deploy-and-ops.md#apache-and-cloudflare) says what to do if it does.
 
+### A name that isn't a site's
+
+Apache gives a request for a name none of its vhosts holds, or for the bare address, to the first vhost it read for that port, so one of the sites answers for every name pointed at the host. A vhost read before the others refuses them instead. The host has it once, whatever sites it holds, in `/etc/apache2/sites-available/000-default.conf`, whose name puts it first:
+
+```apache
+# Answers for every name that isn't a site's own, and refuses it.
+<VirtualHost *:80>
+    ServerName default.invalid
+    <Location "/">
+        Require all denied
+    </Location>
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName default.invalid
+    SSLEngine on
+    # The host's own certificate, which names no site (Ubuntu's ssl-cert package).
+    SSLCertificateFile /etc/ssl/certs/ssl-cert-snakeoil.pem
+    SSLCertificateKeyFile /etc/ssl/private/ssl-cert-snakeoil.key
+    <Location "/">
+        Require all denied
+    </Location>
+</VirtualHost>
+```
+
+`apachectl -S` lists each port's default server, which should be `default.invalid` from this file on both, and every name each vhost holds: check that each site's names, `www` among them, are in its own vhost before turning this one on. Then, on the host, as root: `a2ensite 000-default && apachectl configtest && systemctl reload apache2`.
+
 ## Moving a site to another PHP
 
 `Install-HostConfig` moves a site's pool when `-PhpVersion` names another PHP than the one that runs it. PHP-FPM won't start on a socket another process listens on, and every site's pool ends with it, so the old PHP's copy goes and that PHP-FPM reloads first, and the new one reloads once the socket is free. The site answers 503 in between, for less than a second. A failure, a retry and `Restore-HostConfig` take the pool back the same way. A PHP-FPM left with no pool is stopped, since it can't run without one.

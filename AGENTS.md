@@ -116,10 +116,11 @@ A trap marked *(plink)* applies only to the deploy module's plink transport, and
 
 ### A release
 
-1. Everything the release changes is noted under Unreleased, and `task check` passes, which replays the deploy module's remote shell in WSL.
-2. The owner commits on a clean `main`, then runs `task release -- X.Y.Z`. It refuses a dirty tree, another branch, a tag that exists, a version not above the current one, or an empty Unreleased; otherwise it sets the version in `VERSION`, in `lint/web`'s and `test/a11y`'s `package.json` and lockfiles and in the module's manifest, turns Unreleased into the release's dated section with its compare links, commits, and tags.
-3. The owner pushes both by name: `git push origin main vX.Y.Z`.
-4. Each project takes it when it's ready, with `task shared:update -- vX.Y.Z`.
+1. Dalamud's newest release is the one `ci/Get-Dalamud.ps1` holds to: `gh api 'repos/goatcorp/dalamud-distrib/commits?path=latest.zip&per_page=1' --jq '.[0].sha, .[0].commit.message'` names the commit that carries it, and `curl -fsSL https://raw.githubusercontent.com/goatcorp/dalamud-distrib/<commit>/latest.zip | sha256sum` its checksum.
+2. Everything the release changes is noted under Unreleased, and `task check` passes, which replays the deploy module's remote shell in WSL.
+3. The owner commits on a clean `main`, then runs `task release -- X.Y.Z`. It refuses a dirty tree, another branch, a tag that exists, a version not above the current one, or an empty Unreleased; otherwise it sets the version in `VERSION`, in `lint/web`'s and `test/a11y`'s `package.json` and lockfiles and in the module's manifest, turns Unreleased into the release's dated section with its compare links, commits, and tags.
+4. The owner pushes both by name: `git push origin main vX.Y.Z`.
+5. Each project takes it when it's ready, with `task shared:update -- vX.Y.Z`.
 
 ## Version holds
 

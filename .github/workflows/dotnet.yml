@@ -29,8 +29,12 @@ on:
         description: Fetch the Dalamud files a plugin compiles against, which only XIVLauncher installs.
         type: boolean
         default: true
+      dalamud-url:
+        description: Another Dalamud archive than the one this release holds to (ci/Get-Dalamud.ps1), with its dalamud-sha256.
+        type: string
+        default: ''
       dalamud-sha256:
-        description: The SHA-256 the Dalamud archive must have. Empty takes whatever latest.zip holds; a checksum pins it, so each Dalamud release then needs its new one.
+        description: The SHA-256 the archive at dalamud-url must have.
         type: string
         default: ''
       warnings-as-errors:
@@ -74,18 +78,17 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/packages.lock.json', '**/global.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      # Tracking `latest` means an upstream Dalamud API bump can turn this red, which is
-      # the cue to raise the plugin's DalamudApiLevel. A dalamud-sha256 holds it to one
-      # archive instead.
+      # One Dalamud, checked before it is unpacked, so the files a build runs are the same
+      # each time. A release moves it, and one with a new API level turns this red: the cue
+      # to raise the plugin's DalamudApiLevel.
       - name: Dalamud
         if: inputs.dalamud
         shell: pwsh
         env:
+          DALAMUD_URL: ${{ inputs.dalamud-url }}
           DALAMUD_SHA256: ${{ inputs.dalamud-sha256 }}
         run: |
-          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Dalamud' -Command 'curl -fsSL -o "$RUNNER_TEMP/dalamud.zip" https://goatcorp.github.io/dalamud-distrib/latest.zip && { [ -z "$DALAMUD_SHA256" ] || echo "$DALAMUD_SHA256  $RUNNER_TEMP/dalamud.zip" | sha256sum -c -; } && unzip -q "$RUNNER_TEMP/dalamud.zip" -d "$RUNNER_TEMP/dalamud"'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "DALAMUD_HOME=$env:RUNNER_TEMP/dalamud"
+          & "$env:CI_TOOLS/Invoke-CiCheck.ps1" -Name 'Dalamud' -Command 'pwsh -NoProfile -File "$CI_TOOLS/Get-Dalamud.ps1" -Destination "$RUNNER_TEMP/dalamud" -Url "$DALAMUD_URL" -Sha256 "$DALAMUD_SHA256"'
 
       - name: Build
         env:

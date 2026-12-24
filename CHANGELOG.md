@@ -8,6 +8,18 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `ci/Get-Dalamud.ps1` fetches the Dalamud files a plugin compiles against, held to one Dalamud release by its checksum. A project whose own workflow fetches `latest.zip` can call it instead.
+- `task runner:token` gives the self-hosted runners a GitHub token of their own, limited to the repos they serve, in place of `gh`'s, which can do everything you can. [A token of their own](runner/README.md#a-token-of-their-own) has the steps. `task shared:runner:status` says which one they use and when it ends.
+- The standards ask the host for a vhost that refuses every name that isn't a site's own ([A name that isn't a site's](deploy/pwsh/README.md#a-name-that-isnt-a-sites) has the file).
+
+### Changed
+
+- `dotnet.yml` builds a plugin against the one Dalamud release `ci/Get-Dalamud.ps1` holds to, 15.0.4.3, and checks the archive before it unpacks it, where it took whatever `latest.zip` held that day. A new Dalamud reaches a project's CI with a release of these files; `dalamud-url` with `dalamud-sha256` names another until then. A `dalamud-sha256` alone, which held `latest.zip`, now needs its `dalamud-url`.
+- The standards say a name that only repeats the project's own, such as its unit or its log file, may be written out in a public repo.
+- The pre-commit hook `task shared:repo:sync` installs, and `task shared:secrets` with it, builds gitleaks once for each release and reuses that build. It went through `go run` before, which checked the build at every commit and, whenever Go moved to a new version, held a commit for half a minute while it built gitleaks again.
+
 ## [4.12.1] - 2026-12-24
 
 ### Changed

@@ -22,6 +22,8 @@ $script:StoppingPath = Join-Path $script:StateDir 'supervisor.stopping'
 # The limits the last start set (Set-CiLimit), which task shared:ci:share reads.
 $script:LimitsPath = Join-Path $script:StateDir 'limits.json'
 $script:LogDir = Join-Path $script:StateDir 'logs'
+# The scalers' own GitHub token, encrypted for this Windows account (Set-CiToken).
+$script:TokenPath = Join-Path $script:StateDir 'github-token.json'
 $script:TaskName = 'CI runners'
 $script:JobImage = 'ci-runner'
 $script:ScalerImage = 'ci-scaler'
@@ -921,12 +923,113 @@ function Update-CiToolchain {
 }
 
 function Get-CiToken {
-    # The token gh holds now, so a sign-in again reaches a scaler at its next start.
+    # The scalers' own token (Set-CiToken), or without one, the token gh holds now, so a
+    # sign-in again reaches a scaler at its next start.
+    if (Test-Path -LiteralPath $script:TokenPath) {
+        $kept = Get-Content -Raw -LiteralPath $script:TokenPath | ConvertFrom-Json
+        if ($kept.Ends -and [datetime]::UtcNow -ge $kept.Ends) {
+            throw "The runners' GitHub token ended on $($kept.Ends.ToString('yyyy-MM-dd')). Make another and save it with task runner:token (runner/README.md, A token of their own)."
+        }
+        try {
+            return ($kept.Token | ConvertTo-SecureString | ConvertFrom-SecureString -AsPlainText).Trim()
+        } catch {
+            throw "The runners' GitHub token in $script:TokenPath can't be read by this account; save it again with task runner:token. $_"
+        }
+    }
     $token = gh auth token 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "gh has no token to give the scaler; sign in with gh auth login. $token"
     }
     return "$token".Trim()
+}
+
+<#
+.SYNOPSIS
+    Saves a GitHub token for the scalers to use in place of gh's, which can do everything
+    you can: one limited to the repos the runners serve.
+
+.DESCRIPTION
+    Asks for the token without showing it, tries it on each repo of the config by asking
+    GitHub for a runner's registration (which lapses unused within the hour), and saves it
+    encrypted for this Windows account in %USERPROFILE%\.ci-runner\github-token.json. A
+    token GitHub refuses for any of the repos isn't saved. The scalers take it at their
+    next start. runner/README.md says how to make one.
+
+.PARAMETER Token
+    The token; asked for when left out.
+
+.PARAMETER ConfigPath
+    The config; defaults to %USERPROFILE%\.ci-runner\runners.psd1.
+
+.PARAMETER Remove
+    Forgets the saved token, so the scalers go back to gh's.
+
+.EXAMPLE
+    Import-Module ./runner/CiRunner.psm1; Set-CiToken
+#>
+function Set-CiToken {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [securestring] $Token,
+        [string] $ConfigPath = $script:DefaultConfigPath,
+        [switch] $Remove
+    )
+    if ($Remove) {
+        if ((Test-Path -LiteralPath $script:TokenPath) -and $PSCmdlet.ShouldProcess($script:TokenPath, 'Remove the token')) {
+            Remove-Item -LiteralPath $script:TokenPath
+            Write-Host "Removed. The scalers use gh's token from their next start."
+        }
+        return
+    }
+    $config = Read-CiConfig -Path $ConfigPath
+    $repos = @(@($config.Repos) + @($config.WindowsRepos) | Where-Object { $_ } | Sort-Object -Unique)
+    if (-not $Token) {
+        $Token = Read-Host -AsSecureString -Prompt 'Paste the token (it isn''t shown), then press Enter'
+    }
+    $plain = ($Token | ConvertFrom-SecureString -AsPlainText).Trim()
+    if (-not $plain) {
+        throw 'No token was given.'
+    }
+
+    $ends = ''
+    $before = $env:GH_TOKEN
+    try {
+        $env:GH_TOKEN = $plain
+        $refused = foreach ($repo in $repos) {
+            # The answer holds the registration's own token, so only its status and date are read.
+            $answer = gh api -i -X POST "repos/$($config.Owner)/$repo/actions/runners/registration-token" 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                $repo
+                continue
+            }
+            if ("$($answer -join "`n")" -match '(?im)^github-authentication-token-expiration:\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') {
+                $ends = $Matches[1]
+            }
+        }
+    } finally {
+        if ($null -eq $before) { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue } else { $env:GH_TOKEN = $before }
+    }
+    if ($refused) {
+        throw ("GitHub refused the token for $(@($refused) -join ', '), so it wasn't saved. It needs Administration, read and write, on each repo " +
+            'the runners serve (runner/README.md, A token of their own).')
+    }
+    if ($PSCmdlet.ShouldProcess($script:TokenPath, 'Save the token, encrypted for this Windows account')) {
+        New-Item -ItemType Directory -Force -Path $script:StateDir | Out-Null
+        [ordered]@{
+            Token = $Token | ConvertFrom-SecureString
+            Ends  = if ($ends) { [datetime]::SpecifyKind([datetime]::ParseExact($ends, 'yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture), 'Utc') } else { $null }
+        } | ConvertTo-Json | Set-Content -LiteralPath $script:TokenPath
+        Write-Host "Saved, and it reaches all $($repos.Count) repos. $(if ($ends) { "It ends on $($ends.Substring(0, 10)). " })Stop and start the runners to use it."
+    }
+}
+
+function Get-CiTokenNote {
+    # What the status says of the token the scalers use.
+    if (-not (Test-Path -LiteralPath $script:TokenPath)) {
+        return "GitHub token: gh's, which can do everything you can; task runner:token saves a limited one."
+    }
+    $ends = (Get-Content -Raw -LiteralPath $script:TokenPath | ConvertFrom-Json).Ends
+    return "GitHub token: the runners' own$(if (-not $ends) { '' } elseif ($ends -le [datetime]::UtcNow) { ", which ended on $($ends.ToString('yyyy-MM-dd')): make another" } else { ", until $($ends.ToString('yyyy-MM-dd'))" })."
 }
 
 function Get-CiScalerSetting {
@@ -1414,7 +1517,7 @@ function Install-CiRunner {
         [switch] $NoTask
     )
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        throw 'The GitHub CLI (gh) is not on PATH; the scaler signs in to GitHub with its token.'
+        throw 'The GitHub CLI (gh) is not on PATH; the runners ask GitHub about the repos with it.'
     }
 
     if (-not (Test-CiDistro -Distro $Distro) -and $PSCmdlet.ShouldProcess($Distro, 'Install Ubuntu 24.04 as a WSL distro')) {
@@ -1486,8 +1589,8 @@ function Install-CiRunner {
        in, and the scaler's image, where either isn't built yet; a new job image takes its
        tag, and reaches a job, only once toolchains.sh has checked it. With WindowsRepos,
        readies the Windows runner and builds the Windows scaler too.
-    4. Runs the scaler (scaler/) in a container with gh's token, and starts it again if it
-       stops. It holds a long poll open on each repo's scale set and starts a runner's
+    4. Runs the scaler (scaler/) in a container with the token Set-CiToken saved, or gh's
+       without one, and starts it again if it stops. It holds a long poll open on each repo's scale set and starts a runner's
        container for each job GitHub assigns it, up to MaxJobs at once across the repos.
        With WindowsRepos, runs the Windows scaler beside it the same way.
     5. Every 30 seconds, hands the jobs' file cache back to Windows as it goes unread
@@ -1924,6 +2027,7 @@ function Get-CiRunnerStatus {
     $config = Read-CiConfig -Path $ConfigPath
     $loop = Get-CiLoop
     Write-Host "Runner loop: $(if ($loop) { "running as process $($loop.Id)" } else { 'not running' }). Logs: $script:LogDir"
+    Write-Host (Get-CiTokenNote)
     if ($config.WindowsRepos) {
         $windows = @(Get-Process -Name 'scaler-*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($script:WindowsDir, [StringComparison]::OrdinalIgnoreCase) })
         $jobs = @(Get-CiWindowsJob)
@@ -1979,4 +2083,4 @@ function Get-CiRunnerStatus {
 
 #endregion
 
-Export-ModuleMember -Function Install-CiRunner, Start-CiRunner, Stop-CiRunner, Wait-CiRunner, Wait-CiIdleStop, Get-CiRunnerStatus
+Export-ModuleMember -Function Install-CiRunner, Start-CiRunner, Stop-CiRunner, Wait-CiRunner, Wait-CiIdleStop, Get-CiRunnerStatus, Set-CiToken

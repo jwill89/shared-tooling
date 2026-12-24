@@ -12,6 +12,10 @@
 #                  with gh mocked: it deregisters only this machine's runners, lists the
 #                  ones GitHub keeps as running a job in one warning, and warns apart for
 #                  any other refusal
+#   Set-CiToken, Get-CiToken, Get-CiTokenNote
+#                  with gh mocked: a token GitHub takes for every repo is kept, not as it
+#                  is written, and is what the scalers get; one it refuses for a repo isn't;
+#                  one that has ended stops a start; and without one gh's is used
 #   Invoke-CiProcess
 #                  on this PowerShell as the program: output, standard input and the exit
 #                  code come through, and a program past its time limit is killed with its
@@ -236,6 +240,93 @@ Describe 'Remove-CiGitHubRunner' {
 
     It 'warns nothing else' {
         $warnings | Should -HaveCount 2
+    }
+}
+
+Describe 'Set-CiToken' {
+    BeforeAll {
+        $tokenPath = & $module { $script:TokenPath }
+        $asked = [System.Collections.Generic.List[string]]::new()
+        $github = @{ Refuse = ''; Ends = '2099-05-06 07:08:09 UTC' }
+        # gh as GitHub answers: a registration for each repo the token reaches, with the
+        # token's end among the headers. It notes which repo was asked about, and as whom.
+        Mock gh -ModuleName CiRunner {
+            $code = 0
+            if ($args[0] -eq 'auth') {
+                'gho_everything'
+            } else {
+                $repo = ($args[-1] -split '/')[2]
+                $asked.Add("$repo $env:GH_TOKEN")
+                if ($repo -eq $github.Refuse) {
+                    $code = 1
+                    'gh: Resource not accessible by personal access token (HTTP 403)'
+                } else {
+                    'HTTP/2.0 201 Created'
+                    if ($github.Ends) { "Github-Authentication-Token-Expiration: $($github.Ends)" }
+                    ''
+                    '{"token":"AREGISTRATION"}'
+                }
+            }
+            Set-Variable -Name LASTEXITCODE -Value $code -Scope Global
+        }
+        $tokenConfig = Join-Path $scratch 'token.psd1'
+        Set-Content -LiteralPath $tokenConfig -Value "@{`n    Owner = 'owner'`n    Repos = @('app', 'site')`n    WindowsRepos = @('app')`n}"
+        $savedToken = $env:GH_TOKEN
+
+        function Save-Token {
+            # As pasted, with a space caught at the end.
+            $typed = [securestring]::new()
+            'github_pat_limited '.ToCharArray() | ForEach-Object { $typed.AppendChar($_) }
+            Get-Thrown { Set-CiToken -Token $Token -ConfigPath $Config } @{ Token = $typed; Config = $tokenConfig }
+        }
+        function Get-Used { InModuleScope CiRunner { Get-CiToken } }
+        function Get-Note { InModuleScope CiRunner { Get-CiTokenNote } }
+    }
+
+    BeforeEach {
+        $asked.Clear()
+        $github.Refuse = ''
+        $github.Ends = '2099-05-06 07:08:09 UTC'
+        $env:GH_TOKEN = 'mine'
+        Remove-Item -LiteralPath $tokenPath -ErrorAction SilentlyContinue
+    }
+
+    AfterAll {
+        $env:GH_TOKEN = $savedToken
+        if (-not $savedToken) { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $tokenPath -ErrorAction SilentlyContinue
+    }
+
+    It 'keeps one that reaches every repo, which the scalers then get' {
+        Save-Token | Should -BeNullOrEmpty
+        $asked | Should -Be 'app github_pat_limited', 'site github_pat_limited'
+        $env:GH_TOKEN | Should -Be 'mine'
+        Get-Content -Raw -LiteralPath $tokenPath | Should -Not -Match 'github_pat|AREGISTRATION'
+        Get-Used | Should -Be 'github_pat_limited'
+        Get-Note | Should -Be "GitHub token: the runners' own, until 2099-05-06."
+    }
+
+    It 'keeps none that a repo refuses' {
+        $github.Refuse = 'site'
+        Save-Token | Should -BeLike 'GitHub refused the token for site, *Administration*'
+        Test-Path -LiteralPath $tokenPath | Should -BeFalse
+        Get-Used | Should -Be 'gho_everything'
+        Get-Note | Should -BeLike "GitHub token: gh's,*"
+    }
+
+    It 'stops a start on one that has ended' {
+        $github.Ends = '2020-01-02 00:00:00 UTC'
+        $null = Save-Token
+        Get-Thrown { Get-CiToken } | Should -BeLike "*ended on 2020-01-02*runner:token*"
+        Get-Note | Should -BeLike '*ended on 2020-01-02: make another.'
+    }
+
+    It 'takes one with no end, and forgets one' {
+        $github.Ends = ''
+        Save-Token | Should -BeNullOrEmpty
+        Get-Note | Should -Be "GitHub token: the runners' own."
+        Get-Thrown { Set-CiToken -Remove } | Should -BeNullOrEmpty
+        Get-Used | Should -Be 'gho_everything'
     }
 }
 
