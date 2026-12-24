@@ -17,7 +17,8 @@ BeforeAll {
     $source = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "dalamud-$([guid]::NewGuid())")
     $archive = Join-Path $source 'latest.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($files, $archive)
-    $address = ([uri]$archive).AbsoluteUri
+    # Named as absolute: a cast alone takes a path on Linux for a relative address, and gives none.
+    $address = [uri]::new($archive, [UriKind]::Absolute).AbsoluteUri
     $sum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     $folder = Join-Path $scratch 'dalamud'
     $jobEnv = Join-Path $scratch 'github-env'
