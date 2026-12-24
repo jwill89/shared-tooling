@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.12.1] - 2026-12-24
+
 ### Changed
 
 - `php.yml` tests on PHP 8.6 when a project names no `php-version`, where it was 8.5.
@@ -997,7 +999,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.12.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.12.1...HEAD
+[4.12.1]: https://github.com/jwill89/shared-tooling/compare/v4.12.0...v4.12.1
 [4.12.0]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...v4.12.0
 [4.11.2]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...v4.11.2
 [4.11.1]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...v4.11.1
