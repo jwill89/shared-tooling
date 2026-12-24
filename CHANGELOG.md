@@ -8,6 +8,14 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Changed
+
+- `php.yml` tests on PHP 8.6 when a project names no `php-version`, where it was 8.5.
+- The self-hosted runners' job image no longer holds Python 3.14, which no project uses. A project that names it gets it downloaded in each job.
+- The standards ask a systemd unit for an empty `CapabilityBoundingSet=` and a `UMask=`, a PHP-FPM pool to keep errors off the page, and the rule that refuses PHP in a writable folder to cover `.phtml` and `.phar` ([The vhost](deploy/pwsh/README.md#the-vhost) has the new one).
+- The standards leave a request's size to the app. Apache's `LimitRequestBody` doesn't hold a request it passes to a service or to PHP-FPM, so a vhost that sets it for one can drop the line.
+- [Moving a site to another PHP](deploy/pwsh/README.md#moving-a-site-to-another-php) has the last step, pointing Apache's own handler at the new PHP and turning the old PHP-FPM off.
+
 ## [4.12.0] - 2026-12-23
 
 ### Added

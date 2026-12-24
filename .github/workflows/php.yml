@@ -21,7 +21,7 @@ on:
       php-version:
         description: The PHP version, as the server runs it.
         type: string
-        default: '8.5'
+        default: '8.6'
       extensions:
         description: The ext-* composer.json requires.
         type: string

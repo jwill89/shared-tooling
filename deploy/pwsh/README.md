@@ -348,13 +348,20 @@ A folder under the document root that the site's account writes in gets a block 
     <Directory "/var/www/example/public/media">
         Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
         AllowOverride None
-        <FilesMatch "\.php$">
+        <FilesMatch "\.ph(ar|p|tml)$">
             Require all denied
         </FilesMatch>
     </Directory>
 ```
 
-The path is the one Apache walks: a link in `public/` is named by the link, not by what it points at.
+The path is the one Apache walks: a link in `public/` is named by the link, not by what it points at. The names are the ones Debian's own handler (`/etc/apache2/conf-available/php<version>-fpm.conf`) sends to PHP, which the site's `SetHandler` above doesn't replace for `.phar` and `.phtml`.
+
+A limit on a request's size belongs in the app. `LimitRequestBody` holds only the files Apache serves itself: it passes a request of any size on to a service behind `ProxyPass` and to PHP-FPM. In front of PHP, a rewrite rule in the site's `.htaccess` can refuse one by its size:
+
+```apache
+    RewriteCond expr "%{HTTP:Content-Length} -gt 1048576 || -n %{HTTP:Transfer-Encoding}"
+    RewriteRule ^ - [R=413,L]
+```
 
 The name after `fcgi://` is the site's, since Apache keeps one worker per name. Apache needs `mod_ssl`, `mod_headers`, `mod_remoteip` and, for a service, `mod_proxy_http`, or `mod_proxy_fcgi` for PHP.
 
@@ -386,6 +393,8 @@ The deploy refuses, naming the command, while `opcache.validate_permission` or t
 In the project, in one commit, change the version everywhere it is named: `-PhpVersion` and any other line of the deploy script (search it for the old one, as in `php-fpm8.5` or `/etc/php/8.5`), `composer.json` (`require.php` and `config.platform.php`), the CI job's `php-version`, and the service and log names in its docs. The pool's socket path has no version in it and stays as it is, so the vhost doesn't change.
 
 Cron jobs, workers and deploy hooks run the host's plain `php`, which the pool doesn't change. Name the version in a site's own as it moves (`/usr/bin/php8.6`), or switch plain `php` once every site has moved.
+
+Apache runs a `.php` file no vhost sends to a pool with the handler Debian's package turned on, which names one PHP. Once every site has moved, point it at the new one: `a2disconf php8.5-fpm`, `a2enconf php8.6-fpm`, then `apachectl configtest` and a reload. After that nothing uses the old PHP-FPM, and `systemctl disable --now php8.5-fpm` turns it off. Turn it on again before rolling a site back to a version from before its move.
 
 ## A deploy script on the module
 
@@ -626,6 +635,9 @@ pm = ondemand
 pm.max_children = 4
 pm.process_idle_timeout = 20s
 pm.max_requests = 500
+; An error goes to the log and never onto the page, whatever the host's own settings say.
+php_admin_flag[display_errors] = off
+php_admin_flag[log_errors] = on
 ```
 
 ```text

@@ -74,7 +74,7 @@ The job image holds the toolchains the shared workflows set up, each where its s
 | Go | 1.27.5 | `setup-go`: `/opt/hostedtoolcache/go/1.27.5/x64`, beside `x64.complete` |
 | Node | 26.15.1 | `setup-node`: `/opt/hostedtoolcache/node/26.15.1/x64`, beside `x64.complete` |
 | uv | 0.14.0 | `setup-uv`: `/opt/hostedtoolcache/uv/0.14.0/x86_64`, beside `x86_64.complete` |
-| Python | 3.14.9, 3.15.3 | `uv venv --managed-python`: `~/.local/share/uv/python`, where `setup-uv` points `UV_PYTHON_INSTALL_DIR` on a self-hosted runner |
+| Python | 3.15.3 | `uv venv --managed-python`: `~/.local/share/uv/python`, where `setup-uv` points `UV_PYTHON_INSTALL_DIR` on a self-hosted runner |
 | .NET SDK | 10.0.405 | `setup-dotnet`: `/usr/share/dotnet`, taken without asking online for a newer one (`DOTNET_CHECK_LATEST=false`) |
 | Pester, PSScriptAnalyzer | 6.3.0, 1.25.0 | `pwsh.yml` and `ci.yml` look first: PowerShell's modules for all users |
 | golangci-lint, govulncheck, OSV-Scanner, actionlint | 2.16.0, 1.11.0, 2.8.1, 1.7.12 | `ci/go-tool.sh` and OSV-Scanner's script: `/opt/ci-tools/<package>@v<version>/<name>` (`CI_GO_TOOLS`) |

@@ -258,7 +258,7 @@ jobs:
       # The taint analysis' suite runs the real Psalm, which it installs with Composer.
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: '8.5'
+          php-version: '8.6'
           coverage: none
           tools: composer
       - name: npm update script
