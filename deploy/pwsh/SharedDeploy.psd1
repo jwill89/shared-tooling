@@ -5,7 +5,7 @@
     Author               = 'James Will'
     Copyright            = '(c) 2026 James Will'
     Description          = 'One archive, one held SSH connection, atomic swaps, service restarts, plugin publishing, smoke checks and rollback, for PowerShell deploy scripts.'
-    PowerShellVersion    = '7.4'
+    PowerShellVersion    = '7.6'
     CompatiblePSEditions = @('Core')
     FunctionsToExport    = @(
         'Write-Step'

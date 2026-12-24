@@ -8,6 +8,28 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Added
+
+- `Install-HostConfig` moves a site's PHP-FPM pool from one PHP to another when `-PhpVersion` changes, and a failure, a retry or `Restore-HostConfig` moves it back. It left the old PHP's copy in place, on the same socket: the new PHP-FPM then ended on its reload, with every pool in it, while the site stayed on the old PHP and the deploy could still pass. [Moving a site to another PHP](deploy/pwsh/README.md#moving-a-site-to-another-php) has the rest of the move.
+
+### Changed
+
+- `Install-HostConfig` looks for another pool with the site's user or socket in every PHP's `pool.d`, where it looked only in its own PHP's, and refuses a site whose pool is in two of them, naming both. It takes a pool as listening only when `-PhpVersion`'s PHP-FPM is the one that listens, and after a reload for a second on end. The check could pass on the process the reload was about to replace.
+- `attackApi` (`test/e2e/api.js`) first sends every operation the whole list of requests made for it, each breaking one of the document's rules, however long that takes, and only then requests at random for `seconds`, now 30 unless given rather than 45. The list had a third of the run's time, split evenly over the operations, and what didn't fit was dropped: of an API with 119 operations, 45 seconds sent less than half of it. A project can see findings it didn't before, and the attack takes up to a minute longer. A server that can't be sent the list in `listSeconds` (180 unless given) is a problem, `not-tried`.
+- The tools the workflows and tasks run are at their newest: golangci-lint v2.16.0, govulncheck v1.11.0, OSV-Scanner v2.8.1, Psalm 7.49.0, Schemathesis 4.36.5, markdownlint-cli2 0.25.0, uv 0.14.0 and Pester 6.3.0. golangci-lint can raise G602 (an index gosec can't tell is in range) where v2.15.0 didn't.
+- Pester 6 runs the suites, and `test/pwsh/Invoke-PesterSuite.ps1` takes no Pester 5. It removes `Assert-MockCalled` (use `Should -Invoke`), `-Focus` and `Set-ItResult -Pending`, and a mock whose filters all miss no longer calls the real command. A machine that runs `task shared:test:pwsh` needs it: `Install-PSResource Pester -Version 6.3.0 -Scope CurrentUser`.
+- The scripts and the deploy module need PowerShell 7.6, since Microsoft's support for 7.4 and 7.5 ended on 10 November 2026. A project's own `#Requires -Version 7.4` can stay as it is.
+- `@jwill89/lint-web` needs typescript-eslint 8.77, eslint-plugin-vue 10.14 and globals 17.15.1 or newer, which a project's install brings in when it takes the release. Its presets report the same findings as before.
+- The self-hosted runners' job image is Ubuntu 26.04 rather than 24.04, and takes PHP from Sury's own repository, since the `ondrej/php` PPA has nothing for 26.04. It holds PHP 8.6 beside 8.5, each with its dev package, without which `setup-php` installed PHP again in every job. A job GitHub's runners take still runs on 24.04.
+- The job image holds Node 26.15.1, the .NET 10.0.405 SDK, PowerShell 7.6.11, yq 4.55.1, Python 3.15.3 beside 3.14.9, and the tools above at their new versions. A `uvx` tool with no Python asked for now runs on 3.15. The next start of the runners builds the image.
+
+### Fixed
+
+- On the self-hosted runners, PowerShell sessions that overlapped in a job could corrupt PowerShell's startup file, after which every later start in that job crashed (exit 134, [PowerShell/PowerShell#26528](https://github.com/PowerShell/PowerShell/issues/26528)). The job image now holds that file read-only.
+- `attackApi` could send the first operation with a pattern in its document next to none of the requests at random in a short run. Hypothesis builds its tables of characters for the first pattern it meets, which took longer than that operation's share of the time. It is now done before the time starts (`test/e2e/api_hooks.py`). This also failed the web job of shared-tooling's own CI.
+- `attackApi` failed when the connection of one request among thousands was cut. It now sends such a request up to twice more, so only one that is cut each time ends the run.
+- When one user's run failed, `attackApi` didn't wait for the others, and on Windows said only that its folder was busy (`EBUSY`). It now waits for them all, then gives the reason.
+
 ## [4.11.2] - 2026-12-23
 
 ### Fixed

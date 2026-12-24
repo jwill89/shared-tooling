@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Merge-CiReport.ps1, run in this process as report.yml runs it, on the run's jobs as the
 # API lists them (tests/fixtures/ci-report/jobs.json, or Invoke-CiGitHubApi mocked) and job
 # reports written here as Complete-CiReport.ps1 leaves them, in a scratch folder whose path

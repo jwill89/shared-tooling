@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Invoke-NpmAudit.ps1 on recorded npm audit reports, run in this process. Each case
 # writes an osv-scanner.toml, or none, into a scratch folder, its dates set from today, and
 # runs the script there on one of the reports in tests/fixtures/npm-audit, each the

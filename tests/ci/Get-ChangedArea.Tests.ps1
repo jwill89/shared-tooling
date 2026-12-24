@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Get-ChangedArea.ps1, run in this process on a scratch repo whose path holds a space and a
 # letter outside ASCII, git reading none of this machine's settings. The repo's history is
 # one commit for each kind of change, and each case checks one out and compares it with the

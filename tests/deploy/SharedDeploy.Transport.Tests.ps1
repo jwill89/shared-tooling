@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The SSH client's arguments for each transport, the count of connections the host's rate
 # limit allows, and what a remote step does when its connection drops, its host key is
 # refused or it never starts: with the two transport seams, Invoke-SshOnce and

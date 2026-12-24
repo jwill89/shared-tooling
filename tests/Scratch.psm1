@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 What the suites share for a scratch folder: saving and restoring environment variables, git

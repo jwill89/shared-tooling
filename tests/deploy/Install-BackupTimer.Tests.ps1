@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Install-BackupTimer's shell, replayed as root on a Linux host with real systemd units: a
 # database's and a folder's backup timer installed and their job run once and checked, nothing
 # changed when nothing differs, the backup folder's checks, a failed first run putting the

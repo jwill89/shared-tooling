@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # What each flow function hands the host: its -AsScript or -AsStep output carries the values
 # given, each as one quoted shell value, and a name or path the steps cannot use safely is
 # refused before anything is sent. The shell itself is replayed on a real host by the

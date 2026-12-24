@@ -19,7 +19,7 @@ The lint, test, CI and deploy pieces a set of projects share, held by each as a 
 - **Remote shell is built, never interpolated.** A remote script is a single-quoted here-string whose values arrive as shell variables, set by `Join-ShellScript` and quoted by `ConvertTo-ShellLiteral`, and every value is validated first (`Assert-RemotePath`, `Assert-UnitPath`, `Assert-SafeRemoteName`, `ValidatePattern`). A path with a space or a quote then stays one value instead of changing the command.
 - **Check first, record, then change.** A remote step checks everything it can before anything live changes, writes each change to its rollback record before making it, and puts it all back on failure, so a failed or cut-off deploy leaves the host as it was and a retry resumes cleanly.
 - **Files on the host are LF, installed where they differ.** A unit, vhost, cron file or job is made LF-only, compared with the live copy (`cmp`) and installed only if it differs, the previous copy kept, so a deploy that changes nothing restarts nothing it needn't.
-- **Scripts fail loudly.** Every script starts `#Requires -Version 7.4` and `$ErrorActionPreference = 'Stop'`, sets `$PSNativeCommandUseErrorActionPreference = $false`, and checks `$LASTEXITCODE` after each native call with a message of its own, which a profile's setting can't then pre-empt.
+- **Scripts fail loudly.** Every script starts `#Requires -Version 7.6` and `$ErrorActionPreference = 'Stop'`, sets `$PSNativeCommandUseErrorActionPreference = $false`, and checks `$LASTEXITCODE` after each native call with a message of its own, which a profile's setting can't then pre-empt.
 - **The owner commits.** Work happens on `main` and is left uncommitted; the owner commits, tags and releases.
 
 ## Known traps

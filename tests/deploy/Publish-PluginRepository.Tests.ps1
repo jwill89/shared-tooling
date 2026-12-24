@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Publish-PluginRepository's shell, replayed as root on a Linux host: the version checks made
 # before anything changes, the repository folder swapped in, and a retry cut off after the
 # swap, which must not check the version again once the live index already holds it.

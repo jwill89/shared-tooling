@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Runs a front end's npm scripts as a job's checks, in order, those joined by + at once.

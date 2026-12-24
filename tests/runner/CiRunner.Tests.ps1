@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # runner/CiRunner.psm1's limits and its calls into WSL, imported into this process with its
 # state folder in a scratch folder, and checked inside the module's scope:
 #
@@ -870,7 +870,7 @@ Describe 'The toolchains' {
     Context 'Read-CiToolchain' {
         It 'reads runner/toolchains.txt, the one the image bakes' {
             $read = @(InModuleScope CiRunner { Read-CiToolchain -Path $script:ToolchainPath })
-            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, python \S+, dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+, go:golangci-lint \S+, go:govulncheck \S+, go:osv-scanner \S+, go:actionlint \S+, go:gitleaks \S+$'
+            Format-Entry $read | Should -Match '^go \S+, node \S+, uv \S+, (python \S+, )+dotnet \S+, module:Pester \S+, module:PSScriptAnalyzer \S+, go:golangci-lint \S+, go:govulncheck \S+, go:osv-scanner \S+, go:actionlint \S+, go:gitleaks \S+$'
             $read | Where-Object { $_.Tool -notlike 'go:*' -and $_.Url -notmatch '^https://' } | Should -BeNullOrEmpty
         }
 

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Switch-RemoteDirectory's and Restore-RemoteDirectory's shell, replayed as root on a Linux
 # host: a swap by renames with its files, every failure it rolls back, a run cut off at each
 # point its record marks (staged, between the renames, after the swap, in a rollback) and

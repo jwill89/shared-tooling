@@ -34,7 +34,7 @@ on:
       uv-version:
         description: The uv release, checked against its published checksum.
         type: string
-        default: 0.13.5
+        default: 0.14.0
       before:
         description: Shell run from dir after the install and before the checks, with .venv's python first on PATH (a data build, say).
         type: string

@@ -81,7 +81,7 @@ on:
       uv-version:
         description: The uv release, with python-version-file or api-script, checked against its published checksum.
         type: string
-        default: 0.13.5
+        default: 0.14.0
       download-artifact:
         description: An artifact to download before the setup (a build another job made).
         type: string

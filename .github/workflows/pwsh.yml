@@ -23,7 +23,7 @@ on:
       pester-version:
         description: The Pester release the suites run on.
         type: string
-        default: 5.9.1
+        default: 6.3.0
       coverage-floor:
         description: The share of the repo's PowerShell commands the Pester suites must run, in percent; empty holds no floor.
         type: string

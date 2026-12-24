@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The builds before a deploy: Invoke-GoBuild, Invoke-NpmBuild and Invoke-PluginBuild, run
 # against stand-in go, npm and dotnet tools first on PATH, which record the arguments and
 # build settings they were run with, make the file a build would, and exit as told.

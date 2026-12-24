@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # What a deploy ships and what the host runs: the release found among a checkout's tags, its
 # own checkout to build from, the clean-tree and tagged-HEAD checks, on scratch git repos
 # whose origin is a local bare repo; and the record of the release on the host, with

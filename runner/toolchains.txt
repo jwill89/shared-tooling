@@ -22,14 +22,15 @@
 #
 # tool                  line    version   sha256                                                            url
 go                      1.27    1.27.5    174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
-node                    26      26.14.0   9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1  https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
-uv                      0.13.5  0.13.5    f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz
+node                    26      26.15.1   382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae  https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz
+uv                      0.14.0  0.14.0    5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
 python                  3.14    3.14.9    561e91c1cadf30e84aec94d1917384ae3267e5f3e6e135e51fd1578bb19f4064  https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.14.9%2B20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-dotnet                  10.0    10.0.404  c0610757a818fde4b960d27a0ac421f273068a05dc5ec7abafc01dbf84e9cb4d  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz
-module:Pester           5.9.1   5.9.1     8dd4060fc3bc895f05bd655e4ab82abe346de54a4e6415dfb727cc8378672b69  https://www.powershellgallery.com/api/v2/package/Pester/5.9.1
+python                  3.15    3.15.3    8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5  https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+dotnet                  10.0    10.0.405  503f51433c556f1e9c7dacfd2f30d0c77fa4a4d0d9fb0d80859255a15f7fd56f  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-linux-x64.tar.gz
+module:Pester           6.3.0   6.3.0     cb60972ace947c6f4ca37b4d32fef91b49bfc317bc3a66fddf74d4193fc2a3a2  https://www.powershellgallery.com/api/v2/package/Pester/6.3.0
 module:PSScriptAnalyzer 1.25.0  1.25.0    14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60  https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0
-go:golangci-lint        2.15.0  2.15.0    h1:w94zf8HAYI7hm3164kwKsvZRuqXvY+YxeFoTbu1OLg8=                    github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-go:govulncheck          1.9.0   1.9.0     h1:12VaqnI9kJfqwRoPptxoqsUhQtdfrSbdksT7X/KY/sc=                    golang.org/x/vuln/cmd/govulncheck
-go:osv-scanner          2.7.1   2.7.1     h1:U7tpL4Gjajxb/laKd9Is1YswSZVu/mbLhReVlUpi57g=                    github.com/google/osv-scanner/v2/cmd/osv-scanner
+go:golangci-lint        2.16.0  2.16.0    h1:Er6YTUyprObczJMwYGBKo1VGQQL8SkVxeDUWCXrGnl8=                   github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+go:govulncheck          1.11.0  1.11.0    h1:iRXbH7VKDQgmgSut6EX60AYCaBK9i5DWWe7jpwj7QWw=                   golang.org/x/vuln/cmd/govulncheck
+go:osv-scanner          2.8.1   2.8.1     h1:sojTzmROdJ3yz5ryUFW2We/xNa+NnEKE7HgrN6xIAaA=                   github.com/google/osv-scanner/v2/cmd/osv-scanner
 go:actionlint           1.7.12  1.7.12    h1:vQ4GeJN86C0QH+gTUQcs8McmK62OLT3kmakPMtEWYnY=                    github.com/rhysd/actionlint/cmd/actionlint
 go:gitleaks             8.30.1  8.30.1    h1:PmEvCfVI7ti9dV3s5aMZUY7sS2GxRvG3yzih7E+cS3w=                    github.com/zricethezav/gitleaks/v8

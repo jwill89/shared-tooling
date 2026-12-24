@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 What the scripts share for reading a native command's output: git, gh and npm write UTF-8,

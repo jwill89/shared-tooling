@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Invoke-DependencyCheck.ps1, run in this process on scratch repos whose path holds a
 # space and a letter outside ASCII, git reading none of this machine's settings. Each case's
 # repo holds one ecosystem's files. What would reach the network is a stand-in that answers as

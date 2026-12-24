@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # scripts/New-Release.ps1 on a scratch repo of the files a release writes, made up and at
 # 1.0.0, tagged v1.0.0, with a made-up origin, a line under Unreleased, and this repo's
 # copies of New-Release.ps1 and Update-ChangelogLinks.ps1 committed in it. Then it releases

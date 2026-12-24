@@ -51,7 +51,7 @@ Single-file uploads (`Send-File`, `Send-FileVerified`) stay for the rare case th
 
 ## Requirements
 
-- PowerShell 7.4 or later (`CompatiblePSEditions = 'Core'`), on Windows, Linux (WSL included) or macOS.
+- PowerShell 7.6 or later (`CompatiblePSEditions = 'Core'`), on Windows, Linux (WSL included) or macOS.
 - The SSH client ([Two SSH clients](#two-ssh-clients)): on Windows PuTTY's `plink` 0.85 or later (connection sharing), on PATH or in `C:\Program Files\PuTTY`, with the key loaded in Pageant if it has a passphrase; elsewhere OpenSSH's `ssh` on PATH, 8.5 or later for a `HostKey` given as a fingerprint, with the key loaded in ssh-agent if it has a passphrase. pscp and scp are not used.
 - The local `tar` for `Compress-DeployArchive` and `Sync-LiveFolder`: Windows' own `tar.exe` there, GNU tar on Linux, bsdtar on macOS.
 - On the host: bash as the SSH user's shell, systemd (247 or later for `Get-ServiceMemory`), GNU coreutils (`sha256sum`, `cat`, `tac`, `sort -V`, `stat`, `cp --remove-destination`) and `awk`, `flock` (util-linux) for `Invoke-DeployBundle` and `Install-BackupTimer`, `sqlite3` and `gzip` for database snapshots and backups, GNU `tar` for a folder's, GNU `find` and `xargs` for `Sync-LiveFolder`, `runuser` (util-linux) to make a database snapshot as the database's own user and for an `-Owner` on `Install-PythonEnvironment`, `Copy-LiveDatabase`, `Copy-LiveFolder` or `Sync-LiveFolder`, `getent` for `Install-ServiceBinary -Owner`, `curl` for `-HealthUrl`, cron reading `/etc/cron.d` for a site's cron file, uv at `<app dir>/bin/uv` for `Install-PythonEnvironment` (with outbound HTTPS, to fetch a Python and the packages), and for a vhost, Apache in Debian's layout (`/etc/apache2` with `sites-available` and `sites-enabled`, and an `apachectl` that reads `APACHE_CONFDIR`).
@@ -93,7 +93,7 @@ So a project's existing `SHA256:` pin works unchanged on both clients. A host of
 
 ### Deploying from Linux or WSL
 
-1. Install PowerShell 7.4 or later from Microsoft's package repository ([Installing PowerShell on Ubuntu](https://learn.microsoft.com/powershell/scripting/install/install-ubuntu)). Ubuntu already has the OpenSSH client and GNU tar.
+1. Install PowerShell 7.6 or later from Microsoft's package repository ([Installing PowerShell on Ubuntu](https://learn.microsoft.com/powershell/scripting/install/install-ubuntu)). Ubuntu already has the OpenSSH client and GNU tar.
 2. Keep the key in OpenSSH's form in the Linux home, readable by its owner alone; ssh refuses a key others can read, and every file under `/mnt/c` reads as 0777. From a PuTTY key: `sudo apt install putty-tools`, then `puttygen key.ppk -O private-openssh -o ~/.ssh/deploy-key` and `chmod 600 ~/.ssh/deploy-key`. A key with a passphrase goes into ssh-agent first (`ssh-add ~/.ssh/deploy-key`), since ssh runs in batch mode.
 3. Point `KeyPath` at it. `deploy.config.ps1` is per machine; a checkout shared with Windows through `/mnt/c` keeps its `.ppk` path there, and `$env:DEPLOY_KEY_PATH = "$HOME/.ssh/deploy-key"` overrides it. `HostKey` stays as it is.
 4. Run the deploy script with `pwsh`, as on Windows. A checkout in the Linux home builds faster than one under `/mnt/c`.
@@ -204,7 +204,7 @@ Python environments:
 
 PHP pools, cron files and worker units:
 
-- `Install-HostConfig`: a PHP site's own PHP-FPM pool (`/etc/php/<version>/fpm/pool.d/<name>.conf`, with `-PhpPool` and `-PhpVersion`), its cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; a new timer, path or socket unit is enabled and started; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` by the clock (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). A pool must run as an account of its own, on a socket no other pool uses, with the host's `opcache.validate_permission` on; a changed one is tested with `php-fpm -t` before PHP-FPM reloads, and the socket must then be listening. Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back, and Apache takes the vhost that names the pool's socket only once it listens.
+- `Install-HostConfig`: a PHP site's own PHP-FPM pool (`/etc/php/<version>/fpm/pool.d/<name>.conf`, with `-PhpPool` and `-PhpVersion`), its cron file (`/etc/cron.d/<name>`) and the units of a worker or service that runs the site's own code rather than a binary, such as a PHP queue worker or a Python web service. Each file is checked first (every cron job names a user that exists), made LF-only with a trailing newline, and installed only where it differs, its previous copy kept in `/var/lib/shared-deploy/<name>`; a new timer, path or socket unit is enabled and started; then the workers restart on the code in place and must stay active, and with `-HealthUrl` the first must answer it within `-HealthTimeoutSeconds` by the clock (60 by default; parts in braces read from `-EnvFile`, as `Install-ServiceBinary` reads them). A pool must run as an account of its own, on a socket no other pool uses, whichever PHP runs it, with the host's `opcache.validate_permission` on; a changed one is tested with `php-fpm -t` before PHP-FPM reloads, and the socket must then be listening. A `-PhpVersion` other than the live pool's [moves the site to that PHP](#moving-a-site-to-another-php). Any failure puts every file back and the workers up as they were. Run it as the code swap's `-AfterSwap`, so a failure also swaps the code back, and Apache takes the vhost that names the pool's socket only once it listens.
 - `Restore-HostConfig`: puts back what the last `Install-HostConfig` changed and restarts the workers, after a failed smoke check, waiting first for the lock the deploy's step holds on the record; run it after the code's own `Restore-`.
 
 Database snapshots:
@@ -370,6 +370,22 @@ Apache reloads once the rest of the deploy has succeeded. Each change is written
 When the file is already in place, enabled and alone on its names, the deploy runs `apachectl -S` and leaves Apache as it is. So a project that already ships one file sees nothing new, and a stray site (a `-le-ssl` file certbot wrote, a site enabled by hand) is retired by the next deploy.
 
 `Install-ServiceBinary -VhostPath` is still taken from deploys written before the file was named after the service, for a `.conf` file in `sites-available`. Certbot never edits these files; [deploy-and-ops.md](../../standards/deploy-and-ops.md#apache-and-cloudflare) says what to do if it does.
+
+## Moving a site to another PHP
+
+`Install-HostConfig` moves a site's pool when `-PhpVersion` names another PHP than the one that runs it. PHP-FPM won't start on a socket another process listens on, and every site's pool ends with it, so the old PHP's copy goes and that PHP-FPM reloads first, and the new one reloads once the socket is free. The site answers 503 in between, for less than a second. A failure, a retry and `Restore-HostConfig` take the pool back the same way. A PHP-FPM left with no pool is stopped, since it can't run without one.
+
+Before the first site moves, on the host:
+
+1. Install the new PHP's packages, the same extensions as the old one's: `dpkg -l 'php8.5-*'` lists them.
+2. Carry over the host's own settings, since the new PHP starts with its package's: the files added to the old one's `fpm/conf.d` and `cli/conf.d`, `opcache.validate_permission` among them, what was changed in its `www` pool (not the socket, which names the version), and any log rotation of its own.
+3. Turn the new PHP-FPM on: `systemctl enable --now php8.6-fpm`. With its `www` pool alone it runs beside the old one.
+
+The deploy refuses, naming the command, while `opcache.validate_permission` or the service is off.
+
+In the project, in one commit, change the version everywhere it is named: `-PhpVersion` and any other line of the deploy script (search it for the old one, as in `php-fpm8.5` or `/etc/php/8.5`), `composer.json` (`require.php` and `config.platform.php`), the CI job's `php-version`, and the service and log names in its docs. The pool's socket path has no version in it and stays as it is, so the vhost doesn't change.
+
+Cron jobs, workers and deploy hooks run the host's plain `php`, which the pool doesn't change. Name the version in a site's own as it moves (`/usr/bin/php8.6`), or switch plain `php` once every site has moved.
 
 ## A deploy script on the module
 

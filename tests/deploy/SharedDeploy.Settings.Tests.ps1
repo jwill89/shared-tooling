@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Resolve-DeploySetting, the SSH client and host key pin Resolve-DeployConnection chooses and
 # reads, and opening and closing the held connection, with the SSH client never run.
 

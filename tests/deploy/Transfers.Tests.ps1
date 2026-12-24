@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The module's transfers and dev-machine copies end to end, against a Linux host as root: its
 # two transport functions, mocked inside its scope, run each remote script and stream there,
 # so the PowerShell side and the host's shell both run for real. Uploads and downloads below

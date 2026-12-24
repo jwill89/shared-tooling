@@ -104,15 +104,20 @@ const DOCUMENT = {
   },
 }
 
-/** The place a request names, if it is one; with `nulls`, a null is its field left out. */
-function placeOf(sent, nulls) {
+/**
+ * The place a request names, if it is one; with `nulls`, a null is its field left out, and
+ * with `numbers`, a town may be one.
+ */
+function placeOf(sent, { nulls, numbers }) {
   try {
     const place = JSON.parse(sent)
     const near = nulls ? (place.near ?? undefined) : place.near
     const known = Object.keys(place).every((key) => key === 'town' || key === 'near')
     const listed =
       near === undefined || (Array.isArray(near) && near.every((one) => typeof one === 'string'))
-    return known && listed && typeof place.town === 'string' && place.town !== '' ? place : null
+    const named = typeof place.town === 'string' && place.town !== ''
+    const right = named || (numbers && typeof place.town === 'number')
+    return known && listed && right ? place : null
   } catch {
     return null
   }
@@ -124,11 +129,16 @@ async function notesApi(...holes) {
   const sessions = new Set(['ann', 'ben'])
   const notes = new Map()
   let last = 0
+  let asked = 0
   const server = createServer((request, response) => {
+    asked++
+    // A connection that is cut now and then, as a busy machine does.
+    if (has('drops') && asked % 100 === 0) return request.socket.destroy()
     const chunks = []
     request.on('data', (chunk) => chunks.push(chunk))
     request.on('end', async () => {
       if (has('slow')) await sleep(1500)
+      if (has('lag')) await sleep(40)
       const send = (status, body) => {
         response.writeHead(status, {
           'Content-Type': 'application/json',
@@ -178,7 +188,8 @@ async function notesApi(...holes) {
         const day = url.searchParams.getAll('day')
         const dated = day.every((one) => /^\d{4}-\d{2}$/.test(one) || (one === '' && has('nulls')))
         if (day.length > 1 || !dated) return refuse(400)
-        const place = placeOf(Buffer.concat(chunks).toString('utf8'), has('nulls'))
+        const takes = { nulls: has('nulls'), numbers: has('numbers') }
+        const place = placeOf(Buffer.concat(chunks).toString('utf8'), takes)
         // The service it asks is down.
         return place ? (has('weather') ? send(200, {}) : refuse(503)) : refuse(400)
       }
@@ -234,7 +245,11 @@ async function notesApi(...holes) {
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return { url: `http://localhost:${String(server.address().port)}`, close: () => server.close() }
+  return {
+    url: `http://localhost:${String(server.address().port)}`,
+    asked: () => asked,
+    close: () => server.close(),
+  }
 }
 
 const work = await mkdtemp(path.join(tmpdir(), 'test-e2e-api-'))
@@ -242,7 +257,7 @@ const spec = path.join(work, 'openapi.json')
 await writeFile(spec, JSON.stringify(DOCUMENT))
 const said = []
 
-const attack = async (holes, options = {}) => {
+const attack = async (holes, { ending = () => {}, ...options } = {}) => {
   const api = await notesApi(...holes)
   try {
     return await attackApi({
@@ -252,12 +267,13 @@ const attack = async (holes, options = {}) => {
       peers: ['ann', 'ben'],
       cookies: { '__Host-session': 'session' },
       endsSession: ['POST /sign-out'],
-      seconds: 12,
+      seconds: 8,
       workers: 2,
       log: (line) => said.push(line),
       ...options,
     })
   } finally {
+    await ending(api)
     api.close()
   }
 }
@@ -275,11 +291,25 @@ const has = (problems, rule, operation, user) =>
 
 const cases = {
   'a sound API has no problem': async () => deepStrictEqual(await attack([]), []),
+  'a connection cut now and then is no problem': async () =>
+    deepStrictEqual(await attack(['drops'], { users: { visitor: {} }, peers: [] }), []),
+  "a run that can't finish says why, once every user's has ended": async () => {
+    // No request can carry such a header, so ann's run is over long before ben's.
+    const users = { ann: { Cookie: 'session=ann\n' }, ben: { Cookie: 'session=ben' } }
+    let later = 0
+    const ending = async (api) => {
+      const before = api.asked()
+      await sleep(1000)
+      later = api.asked() - before
+    }
+    await rejects(attack(['lag'], { users, ending }), /couldn't finish as ann/)
+    deepStrictEqual(later, 0, 'requests still came after the attack had ended')
+  },
   'each hole is found': async () => {
     const holes = ['server-error', 'open', 'extra-field', 'unchecked', 'error-detail', 'version']
     const more = ['open-stream', 'busy', 'others', 'undeleted']
     // Longer, as the last holes only show once a run gets to asking one thing after another.
-    const problems = await attack([...holes, ...more], { seconds: 40 })
+    const problems = await attack([...holes, ...more], { seconds: 30 })
     has(problems, 'not_a_server_error', 'GET /count', 'visitor')
     has(problems, 'error-detail', 'GET /count', 'visitor')
     has(problems, 'ignored_auth', 'GET /notes', 'visitor')
@@ -351,9 +381,18 @@ const cases = {
     const users = { ann: { Cookie: 'session=ann' } }
     has(await attack([], { users, peers: [], endsSession: [] }), 'signed-out', '*', 'ann')
   },
-  'an operation the run never got to is a problem': async () => {
-    const problems = await attack(['slow'], { users: { visitor: {} }, peers: [], seconds: 3 })
-    has(problems, 'not-tried', '', 'visitor')
+  'however short the run, every request made for an operation is sent': async () => {
+    const options = { users: { visitor: {} }, peers: [], seconds: 2 }
+    // One near the end of those made for it finds this, and no operation goes untried.
+    const problems = await attack(['weather', 'numbers', 'lag'], options)
+    has(problems, 'negative_data_rejection', 'POST /weather', 'visitor')
+    deepStrictEqual(problems.length, 1)
+  },
+  'a server too slow to be sent them all is a problem': async () => {
+    const options = { users: { visitor: {} }, peers: [], seconds: 2, listSeconds: 5 }
+    const problems = await attack(['slow'], options)
+    has(problems, 'not-tried', '*', 'visitor')
+    deepStrictEqual(problems.length, 1)
   },
   'only a server on this machine is attacked': () =>
     rejects(attackApi({ spec, url: 'https://notes.example.com' }), /only attacks a server on this/),

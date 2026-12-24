@@ -1,7 +1,9 @@
 /**
  * An attack on a project's API, from its OpenAPI document: Schemathesis sends each
  * operation what the document allows, what it doesn't and what sits on the edge, thousands
- * of requests as each kind of user, and this reports what the server got wrong.
+ * of requests as each kind of user, and this reports what the server got wrong. First goes
+ * the list it makes for each operation, the whole of it, which breaks each of the
+ * document's rules in turn; then requests at random, for as long as `seconds` says.
  *
  *   // e2e/api.attack.ts, under a playwright.api.config.ts of its own
  *   import { attackApi } from '../../shared/test/e2e/api.js'
@@ -33,7 +35,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { responseProblems } from './security.js'
 
-const SCHEMATHESIS = '4.36.3'
+const SCHEMATHESIS = '4.36.5'
 
 /**
  * Schemathesis's checks that find a hole or an answer nobody meant to give, by the name a
@@ -74,6 +76,9 @@ const OWN_RULES = [
 
 /** What attackApi's `allow` can name. */
 export const API_RULES = [...CHECKS, PEERS_CHECK, ...OWN_RULES]
+
+/** What api_hooks.py ends a run with that took longer than it may, as `timeout` does. */
+const TOO_SLOW = 124
 
 /** The share of an operation's requests a rate limit may turn away before it counts as untried. */
 const MOST_TURNED_AWAY = 0.5
@@ -269,10 +274,10 @@ const CHECK_OF = {
   ST402: PEERS_CHECK,
 }
 
-/** Runs Schemathesis as one user, and returns its report and every answer it got. */
+/** Runs Schemathesis as one user, and returns what it found and every answer it got. */
 async function attackAs(name, settings) {
   const { work, users, headers, peers, knownValues, url, seconds, workers, seed } = settings
-  const { operations, endsSession, leaveOut, log } = settings
+  const { operations, endsSession, leaveOut, listSeconds, log } = settings
   const file = (ending) => path.join(work, `${name}.${ending}`)
   const signedIn = Object.entries(users).filter(([, headers]) => Object.keys(headers).length > 0)
   const isPeer = peers.includes(name)
@@ -319,50 +324,79 @@ async function attackAs(name, settings) {
   await writeFile(file('answers.jsonl'), '')
 
   const checks = isPeer ? [...CHECKS, PEERS_CHECK] : CHECKS
-  const args = ['--from', `schemathesis==${SCHEMATHESIS}`, 'schemathesis']
-  args.push('--config-file', file('toml'), 'run', path.join(work, 'openapi.json'))
-  args.push('--url', url, '--checks', checks.join(','), '--seed', String(seed))
-  args.push('--workers', String(workers), '--max-time', String(seconds))
-  args.push('--continue-on-failure', '--generation-database', 'none', '--request-timeout', '20')
-  args.push('--report', 'json', '--report-json-path', file('json'))
-  const written = []
-  const code = await new Promise((resolve, reject) => {
-    const run = spawn('uvx', args, {
-      cwd: work,
-      env: {
-        ...process.env,
-        PYTHONUTF8: '1',
-        SCHEMATHESIS_HOOKS: 'api_hooks',
-        PYTHONPATH: path.dirname(fileURLToPath(import.meta.url)),
-        PYTHONDONTWRITEBYTECODE: '1',
-        ATTACK_ANSWERS: file('answers.jsonl'),
-        ATTACK_CREDENTIALS: JSON.stringify(users[name]),
-      },
+  /** A run of some of Schemathesis's phases; its report is null if it took over `longest` seconds. */
+  const run = async (phases, limits, longest) => {
+    const reportFile = file(`${phases[0]}.json`)
+    const args = ['--from', `schemathesis==${SCHEMATHESIS}`, 'schemathesis']
+    args.push('--config-file', file('toml'), 'run', path.join(work, 'openapi.json'))
+    args.push('--url', url, '--checks', checks.join(','), '--seed', String(seed))
+    args.push('--phases', phases.join(','), '--workers', String(workers), ...limits)
+    args.push('--continue-on-failure', '--generation-database', 'none', '--request-timeout', '20')
+    // One cut connection among thousands says nothing about the server. One that is cut each
+    // time does, and ends the run.
+    args.push('--request-retries', '2')
+    args.push('--report', 'json', '--report-json-path', reportFile)
+    const written = []
+    const code = await new Promise((resolve, reject) => {
+      const child = spawn('uvx', args, {
+        cwd: work,
+        env: {
+          ...process.env,
+          PYTHONUTF8: '1',
+          SCHEMATHESIS_HOOKS: 'api_hooks',
+          PYTHONPATH: path.dirname(fileURLToPath(import.meta.url)),
+          PYTHONDONTWRITEBYTECODE: '1',
+          ATTACK_ANSWERS: file('answers.jsonl'),
+          ATTACK_CREDENTIALS: JSON.stringify(users[name]),
+          ATTACK_LONGEST: String(longest ?? ''),
+        },
+      })
+      child.stdout.on('data', (data) => written.push(data))
+      child.stderr.on('data', (data) => written.push(data))
+      child.on('error', (error) => {
+        reject(
+          error.code === 'ENOENT'
+            ? new Error('uvx is missing: install uv (https://docs.astral.sh/uv/) and run again.')
+            : error,
+        )
+      })
+      child.on('exit', resolve)
     })
-    run.stdout.on('data', (data) => written.push(data))
-    run.stderr.on('data', (data) => written.push(data))
-    run.on('error', (error) => {
-      reject(
-        error.code === 'ENOENT'
-          ? new Error('uvx is missing: install uv (https://docs.astral.sh/uv/) and run again.')
-          : error,
+    const said = Buffer.concat(written).toString('utf8')
+    if (code === TOO_SLOW) {
+      return { said, report: null }
+    }
+    const report = await readFile(reportFile, 'utf8').then(JSON.parse, () => null)
+    // 0 is a clean run and 1 one that found something; anything else never got to run.
+    if (report === null || (code !== 0 && code !== 1) || report.errors.length > 0) {
+      throw new Error(
+        `Schemathesis couldn't finish as ${name} (exit code ${String(code)}):\n${said}`,
       )
-    })
-    run.on('exit', resolve)
-  })
-  const said = Buffer.concat(written).toString('utf8')
-  const report = await readFile(file('json'), 'utf8').then(JSON.parse, () => null)
-  // 0 is a clean run and 1 one that found something; anything else never got to run.
-  if (report === null || (code !== 0 && code !== 1) || report.errors.length > 0) {
-    throw new Error(`Schemathesis couldn't finish as ${name} (exit code ${String(code)}):\n${said}`)
+    }
+    return { said, report }
   }
-  log(`as ${name}: ${String(report.test_cases.generated)} requests`)
+  // In one run with a limit on its time, Schemathesis gives each operation an even share of a
+  // third of it for the list, and drops what is left of the list when that is spent.
+  const list = await run(['examples', 'coverage'], [], listSeconds)
+  const runs = [list]
+  if (list.report !== null) {
+    runs.push(await run(['fuzzing', 'stateful'], ['--max-time', String(seconds)]))
+    const [made, random] = runs.map(({ report }) => String(report.test_cases.generated))
+    log(`as ${name}: ${made} requests made for the operations, then ${random} at random`)
+  }
   const answers = (await readFile(file('answers.jsonl'), 'utf8'))
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
   const toTry = [...operations].filter((operation) => !out.has(operation))
-  return { name, report, answers, said, toTry }
+  return {
+    name,
+    failures: runs.flatMap(({ report }) => report?.failures ?? []),
+    said: runs.map(({ said }) => said),
+    answers,
+    toTry,
+    tooSlow: list.report === null,
+  }
 }
 
 /** An answer as security.js reads one. */
@@ -398,10 +432,10 @@ function signedOut(answers, guardedOnes) {
 }
 
 /** What one user's run found, each as its rule, operation, user and what is wrong. */
-async function found({ name, report, answers, toTry }, guardedOnes) {
+async function found({ name, failures, answers, toTry, tooSlow }, guardedOnes) {
   const problems = []
   const add = (rule, operation, what) => problems.push({ rule, operation, name, what })
-  for (const { type, code, title, operations } of report.failures) {
+  for (const { type, code, title, operations } of failures) {
     for (const operation of operations) {
       add(CHECK_OF[code] ?? type, operation, title)
     }
@@ -414,14 +448,17 @@ async function found({ name, report, answers, toTry }, guardedOnes) {
     )
   }
   const byOperation = Map.groupBy(answers, (answer) => answer.operation)
-  // A slow machine can spend all of the time starting Schemathesis, and nothing sent finds nothing.
-  for (const operation of toTry) {
+  if (tooSlow) {
+    add(
+      'not-tried',
+      '*',
+      'the list of requests made for the operations took too long to send; find what is slow, or give it more listSeconds',
+    )
+  }
+  // What nothing was sent to has nothing found in it.
+  for (const operation of tooSlow ? [] : toTry) {
     if (!byOperation.get(operation)?.some(({ itsOwn }) => itsOwn)) {
-      add(
-        'not-tried',
-        operation,
-        'the run ended before a single request to it; give it more seconds',
-      )
+      add('not-tried', operation, 'not a single request to it was sent')
     }
   }
   for (const [operation, got] of byOperation) {
@@ -479,7 +516,8 @@ export async function attackApi({
   endsSession = [],
   leaveOut = {},
   allow = [],
-  seconds = 45,
+  seconds = 30,
+  listSeconds = 180,
   workers = 4,
   seed = 1,
   log = console.log,
@@ -515,9 +553,18 @@ export async function attackApi({
     await writeFile(path.join(work, 'openapi.json'), JSON.stringify(given))
     const settings = {
       ...{ work, users, headers, peers, knownValues, url, seconds, workers, seed },
-      ...{ operations, endsSession, leaveOut, log },
+      ...{ operations, endsSession, leaveOut, listSeconds, log },
     }
-    const runs = await Promise.all(Object.keys(users).map((name) => attackAs(name, settings)))
+    // Every user's run ends before what one of them threw is passed on: they share the folder
+    // that is then deleted, and one still running would fail that, in place of the reason.
+    const ended = await Promise.allSettled(
+      Object.keys(users).map((name) => attackAs(name, settings)),
+    )
+    const failed = ended.find(({ status }) => status === 'rejected')
+    if (failed) {
+      throw failed.reason
+    }
+    const runs = ended.map(({ value }) => value)
 
     // What no user got through to, which the run says nothing about.
     const answered = new Set()
@@ -541,8 +588,9 @@ export async function attackApi({
       problems.push(...left)
       if (left.length > 0) {
         // Schemathesis's own account: what was sent, what came back, and a curl to repeat it.
-        const details = /^=+ FAILURES =+$.*?(?=^=+ [A-Z]+ =+$)/ms.exec(run.said)?.[0]
-        log(details ?? '')
+        for (const said of run.said) {
+          log(/^=+ FAILURES =+$.*?(?=^=+ [A-Z]+ =+$)/ms.exec(said)?.[0] ?? '')
+        }
       }
     }
     return lines(problems)

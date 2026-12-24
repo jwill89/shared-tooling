@@ -24,7 +24,7 @@ on:
       markdownlint-cli2-version:
         description: The markdownlint-cli2 release.
         type: string
-        default: 0.24.0
+        default: 0.25.0
       repo-files:
         description: Check .editorconfig and .gitattributes against shared-tooling/repo, and CLAUDE.md's form.
         type: boolean
@@ -44,7 +44,7 @@ on:
       uv-version:
         description: The uv release, which runs zizmor.
         type: string
-        default: 0.13.5
+        default: 0.14.0
       gitleaks-version:
         description: The gitleaks release.
         type: string

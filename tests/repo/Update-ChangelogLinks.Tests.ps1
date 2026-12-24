@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Update-ChangelogLinks.ps1, run in this process on scratch repos whose path holds a space
 # and a letter outside ASCII, with a made-up origin and the tags each case needs, git reading
 # none of this machine's settings. Each case writes a CHANGELOG.md, runs the script, and

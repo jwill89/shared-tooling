@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # test/pwsh/Invoke-PesterSuite.ps1 on scratch repos, each run in a pwsh of its own, since Pester
 # can't run inside the Pester running this suite: which suites it finds (new ones included,
 # ignored ones never), a repo with none, failing suites, tags, the coverage floor met and
@@ -8,7 +8,7 @@
 BeforeAll {
     $runner = Join-Path $PSScriptRoot '../../../test/pwsh/Invoke-PesterSuite.ps1'
     $pwsh = (Get-Process -Id $PID).Path
-    $version = '5.9.1'
+    $version = '6.3.0'
     $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('pester-suite-test-{0}' -f [guid]::NewGuid())
 
     # A repo of its own: lib.ps1 with two branches, a suite that runs one of them, a helper

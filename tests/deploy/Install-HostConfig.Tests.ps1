@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Install-HostConfig's and Restore-HostConfig's shell, replayed as root on a Linux host with a
 # real cron file and systemd units: a first install, files installed only where they differ,
 # the checks that refuse before anything changes, every failure putting everything back, a

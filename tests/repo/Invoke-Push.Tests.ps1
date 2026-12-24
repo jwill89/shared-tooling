@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Invoke-Push.ps1, run in this process, as `task push` runs it, with the scripts it runs
 # (Invoke-DependencyCheck.ps1, Sync-DependabotAlerts.ps1, runner/Invoke-CiRunner.ps1) run for
 # real beside it. Each case has a scratch repo whose path holds a space and a letter outside

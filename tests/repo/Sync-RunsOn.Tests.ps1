@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Sync-RunsOn.ps1, run in this process on scratch projects whose path holds a space and
 # a letter outside ASCII. Each case writes the project's workflows, runs the script with or
 # without -Check, and checks the lines it wrote, the exit code and the files after. The three

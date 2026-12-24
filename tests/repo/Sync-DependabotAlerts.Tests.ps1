@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Sync-DependabotAlerts.ps1, run in this process on a scratch repo whose path holds a
 # space and a letter outside ASCII, git reading none of this machine's settings. The repo
 # tracks three osv-scanner.toml files: at its root, in web/, and in a folder whose name has a

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Install-ServiceBinary's and Restore-ServiceBinary's shell, replayed as root on a Linux host
 # with real systemd units: a first install and an update of a set of services, units installed
 # only where they differ, the database snapshot, every failure it rolls back, the checks that

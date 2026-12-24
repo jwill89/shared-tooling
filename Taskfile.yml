@@ -7,11 +7,11 @@ includes:
 
 vars:
   # The tools' versions, as ci.yml and the workflows it calls run them.
-  GOLANGCI_LINT_VERSION: v2.15.0
-  GOVULNCHECK_VERSION: v1.9.0
+  GOLANGCI_LINT_VERSION: v2.16.0
+  GOVULNCHECK_VERSION: v1.11.0
   ACTIONLINT_VERSION: v1.7.12
-  RUFF_VERSION: 0.17.5
-  MYPY_VERSION: 2.4.0
+  RUFF_VERSION: 0.17.8
+  MYPY_VERSION: 2.5.0
   # The Pester suites' coverage floor, as ci.yml's tests job holds it.
   PESTER_FLOOR: '80'
 

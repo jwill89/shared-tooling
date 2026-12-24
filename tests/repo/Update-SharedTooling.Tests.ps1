@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Update-SharedTooling.ps1, and repo/Test-SharedVersion.ps1 after it, in a project
 # whose path holds a space and a letter outside ASCII.
 #

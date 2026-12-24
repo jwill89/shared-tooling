@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 
 # Self-hosted GitHub Actions runners on this Windows machine: each job of each repo in the
 # config runs in a fresh container in a WSL distro of its own, started when GitHub assigns

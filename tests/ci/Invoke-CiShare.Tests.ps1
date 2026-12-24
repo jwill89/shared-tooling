@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Invoke-CiShare.ps1, run in a pwsh of its own for each case, since it holds its own
 # process to some of the processors and exits with the command's code. USERPROFILE and HOME
 # point at a scratch folder that holds a limits.json or none, and the command is a pwsh that

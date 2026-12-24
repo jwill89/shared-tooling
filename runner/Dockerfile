@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# The image a self-hosted CI job runs in: Ubuntu 24.04, as GitHub's ubuntu-24.04 image,
+# The image a self-hosted CI job runs in: Ubuntu 26.04, laid out as GitHub's images are,
 # with what the shared workflows and the projects' scripts expect to find rather than set
 # up (PowerShell, Google Chrome, the GitHub CLI, Docker's command line, yq, PHP from the
-# PPA setup-php uses, zstd for actions/cache's format, sudo for apt), the toolchains their
+# repository setup-php uses, zstd for actions/cache's format, sudo for apt), the toolchains their
 # setup steps would otherwise download and the Go tools they would otherwise build
 # (toolchains.txt), and the Actions runner. Each
 # container takes one job and is removed, so every job starts from this image as it was
@@ -12,19 +12,20 @@
 # kind of toolchain's entries, checks it with toolchains.sh before giving it a tag a job
 # can start on, and the scaler (scaler/) starts a container of it for each job.
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
-ARG POWERSHELL_VERSION=7.6.10
-ARG POWERSHELL_SHA256=81a5a944702b116ea74c88b01ba5f1f46b1cd7c42c36d85e1bae90de1230b4d1
-ARG YQ_VERSION=4.54.1
-ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
-ARG PHP_VERSION=8.5
+ARG POWERSHELL_VERSION=7.6.11
+ARG POWERSHELL_SHA256=dba28fb5352c8f4a305ef5bdcbfac321419adb11183197e8a33b5aaf0b75c6e2
+ARG YQ_VERSION=4.55.1
+ARG YQ_SHA256=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+# The first is the one plain `php` runs.
+ARG PHP_VERSIONS="8.5 8.6"
 
 # The tool cache where the hosted image keeps it, so the setup actions share one layout;
 # `runner` tells setup-php it is on a self-hosted machine.
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
-    ImageOS=ubuntu24 \
+    ImageOS=ubuntu26 \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     runner=self-hosted
@@ -92,19 +93,28 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o 
 # reach.
 RUN curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
  && chmod a+r /etc/apt/keyrings/docker.asc \
- && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+ && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu resolute stable" \
       > /etc/apt/sources.list.d/docker.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin \
  && rm -rf /etc/apt/sources.list.d/docker.list /var/lib/apt/lists/*
 
-# PHP and the extensions callers ask for, so setup-php finds them in place instead of
-# installing them on every job.
-RUN add-apt-repository -y ppa:ondrej/php \
+# Each PHP a project may run and the extensions callers ask for, so setup-php switches to the
+# one a job names instead of installing it on every job; it takes a PHP as installed only with
+# its php-config, which is in the dev package. From Sury's own repository, since the ondrej/php
+# PPA has no packages for 26.04 and Ubuntu's PHP stays at the version the release came with.
+RUN curl -fsSL https://packages.sury.org/php/apt.gpg -o /etc/apt/keyrings/sury-php.gpg \
+ && chmod a+r /etc/apt/keyrings/sury-php.gpg \
+ && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ resolute main" \
+      > /etc/apt/sources.list.d/sury-php.list \
  && apt-get update \
- && apt-get install -y --no-install-recommends \
-      "php${PHP_VERSION}-cli" "php${PHP_VERSION}-curl" "php${PHP_VERSION}-gd" "php${PHP_VERSION}-gmp" \
-      "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-sqlite3" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-zip" \
+ && for v in $PHP_VERSIONS; do \
+      apt-get install -y --no-install-recommends "php$v-cli" "php$v-curl" "php$v-dev" "php$v-gd" "php$v-gmp" \
+        "php$v-mbstring" "php$v-sqlite3" "php$v-xml" "php$v-zip" || exit 1; \
+    done \
+ && for tool in php php-config phpize phar phar.phar; do \
+      update-alternatives --set "$tool" "/usr/bin/$tool${PHP_VERSIONS%% *}" || exit 1; \
+    done \
  && rm -rf /var/lib/apt/lists/*
 
 # The job's user, as on the hosted image: uid 1001 and sudo without a password, which
@@ -114,6 +124,13 @@ RUN groupadd --gid 1001 runner \
  && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
  && chmod 0440 /etc/sudoers.d/runner \
  && install -d -o runner -g runner /opt/hostedtoolcache /usr/share/dotnet /ci-cache /ci-npm
+
+# PowerShell's startup file, written once here, then read-only. Every pwsh writes it again,
+# and two that overlap can leave it corrupt, after which each later start in the job crashes
+# (https://github.com/PowerShell/PowerShell/issues/26528). One that can't write it still
+# reads it. The chmod fails the build if PowerShell stops writing the file under this name.
+RUN runuser -u runner -- env HOME=/home/runner pwsh -NoProfile -NonInteractive -Command 'exit 0' \
+ && chmod 0444 /home/runner/.cache/powershell/StartupProfileData-NonInteractive
 
 # The toolchains the workflows set up, each where its setup action looks before it
 # downloads (toolchains.sh says where), so a job finds them in place. Each build argument

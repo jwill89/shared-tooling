@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Complete-CiReport.ps1, run in this process as a failed job's last step runs it: on report
 # folders written here as Invoke-CiCheck.ps1 leaves them, in a scratch folder whose path holds
 # a space and a letter outside ASCII, with the job's runner variables made up, and its step

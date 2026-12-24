@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Test-PublicField.ps1, run in this process on scratch repos whose path holds a space and
 # a letter outside ASCII, each tracking an OpenAPI document of its own. The cases check the
 # list the script writes, and that it fails when the document and the list differ.

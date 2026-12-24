@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Invoke-NpmScript.ps1, run in this process with the real npm and bash on a scratch project
 # whose path holds a space and a letter outside ASCII; where either is missing the suite is
 # skipped and CI's tests job, which has both, runs it. Scripts that must overlap prove it by

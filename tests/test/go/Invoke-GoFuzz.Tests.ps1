@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # test/go/Invoke-GoFuzz.ps1, run in this process with the real Go on scratch modules whose path
 # holds a space and a letter outside ASCII. Each fuzz test runs for a second. Where Go isn't on
 # PATH the suite is skipped and CI, whose ubuntu-24.04 has Go, runs it.

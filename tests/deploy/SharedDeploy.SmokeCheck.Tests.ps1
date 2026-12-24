@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Invoke-SmokeCheck, with Invoke-WebRequest answering as the site would: what each request
 # carries, what passes and fails, the attempts, and the rollback a failure runs.
 

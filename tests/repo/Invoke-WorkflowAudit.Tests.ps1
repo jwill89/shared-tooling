@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Invoke-WorkflowAudit.ps1, run in this process on scratch projects whose path holds a
 # space and a letter outside ASCII, with stand-ins for uvx, which records its arguments and
 # the GH_TOKEN it saw and exits as a case sets, and for gh, which answers `gh auth token`.

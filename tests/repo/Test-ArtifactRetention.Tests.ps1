@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Test-ArtifactRetention.ps1, run in this process on scratch projects whose path holds a
 # space and a letter outside ASCII. Each case writes the project's workflows, runs the script,
 # and checks the lines it wrote and the exit code.

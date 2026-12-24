@@ -33,8 +33,8 @@ vars:
   PY: '{{if eq OS "windows"}}.venv/Scripts/python.exe{{else}}.venv/bin/python{{end}}'
   # The tools' versions, as the shared workflows' inputs default them (pwsh.yml, docs.yml).
   PSSCRIPTANALYZER_VERSION: 1.25.0
-  PESTER_VERSION: 5.9.1
-  MARKDOWNLINT_CLI2_VERSION: 0.24.0
+  PESTER_VERSION: 6.3.0
+  MARKDOWNLINT_CLI2_VERSION: 0.25.0
   ZIZMOR_VERSION: 1.33.1
   GITLEAKS_VERSION: 8.30.1
 

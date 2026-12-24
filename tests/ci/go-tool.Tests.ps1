@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/go-tool.sh, run by the bash a check runs in (Find-Bash) with stand-ins in a scratch
 # folder whose path holds a space: a runner image's build of the tool under a scratch
 # CI_GO_TOOLS, which prints each argument it was given and exits with BAKED_EXIT, and a go

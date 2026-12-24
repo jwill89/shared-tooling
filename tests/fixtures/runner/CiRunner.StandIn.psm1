@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 A stand-in for runner/CiRunner.psm1, as the "CI runners" task names it: each function writes

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # test/go/Invoke-GoCoverage.ps1, run in this process with the real Go on a scratch module whose
 # path holds a space and a letter outside ASCII: one package whose test runs one of its two
 # functions, a quarter of its statements. Where Go isn't on PATH the suite is skipped and CI,

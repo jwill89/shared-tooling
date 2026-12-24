@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Install-ServiceBinary's and Restore-ServiceBinary's vhost, replayed as root on a Linux host
 # against its real Apache, whose /etc/apache2 is copied first and put back after: the
 # service's vhost installed and enabled with the binary, an older site serving its name

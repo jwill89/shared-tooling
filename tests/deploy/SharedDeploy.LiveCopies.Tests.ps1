@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The local halves of the pulls to the dev machine: Copy-LiveDatabase, Copy-LiveFolder and
 # Sync-LiveFolder, with Invoke-SshOnce answering as the host would and Invoke-SshStream
 # writing what the host would send (a gzip file, or a real tar of local files).

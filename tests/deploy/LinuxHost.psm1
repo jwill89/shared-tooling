@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 The Linux host the deploy module's suites run its remote shell on, as root: WSL Ubuntu from
 Windows (wsl.exe -u root), and this machine itself on Linux (as root, or through sudo -n). The

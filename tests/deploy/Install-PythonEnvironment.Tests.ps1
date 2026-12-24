@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Install-PythonEnvironment's shell, replayed as root on a Linux host with a stand-in for uv at
 # <app>/bin/uv, which logs each call, makes an environment on the host's own python3, and
 # fails a pip install whose requirements say so: an environment built, reused, replaced and

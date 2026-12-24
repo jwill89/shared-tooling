@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Ends a failed job's CI report: its job.json, and the name its artifact goes up under.

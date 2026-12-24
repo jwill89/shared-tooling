@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # lint/php/Invoke-TaintAnalysis.ps1, run in this process on scratch projects whose path holds a
 # space and a letter outside ASCII. The first cases run the real Psalm, which the script installs
 # from its lock file, on a few lines of PHP each, and are skipped where Composer or a PHP Psalm

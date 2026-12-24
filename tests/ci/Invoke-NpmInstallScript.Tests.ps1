@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Invoke-NpmInstallScript.ps1, run in this process with the real npm on scratch projects
 # whose path holds a space and a letter outside ASCII, so it needs Node; where npm isn't on
 # PATH (WSL Ubuntu here) the suite is skipped and CI's tests job, which sets Node up, runs it.

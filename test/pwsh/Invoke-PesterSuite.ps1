@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#Requires -Version 7.4
+#Requires -Version 7.6
 
 <#
 .SYNOPSIS
@@ -27,7 +27,7 @@
 
 .PARAMETER PesterVersion
     The Pester version to import, as pwsh.yml's input and the shared task pass it; without it,
-    the newest Pester 5 installed.
+    the newest Pester 6 installed.
 
 .PARAMETER Tag
     Run only the suites, or tests, with one of these tags.
@@ -43,7 +43,7 @@
     test), Diagnostic, Minimal or None.
 
 .EXAMPLE
-    pwsh shared/test/pwsh/Invoke-PesterSuite.ps1 -PesterVersion 5.9.1 -CoverageFloor 40
+    pwsh shared/test/pwsh/Invoke-PesterSuite.ps1 -PesterVersion 6.3.0 -CoverageFloor 40
 #>
 [CmdletBinding()]
 param(
@@ -66,9 +66,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Import-Module (Join-Path $PSScriptRoot '../../repo/Utf8Output.psm1') -Force
 
-# Pester's pinned version, or with none given the newest Pester 5; Windows PowerShell's
+# Pester's pinned version, or with none given the newest Pester 6; Windows PowerShell's
 # bundled Pester 3 is never taken.
-$installed = @(Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -eq 5 })
+$installed = @(Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -eq 6 })
 if ($PesterVersion) {
     if (-not ($installed | Where-Object { "$($_.Version)" -eq $PesterVersion })) {
         throw "Pester $PesterVersion is not installed: Install-PSResource Pester -Version $PesterVersion -Scope CurrentUser"
@@ -77,7 +77,7 @@ if ($PesterVersion) {
 } elseif ($installed) {
     Import-Module ($installed | Sort-Object Version -Descending | Select-Object -First 1).Path
 } else {
-    throw 'Pester 5 is not installed: Install-PSResource Pester -Version 5.9.1 -Scope CurrentUser'
+    throw 'Pester 6 is not installed: Install-PSResource Pester -Version 6.3.0 -Scope CurrentUser'
 }
 $floor = $PSBoundParameters.ContainsKey('CoverageFloor')
 

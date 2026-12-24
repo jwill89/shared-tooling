@@ -64,8 +64,13 @@ export interface AttackOptions {
   leaveOut?: Record<string, string>
   /** Problems to pass over. */
   allow?: AllowedProblem[]
-  /** How long each user attacks for; 45 unless given. */
+  /**
+   * How long each user sends requests at random; 30 unless given. The list made for the
+   * operations goes first, the whole of it, and isn't in this.
+   */
   seconds?: number
+  /** The longest that list may take before the run gives up, a problem in itself; 180 unless given. */
+  listSeconds?: number
   /** How many requests each user has under way at once; 4 unless given. */
   workers?: number
   /** Where the made-up input starts from; the same one makes the same input. */

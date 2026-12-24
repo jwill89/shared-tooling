@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Merges a run's job reports into one CI report: ci-report.json, ci-report.md and the failed

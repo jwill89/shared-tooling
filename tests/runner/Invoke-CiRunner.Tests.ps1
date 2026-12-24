@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # runner/Invoke-CiRunner.ps1, run in this process. The "CI runners" scheduled task is never
 # read or started: Get-ScheduledTask and Start-ScheduledTask are stand-in functions here, on
 # every system, and the task they give names tests/fixtures/runner/CiRunner.StandIn.psm1,

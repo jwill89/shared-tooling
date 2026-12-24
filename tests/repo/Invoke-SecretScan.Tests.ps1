@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Invoke-SecretScan.ps1, run in this process on a scratch folder whose path holds a space
 # and a letter outside ASCII, with stand-ins for go (on Windows, where the script runs
 # gitleaks with go run) and bash (elsewhere, where it runs ci/go-tool.sh), each recording its

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The deploy's one archive, packed by the local tar and read back here, and the uploads and
 # downloads that stream through the SSH client, with Invoke-SshOnce and Invoke-SshStream
 # standing in for it.

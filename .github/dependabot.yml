@@ -60,7 +60,7 @@ updates:
         patterns: ['*']
 
   # The runners' images: the scaler's Go build image, and the job image's Ubuntu, which
-  # stays on the release GitHub's ubuntu-24.04 runs, as the workflows' runs-on lines do,
+  # stays on the release the servers run, whose name its Dockerfile's package sources give,
   # and takes its fixes at each rebuild (docker build --pull).
   - package-ecosystem: docker
     directories:

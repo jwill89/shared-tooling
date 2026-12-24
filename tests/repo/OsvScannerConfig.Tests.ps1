@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/OsvScannerConfig.psm1, imported into this process: Read-IgnoredVuln on osv-scanner.toml
 # files written into a scratch folder whose path holds a space and a letter outside ASCII,
 # each entry held against a fixed moment so the dates read the same any day.

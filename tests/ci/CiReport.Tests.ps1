@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/CiReport.psm1, imported into this process. Get-CiFinding reads lines each shared stack's
 # tools print, as they print them, against a scratch repo of the files they name, in a folder
 # whose path holds a letter outside ASCII but no space: a tool's location is read up to the

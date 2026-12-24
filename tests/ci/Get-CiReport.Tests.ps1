@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Get-CiReport.ps1, run in this process from a scratch repo whose path holds a space and a
 # letter outside ASCII, git reading none of this machine's settings. gh is a stand-in that
 # answers as GitHub would: the branch's runs as gh run list prints them, a report downloaded

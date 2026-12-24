@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Backup-RemoteDatabase's block, replayed as root on a Linux host inside a deploy step of
 # Invoke-DeployBundle, as a project's own step and as Switch-RemoteItemSet's -AfterSwap: the
 # snapshot and the variables it leaves for the lines after it, the snapshots it keeps, whose

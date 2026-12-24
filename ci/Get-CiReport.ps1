@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Prints the CI report of the branch's latest finished run: what failed, where, and why.

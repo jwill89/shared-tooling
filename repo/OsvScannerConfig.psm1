@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Reads the [[IgnoredVulns]] entries of an osv-scanner.toml as OSV-Scanner reads them, for the

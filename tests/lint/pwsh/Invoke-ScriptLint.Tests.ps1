@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # lint/pwsh/Invoke-ScriptLint.ps1, run in this process with the real PSScriptAnalyzer (1.25.0,
 # the version pwsh.yml pins, where it is installed; else the newest) on scratch repos whose
 # path holds a space and a letter outside ASCII, git reading none of this machine's settings.

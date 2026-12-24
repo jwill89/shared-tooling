@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # ci/Invoke-CiCheck.ps1, run in this process as a workflow step runs it, on commands bash runs
 # in a scratch repo whose path holds a space and a letter outside ASCII: on Windows the bash
 # Git ships with, since the one first on PATH may be WSL's. Each case gives the check a report

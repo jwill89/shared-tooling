@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Test-RemotePermission's shell, replayed as root on a Linux host: an app's tree that is as it
 # should be, then each way it can go wrong (a file of the service's own, a file its group can
 # write, a folder above that the service owns, a private file open to everyone, a missing

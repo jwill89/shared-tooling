@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 Which of a repo's areas changed, so CI runs only the jobs those areas need.

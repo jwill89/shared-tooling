@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Invoke-DeployBundle's shell, replayed as root on a Linux host: the upload checked before
 # anything runs, each step in a subshell of its own, a failed or cut-off run resumed from the
 # checked upload with its finished steps skipped, the lock a retry waits on, and a run that

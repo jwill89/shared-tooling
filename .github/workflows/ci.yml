@@ -82,8 +82,8 @@ jobs:
     runs-on: ${{ (github.event_name == 'schedule' || github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository || startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'ubuntu-24.04' || vars.CI_RUNNER || 'ubuntu-24.04' }}
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
-      RUFF_VERSION: 0.17.5
-      MYPY_VERSION: 2.4.0
+      RUFF_VERSION: 0.17.8
+      MYPY_VERSION: 2.5.0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,7 +91,7 @@ jobs:
       # uv's cache keeps the tools' downloads, by their versions, on GitHub's runners.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.13.5
+          version: 0.14.0
           cache-dependency-glob: lint/python/ruff.toml
           cache-suffix: ruff-${{ env.RUFF_VERSION }}-mypy-${{ env.MYPY_VERSION }}
       # The shared ruff config loads, linting and formatting test/python's script and
@@ -213,7 +213,7 @@ jobs:
       # The API attack, on small servers of its own, with and without holes; uv runs Schemathesis.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.13.5
+          version: 0.14.0
           enable-cache: false
       - name: API attack
         shell: pwsh
@@ -245,7 +245,7 @@ jobs:
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
       # As repo/Taskfile.yml's PESTER_VERSION and the Taskfile's PESTER_FLOOR.
-      PESTER_VERSION: 5.9.1
+      PESTER_VERSION: 6.3.0
       PESTER_FLOOR: 80
     steps:
       - uses: actions/checkout@v7
@@ -314,7 +314,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CI_TOOLS: ${{ github.workspace }}/ci
-      PESTER_VERSION: 5.9.1
+      PESTER_VERSION: 6.3.0
     steps:
       - uses: actions/checkout@v7
         with:

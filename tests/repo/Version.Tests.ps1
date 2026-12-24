@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Version.psm1, imported into this process: reading a version's numbers, the kind of an
 # update, which of two versions is newer, whether a version is in an npm range, and the shared
 # workflow refs of a scratch workflows folder whose path holds a space and a letter outside

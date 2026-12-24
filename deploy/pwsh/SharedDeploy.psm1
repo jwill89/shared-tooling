@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 SharedDeploy: the helpers and flow pieces a project's deploy script is built from. Nothing
 here names a host, user, key or address: those stay in each project's git-ignored
@@ -1904,15 +1904,15 @@ function Get-RecordShell {
 # written before the change is made; and "done" once the step finished (cfg_done). So a
 # failure, a retry after a dropped connection, a later deploy after a run that never finished,
 # or the step's Restore- function puts back exactly what that run changed. A file's previous
-# copy is kept in $cfg_state.
+# copy is kept in $cfg_state. A step that installs a pool joins Get-PoolShell as well.
 #
 # cfg_saved <path>: where the previous copy of a live file is kept: its path with each /
 # made _ (/etc/cron.d/example becomes _etc_cron.d_example.old).
 cfg_saved() { printf '%s/%s.old' "$cfg_state" "$(printf '%s' "$1" | tr '/' '_')"; }
 # cfg_note <line>: adds a line to the record.
 cfg_note() { printf '%s\n' "$*" >> "$cfg_record"; }
-# cfg_undo: puts back every change the record lists, newest first: a changed file from its
-# previous copy, a new one removed (a new unit stopped and disabled first), a binary from its
+# cfg_undo: puts back every change the record lists, newest first: a file changed or taken away
+# from its previous copy, a new one removed (a new unit stopped and disabled first), a binary from its
 # <path>.old (a new one removed), a unit the deploy enabled disabled again. systemd reloads if
 # a unit went back, and PHP-FPM if a pool did. Each change checks itself, so one that fails is
 # said and the rest still go back. The record goes once it is done.
@@ -1920,13 +1920,14 @@ cfg_undo() {
   if [ ! -f "$cfg_record" ]; then return 0; fi
   cfg_units_back=
   cfg_fpm_back=
+  cfg_pool_home=
   while read -r cfg_kind cfg_rest; do
     case "$cfg_kind" in
       file|binary)
         cfg_how=${cfg_rest%% *}
         cfg_path=${cfg_rest#* }
         case "$cfg_how" in
-          changed|new) ;;
+          changed|new|gone) ;;
           *) cfg_path=${cfg_rest% *}; cfg_how=${cfg_rest##* } ;;
         esac
         ;;
@@ -1935,7 +1936,7 @@ cfg_undo() {
     esac
     case "$cfg_kind:$cfg_path" in
       file:/etc/systemd/system/*|enabled:*) cfg_units_back=1 ;;
-      file:/etc/php/*/fpm/pool.d/*) cfg_fpm_back=${cfg_path#/etc/php/}; cfg_fpm_back="php${cfg_fpm_back%%/*}-fpm" ;;
+      file:/etc/php/*/fpm/pool.d/*) if [ "$cfg_how" = gone ]; then cfg_pool_home=$cfg_path; else cfg_fpm_back=$(fpm_of "$cfg_path"); fi ;;
     esac
     case "$cfg_kind:$cfg_how" in
       enabled:*)
@@ -1945,7 +1946,7 @@ cfg_undo() {
         case "$cfg_kind:$cfg_path" in file:/etc/systemd/system/*) systemctl disable --now --quiet "${cfg_path##*/}" 2>/dev/null || true ;; esac
         if rm -f "$cfg_path"; then echo "Removed $cfg_path (new in the deploy)."; else echo "Could not remove $cfg_path." >&2; fi
         ;;
-      file:changed)
+      file:changed|file:gone)
         cfg_copy=$(cfg_saved "$cfg_path")
         if [ ! -e "$cfg_copy" ] && [ ! -L "$cfg_copy" ]; then
           echo "No previous copy of $cfg_path is kept, so it stays as the deploy left it." >&2
@@ -1969,7 +1970,17 @@ cfg_undo() {
 $(tac "$cfg_record")
 CFG_RECORD
   if [ -n "$cfg_units_back" ]; then systemctl daemon-reload || echo 'systemctl daemon-reload failed.' >&2; fi
-  if [ -n "$cfg_fpm_back" ]; then systemctl reload-or-restart "$cfg_fpm_back" || echo "$cfg_fpm_back did not reload on the previous pool." >&2; fi
+  if [ -n "$cfg_fpm_back" ]; then fpm_reload "$cfg_fpm_back" || echo "php$cfg_fpm_back-fpm did not reload on the previous pool." >&2; fi
+  # The PHP a pool goes back to takes its socket once the one it leaves has let go of it.
+  if [ -n "$cfg_pool_home" ]; then
+    cfg_fpm_home=$(fpm_of "$cfg_pool_home")
+    cfg_listen=$(pool_value "$cfg_pool_home" listen)
+    if [ -n "$cfg_fpm_back" ] && ! fpm_left "$cfg_fpm_back" "$cfg_listen"; then
+      echo "php$cfg_fpm_back-fpm still listens on $cfg_listen, so php$cfg_fpm_home-fpm was not reloaded. Once it has let go: systemctl reload php$cfg_fpm_home-fpm" >&2
+    else
+      fpm_reload "$cfg_fpm_home" || echo "php$cfg_fpm_home-fpm did not reload on the previous pool." >&2
+    fi
+  fi
   rm -f "$cfg_record"
 }
 # cfg_folder: the state folder, made if missing: never a link, the running user's own, 0700.
@@ -2042,10 +2053,73 @@ cfg_put() {
   cfg_did=1
   echo "Installed $2."
 }
+# cfg_take <live path>: takes a live file away, its copy kept and the change recorded first.
+cfg_take() {
+  cp -P -p --remove-destination "$1" "$(cfg_saved "$1")"
+  cfg_note "file gone $1"
+  rm -f "$1"
+  echo "Removed $1."
+}
 # cfg_drop: removes the record and the previous copies, keeping nothing to go back to.
 cfg_drop() {
   rm -f "$cfg_record"
   find "$cfg_state" -maxdepth 1 -name '*.old' ! -type d -delete
+}
+'@
+}
+
+function Get-PoolShell {
+    <#
+    .SYNOPSIS
+    Shell functions that read a PHP-FPM pool file, tell which PHP-FPM listens on a socket, and reload one, shared by Install-HostConfig and Restore-HostConfig. Get-RecordShell's cfg_undo calls them for a pool.
+    #>
+    @'
+# PHP-FPM ends, every site's pool with it, when it reloads onto a socket another process listens
+# on, onto a config it refuses, or with no pool at all.
+#
+# pool_value <file> <setting>: the last value a pool file gives a setting, its comment cut.
+pool_value() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed 's/[[:space:]]*;.*$//; s/[[:space:]]*$//'; }
+# fpm_of <pool file>: the PHP whose pool.d it is in (/etc/php/8.5/fpm/pool.d/example.conf: 8.5).
+fpm_of() { fpm_path=${1#/etc/php/}; printf '%s' "${fpm_path%%/*}"; }
+# fpm_holds <PHP> <socket>: true while that PHP-FPM listens on the socket. As the kernel lists
+# it, since a socket's file can outlive the pool that made it, and by the process that has it
+# open, since another PHP-FPM may be the one listening there.
+fpm_holds() {
+  fpm_pid=$(systemctl show -p MainPID --value "php$1-fpm")
+  if [ "${fpm_pid:-0}" = 0 ]; then return 1; fi
+  for fpm_inode in $(awk -v s="$2" '$4 == "00010000" && $NF == s { print $7 }' /proc/net/unix); do
+    if [ -n "$(find "/proc/$fpm_pid/fd" -lname "socket:\[$fpm_inode\]" 2>/dev/null)" ]; then return 0; fi
+  done
+  return 1
+}
+# fpm_left <PHP> <socket>: waits, for at most 30 seconds, until that PHP-FPM no longer listens on
+# the socket; returns 1 when it still does. It closes a socket and then removes its file, so
+# the file gets a moment to go: it would take the next owner's with it.
+fpm_left() {
+  fpm_tries=0
+  while fpm_holds "$1" "$2"; do
+    fpm_tries=$((fpm_tries + 1))
+    if [ "$fpm_tries" -ge 300 ]; then return 1; fi
+    sleep 0.1
+  done
+  for fpm_tries in 1 2 3 4 5; do
+    if [ ! -S "$2" ]; then break; fi
+    sleep 0.1
+  done
+}
+# fpm_reload <PHP>: has that PHP-FPM take its pool.d as it is now, starting it when it is down.
+# With no pool left it is stopped, and on a config it refuses it is left as it runs.
+fpm_reload() {
+  if ! command -v "php-fpm$1" >/dev/null; then return 0; fi
+  if ! ls "/etc/php/$1/fpm/pool.d/"*.conf >/dev/null 2>&1; then
+    systemctl stop "php$1-fpm" || return 1
+    echo "php$1-fpm has no pool left, so it was stopped. To keep it from failing at the next boot: systemctl disable php$1-fpm"
+  elif "php-fpm$1" -t >/dev/null 2>&1; then
+    systemctl reload-or-restart "php$1-fpm" || return 1
+  else
+    echo "PHP-FPM $1 refuses its config, so php$1-fpm was left as it runs." >&2
+    return 1
+  fi
 }
 '@
 }
@@ -6358,15 +6432,22 @@ function Install-HostConfig {
         command), and every user it names exists; with -HealthUrl, curl is installed and
         the URL can be built; the pool file holds the one pool [<Name>], whose user and group
         exist, whose user is neither root nor www-data nor another pool's, and whose socket no
-        other pool listens on; and PHP-FPM has opcache.validate_permission on, without which
-        its pools' shared cache gives one site's account another site's cached files,
-        whatever their modes;
+        other pool listens on, whichever PHP runs it; and PHP-FPM has opcache.validate_permission
+        on, without which its pools' shared cache gives one site's account another site's cached
+        files, whatever their modes; for a site whose pool another PHP runs, that PHP-FPM's
+        config passes php-fpm -t, and -PhpVersion's starts with the host. A site with its pool
+        in two PHPs' folders is refused, both named;
       - each file is made LF-only with a trailing newline, then compared with the live
         copy (cmp); one that differs is installed (root:root, 644 for the cron file,
         -UnitMode for units), made beside the live copy and renamed in, its previous copy
         kept in /var/lib/shared-deploy/<Name>;
       - if the pool changed, php-fpm -t must pass, then PHP-FPM reloads; either way it must be
-        active and listening on the pool's socket within ten seconds;
+        active and listening on the pool's socket within ten seconds, and after a reload for a
+        second on end;
+      - if another PHP runs the site's pool, the pool moves: after that php-fpm -t, the old copy
+        is taken away and the old PHP-FPM reloads (one left with no pool is stopped), and the
+        new one reloads once the old one has let go of the socket, waiting up to 30 seconds for
+        that. The site answers 503 in between, for less than a second;
       - if a unit changed, systemd reloads; a new timer, path or socket unit is enabled and
         started, a changed one restarted if it runs, and a new -Service enabled;
       - each -Service restarts, systemd's start limit cleared first, so the worker runs the
@@ -6375,7 +6456,8 @@ function Install-HostConfig {
         fetched once a second (and given up early once the first service has failed for
         good), and every -Service must then be active;
       - on any failure, every file goes back as it was (a new unit stopped, disabled and
-        removed), systemd and PHP-FPM reload, each -Service that was running before restarts and the
+        removed), systemd and PHP-FPM reload (a moved pool goes back to its old PHP, the new one
+        letting go of the socket first), each -Service that was running before restarts and the
         others stop, and the step fails.
     Each change is written to /var/lib/shared-deploy/<Name>/rollback before it is made, and
     the record is marked done once the step has finished, so a retry after a dropped
@@ -6413,7 +6495,8 @@ function Install-HostConfig {
     user of the site's own and a socket of its own.
 
     .PARAMETER PhpVersion
-    The PHP whose FPM runs the pool, such as 8.5. Goes with -PhpPool.
+    The PHP whose FPM runs the pool, such as 8.5. Goes with -PhpPool. Another version than the
+    live pool's moves the site to it.
 
     .PARAMETER Unit
     Systemd unit files inside the upload, each installed as /etc/systemd/system/<its name>.
@@ -6608,9 +6691,9 @@ if [ -n "$cfg_pool" ]; then
   cfg_pool_live="$cfg_pools/$cfg_pool_name.conf"
   cfg_fpm="php$cfg_php-fpm"
   # pool_refuse <why>: ends the step with nothing changed.
-  pool_refuse() { rm -rf "$cfg_work"; echo "$1; nothing was changed." >&2; exit 3; }
-  # pool_value <file> <setting>: the last value a pool file gives a setting, its comment cut.
-  pool_value() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | sed 's/[[:space:]]*;.*$//; s/[[:space:]]*$//'; }
+  pool_refuse() { rm -rf "$cfg_work"; echo "$*; nothing was changed." >&2; exit 3; }
+  # pool_was: the site's pool in another PHP's pool.d, which this deploy moves to this PHP.
+  pool_was() { for f in /etc/php/*/fpm/pool.d/"$cfg_pool_name.conf"; do if [ -f "$f" ] && [ "$f" != "$cfg_pool_live" ]; then echo "$f"; fi; done; }
   if [ ! -d "$cfg_pools" ] || ! command -v "php-fpm$cfg_php" >/dev/null; then pool_refuse "PHP-FPM $cfg_php is not installed on the host"; fi
   tr -d '\r' < "$bundle/$cfg_pool" > "$cfg_work/pool"
   if [ -s "$cfg_work/pool" ] && [ -n "$(tail -c 1 "$cfg_work/pool")" ]; then echo >> "$cfg_work/pool"; fi
@@ -6622,8 +6705,8 @@ if [ -n "$cfg_pool" ]; then
   if [ -n "$cfg_pool_group" ] && ! getent group "$cfg_pool_group" >/dev/null; then pool_refuse "$cfg_pool runs in the group $cfg_pool_group, which does not exist on the host"; fi
   if [ "$(id -u "$cfg_pool_user")" = 0 ] || [ "$cfg_pool_user" = www-data ]; then pool_refuse "$cfg_pool runs as $cfg_pool_user, and a site's pool runs as an account of its own"; fi
   case "$cfg_pool_listen" in /*) ;; *) pool_refuse "$cfg_pool must listen on a socket's full path" ;; esac
-  for f in "$cfg_pools"/*.conf; do
-    if [ ! -f "$f" ] || [ "$f" = "$cfg_pool_live" ]; then continue; fi
+  for f in /etc/php/*/fpm/pool.d/*.conf; do
+    if [ ! -f "$f" ] || [ "${f##*/}" = "$cfg_pool_name.conf" ]; then continue; fi
     if [ "$(pool_value "$f" user)" = "$cfg_pool_user" ]; then pool_refuse "$f runs as $cfg_pool_user too, and a site's pool runs as an account of its own"; fi
     if [ "$(pool_value "$f" listen)" = "$cfg_pool_listen" ]; then pool_refuse "$f listens on $cfg_pool_listen too"; fi
   done
@@ -6631,6 +6714,23 @@ if [ -n "$cfg_pool" ]; then
   # asking whether its account may read the file.
   if "php-fpm$cfg_php" -i 2>/dev/null | grep -q '^opcache.validate_permission => Off'; then
     pool_refuse "PHP-FPM $cfg_php has opcache.validate_permission off, so one site's account can read another's cached files. Turn it on, once for the host: echo 'opcache.validate_permission=1' > /etc/php/$cfg_php/fpm/conf.d/99-site-accounts.ini && systemctl restart $cfg_fpm"
+  fi
+  # A run cut off part way can leave the pool with both PHPs; the record says so, and
+  # cfg_begin undoes it.
+  cfg_pool_was=$(pool_was)
+  if [ -n "$cfg_pool_was" ] && { [ ! -f "$cfg_record" ] || [ "$(record_state "$cfg_record")" = kept ]; }; then
+    cfg_copies=$cfg_pool_was
+    if [ -f "$cfg_pool_live" ]; then cfg_copies="$cfg_copies $cfg_pool_live"; fi
+    if [ "$(printf '%s\n' $cfg_copies | wc -l)" -gt 1 ]; then
+      cfg_in_use=none
+      for f in $cfg_copies; do if fpm_holds "$(fpm_of "$f")" "$(pool_value "$f" listen)"; then cfg_in_use=$f; fi; done
+      pool_refuse "The site's pool is in more than one PHP's folder, and only one PHP-FPM can listen on its socket:" $cfg_copies "In use: $cfg_in_use. Remove the others, restart the PHP-FPM of each, then deploy again"
+    fi
+    cfg_php_was=$(fpm_of "$cfg_pool_was")
+    if systemctl is-active --quiet "php$cfg_php_was-fpm" && ! "php-fpm$cfg_php_was" -t >/dev/null 2>&1; then
+      pool_refuse "PHP-FPM $cfg_php_was refuses its config as it stands (php-fpm$cfg_php_was -t), so it could not reload without the site's pool"
+    fi
+    if ! systemctl is-enabled --quiet "$cfg_fpm" 2>/dev/null; then pool_refuse "$cfg_fpm does not start with the host, so the site would be down after a reboot. Turn it on: systemctl enable --now $cfg_fpm"; fi
   fi
 fi
 for u in $cfg_units; do
@@ -6684,17 +6784,35 @@ cfg_changed_units=
 cfg_new_units=
 if [ -n "$cfg_pool" ]; then
   cfg_put "$cfg_work/pool" "$cfg_pool_live" 644 root root
-  if [ -n "$cfg_did" ]; then
+  cfg_pool_was=$(pool_was)
+  cfg_steady=1
+  if [ -n "$cfg_did" ] || [ -n "$cfg_pool_was" ]; then
     if ! "php-fpm$cfg_php" -t 2> "$cfg_work/pool-test"; then
       cat "$cfg_work/pool-test" >&2
       echo "PHP-FPM refuses its config with $cfg_pool_live." >&2
       exit 1
     fi
-    systemctl reload "$cfg_fpm"
+    # The site is on neither PHP from the old one's reload to the new one's, less than a second.
+    if [ -n "$cfg_pool_was" ]; then
+      cfg_php_was=$(fpm_of "$cfg_pool_was")
+      cfg_listen=$(pool_value "$cfg_pool_was" listen)
+      echo "Moving the pool from PHP $cfg_php_was to PHP $cfg_php."
+      cfg_take "$cfg_pool_was"
+      if systemctl is-active --quiet "php$cfg_php_was-fpm"; then
+        fpm_reload "$cfg_php_was"
+        if ! fpm_left "$cfg_php_was" "$cfg_listen"; then echo "php$cfg_php_was-fpm still listens on $cfg_listen after 30 seconds." >&2; exit 1; fi
+      fi
+    fi
+    if ! systemctl reload-or-restart "$cfg_fpm"; then journalctl -u "$cfg_fpm" -n 30 --no-pager >&2 || true; exit 1; fi
+    # A reload hands the sockets on, so for a moment PHP-FPM listens as it did before: it must
+    # still be listening a second later.
+    cfg_steady=3
   fi
-  # Listening, as the kernel lists it: a socket's file can outlive the pool that made it.
   cfg_tries=0
-  until systemctl is-active --quiet "$cfg_fpm" && awk -v s="$cfg_pool_listen" '$NF == s { found = 1 } END { exit !found }' /proc/net/unix; do
+  cfg_seen=0
+  while :; do
+    if systemctl is-active --quiet "$cfg_fpm" && fpm_holds "$cfg_php" "$cfg_pool_listen"; then cfg_seen=$((cfg_seen + 1)); else cfg_seen=0; fi
+    if [ "$cfg_seen" -ge "$cfg_steady" ]; then break; fi
     cfg_tries=$((cfg_tries + 1))
     if [ "$cfg_tries" -ge 20 ]; then
       echo "$cfg_fpm is not listening on $cfg_pool_listen." >&2
@@ -6746,7 +6864,7 @@ rm -rf "$cfg_work"
 if [ -n "$cfg_no_backup" ]; then cfg_drop; else cfg_done; fi
 if [ -n "$cfg_services" ]; then echo "Active: $cfg_services"; fi
 '@
-    $step = Join-ShellScript -Variable $variable -Body @($health, (Get-RecordShell), (Get-ServiceShell), $check, $install)
+    $step = Join-ShellScript -Variable $variable -Body @($health, (Get-RecordShell), (Get-PoolShell), (Get-ServiceShell), $check, $install)
     if ($AsStep) { return $step }
     Invoke-DeployBundle -Archive $Archive -Sha256 $Sha256 -ExpectedFileCount $ExpectedFileCount -Step $step -AsScript:$AsScript -Connection $Connection -NoRetry:$NoRetry
 }
@@ -6758,8 +6876,9 @@ function Restore-HostConfig {
 
     .DESCRIPTION
     Reads /var/lib/shared-deploy/<Name>/rollback, which the last deploy wrote: each file it
-    changed comes back from its previous copy, each it added is removed (a new unit stopped
-    and disabled first), and systemd and PHP-FPM reload. Then each -Service restarts and must be
+    changed or took away comes back from its previous copy, each it added is removed (a new unit
+    stopped and disabled first), and systemd and PHP-FPM reload; a pool the deploy moved to
+    another PHP goes back to the one it came from. Then each -Service restarts and must be
     active after -SettleSeconds. When the last deploy changed nothing, or ran with
     -NoBackup, there is nothing to put back and only the restart runs.
 
@@ -6837,7 +6956,7 @@ svc_restart $cfg_services
 if ! svc_check '' 0 "$cfg_settle" $cfg_services; then echo "Did not come back up:$svc_down" >&2; exit 1; fi
 if [ -n "$cfg_services" ]; then echo "Back up: $cfg_services"; fi
 '@
-    $script = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), (Get-ServiceShell), $restore)
+    $script = Join-ShellScript -Variable $variable -Body @((Get-RecordShell), (Get-PoolShell), (Get-ServiceShell), $restore)
     if ($AsScript) { return $script }
     Invoke-RemoteFlow -Connection $Connection -Script $script -NoRetry:$NoRetry -FailureMessage "Putting $Name's host config back failed on the host"
 }

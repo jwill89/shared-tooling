@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
 What the CI scripts share: reading a check's output for the problems it names, writing a

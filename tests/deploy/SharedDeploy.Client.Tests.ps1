@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # The two transport seams and the held connection, driven for real through stand-in ssh and
 # plink scripts that run what the module hands the host here, under /bin/sh: a master or a
 # holder is a marker file, and a command is the module's own fixed command, which reads the

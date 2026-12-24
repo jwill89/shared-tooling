@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # What every remote step is built from: the checks a value bound for the host passes first,
 # the shell quoting that carries it there as one value, templates and their placeholders, and
 # the small helpers the transfers and messages use.

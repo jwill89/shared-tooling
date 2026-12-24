@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Utf8Output.psm1, imported into this process: Invoke-Utf8Output's console encoding,
 # which it sets for the block and puts back after it, a throw included, and Get-GitOutput on a
 # scratch repo whose folder and files have spaces and letters outside ASCII in their names,

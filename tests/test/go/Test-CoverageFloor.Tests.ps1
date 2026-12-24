@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # test/go/Test-CoverageFloor.ps1, run in this process on coverage profiles written here as
 # go test -coverprofile writes them, in a scratch folder whose path holds a space and a letter
 # outside ASCII. Each case checks the line it prints, under en-US so the numbers read the

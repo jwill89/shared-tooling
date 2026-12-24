@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # repo/Sync-RepoFiles.ps1, run in this process on scratch git repos whose path holds a space
 # and a letter outside ASCII, each holding the .editorconfig, .gitattributes, CLAUDE.md and
 # AGENTS.md a case needs, and once with -Check on this repo itself, as its docs check runs it.

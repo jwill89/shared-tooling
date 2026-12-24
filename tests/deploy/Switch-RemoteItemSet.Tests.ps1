@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 # Switch-RemoteItemSet's and Restore-RemoteItemSet's shell, replayed as root on a Linux host:
 # a plain deploy, every failure it rolls back, and a run cut off at each point that matters,
 # then retried. The vhost cases run against the host's real Apache, whose /etc/apache2 is
