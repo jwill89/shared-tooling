@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.12.0] - 2026-12-23
+
 ### Added
 
 - `Install-HostConfig` moves a site's PHP-FPM pool from one PHP to another when `-PhpVersion` changes, and a failure, a retry or `Restore-HostConfig` moves it back. It left the old PHP's copy in place, on the same socket: the new PHP-FPM then ended on its reload, with every pool in it, while the site stayed on the old PHP and the deploy could still pass. [Moving a site to another PHP](deploy/pwsh/README.md#moving-a-site-to-another-php) has the rest of the move.
@@ -987,7 +989,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.12.0...HEAD
+[4.12.0]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...v4.12.0
 [4.11.2]: https://github.com/jwill89/shared-tooling/compare/v4.11.1...v4.11.2
 [4.11.1]: https://github.com/jwill89/shared-tooling/compare/v4.11.0...v4.11.1
 [4.11.0]: https://github.com/jwill89/shared-tooling/compare/v4.10.2...v4.11.0
