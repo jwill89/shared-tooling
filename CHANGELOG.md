@@ -8,6 +8,10 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+### Fixed
+
+- CI's `changes` job no longer fails when none of the branch's passing commits is an ancestor of the one pushed, as after Dependabot rebases its pull request. It said every job runs, then ended with the exit code git had answered "not an ancestor" with, so none did.
+
 ## [4.13.0] - 2026-12-24
 
 ### Added

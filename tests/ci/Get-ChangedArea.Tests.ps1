@@ -86,9 +86,11 @@ jobs:
         }
         $lines = [System.Collections.Generic.List[string]]::new()
         $thrown = $null
+        $code = $null
         Push-Location -LiteralPath $In
         try {
             & $changes @Parameters *>&1 | ForEach-Object { $lines.Add("$_") }
+            $code = $LASTEXITCODE
         } catch {
             $thrown = "$_"
         } finally {
@@ -104,6 +106,7 @@ jobs:
         [pscustomobject]@{
             Output  = ($lines -join "`n") -replace "`r`n", "`n"
             Thrown  = $thrown
+            Code    = $code
             Areas   = if ($outputs.areas) { $outputs.areas | ConvertFrom-Json -AsHashtable } else { $null }
             All     = $outputs.all
             Base    = $outputs.base
@@ -182,6 +185,7 @@ Describe 'Get-ChangedArea.ps1 in a runner' {
         $run = Invoke-ChangedArea -At web -Parameters @{ Areas = $areas }
         $run.All | Should -Be 'true'
         Test-Holding -Text $run.Summary -Piece "Every job runs: none of the branch's last 2 commits whose CI passed is an ancestor of this one."
+        $run.Code | Should -Be 0 -Because 'a runner''s step ends with the code git left, which is 1 for "not an ancestor"'
     }
 
     It 'compares a pull request with its base' {

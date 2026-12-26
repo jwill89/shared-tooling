@@ -344,3 +344,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary.ToString() -Encoding utf8NoBOM
 }
 Write-Output $summary.ToString()
+
+# git answers "not an ancestor" with exit code 1, and a runner's pwsh step ends with the last
+# program's code, so without this the answer would fail the job.
+exit 0
