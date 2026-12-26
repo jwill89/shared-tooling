@@ -8,6 +8,8 @@ The changes a project would notice in shared-tooling, by release. A project take
 
 ## [Unreleased]
 
+## [4.13.1] - 2026-12-26
+
 ### Fixed
 
 - CI's `changes` job no longer fails when none of the branch's passing commits is an ancestor of the one pushed, as after Dependabot rebases its pull request. It said every job runs, then ended with the exit code git had answered "not an ancestor" with, so none did.
@@ -1017,7 +1019,8 @@ A major: a project's own Stylelint moves to 18.
 - `repo/`: the shared `.editorconfig` and `.gitattributes`, the Taskfile include, the Dependabot example, and `task shared:update` with its version check.
 - `.github/workflows`: reusable workflows for each stack (`web`, `go`, `php`, `dotnet`, `pwsh`, `docs`, `osv`).
 
-[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.13.0...HEAD
+[Unreleased]: https://github.com/jwill89/shared-tooling/compare/v4.13.1...HEAD
+[4.13.1]: https://github.com/jwill89/shared-tooling/compare/v4.13.0...v4.13.1
 [4.13.0]: https://github.com/jwill89/shared-tooling/compare/v4.12.1...v4.13.0
 [4.12.1]: https://github.com/jwill89/shared-tooling/compare/v4.12.0...v4.12.1
 [4.12.0]: https://github.com/jwill89/shared-tooling/compare/v4.11.2...v4.12.0
